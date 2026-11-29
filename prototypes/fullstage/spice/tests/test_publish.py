@@ -66,6 +66,27 @@ def test_unpinned_read_loses_its_run_after_two_publications(tmp_path):
     assert not os.path.exists(d)
 
 
+def test_publication_prunes_only_its_own_run_directories(tmp_path):
+    """PR #165 review, round 2: publish()'s pruning deletes only this publisher's run directories of the case (a run
+    id and nothing after it, with a generator record). Run-shaped look-alikes already in <o> survive any number of
+    publications: a backup <c>_run_<rid>_old/, an id with a suffix, a run-shaped directory with no record, a
+    non-id name, and another case's run."""
+    o = str(tmp_path)
+    looks = [f"koren_run_{P.new_run_id()}_old", f"koren_run_{P.new_run_id()}x", f"koren_run_{P.new_run_id()}",
+             "koren_run_backup", f"koren_x_run_{P.new_run_id()}"]
+    for i, n in enumerate(looks):
+        os.makedirs(os.path.join(o, n))
+        open(os.path.join(o, n, P.GENERATOR if i != 2 else "notes.txt"), "w").write("theirs")
+    first = publish(o, "koren", "A")
+    for x in "BCD":
+        publish(o, "koren", x)
+    for n in looks:
+        assert os.path.isdir(os.path.join(o, n)), n
+    assert not os.path.exists(first)                           # the publisher's own old runs are still pruned
+    with pytest.raises(ValueError, match="run id"):
+        P.publish(staged(o, "koren", "E").path, o, "koren", "E")
+
+
 def test_pin_waits_for_a_publisher_that_holds_the_case_lock(tmp_path):
     """A reader resolves the pointer and pins under the shared case lock: while a publisher holds the case lock
     (between rename and prune) the reader waits, then pins the run the publisher pointed at."""
@@ -421,6 +442,19 @@ def test_12ax7_run_publishes_a_run_directory(fake12):
     assert flat == ["koren.current", "koren.lock", "koren_burst_log.txt", "koren_main_log.txt"]
     assert as_json(R.analyse_published("koren", out, write=False)) == as_json(res)
     assert not [f for f in os.listdir(R.HERE) if f.startswith("_gen_") and os.path.basename(out) in f]
+
+
+def test_12ax7_publication_keeps_a_backup_run_directory(fake12):
+    """PR #165 review, round 2: a local backup out/koren_run_<id>_old/ (a copy of a run, record included) is not
+    pruned by 12AX7 publications, however many; the 12AX7 runner never deleted anything in out/ before #130."""
+    out, run = fake12
+    os.makedirs(out)
+    backup = os.path.join(out, f"koren_run_{P.new_run_id()}_old")
+    os.makedirs(backup)
+    open(os.path.join(backup, P.GENERATOR), "w").write("{}")
+    for va in (150.0, 151.0, 152.0):
+        run(va)
+    assert os.path.isfile(os.path.join(backup, P.GENERATOR)) and len(runs(out, "koren")) == 3   # 2 runs + backup
 
 
 def test_12ax7_failed_run_publishes_nothing(fake12):

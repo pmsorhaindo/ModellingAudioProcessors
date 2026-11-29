@@ -506,12 +506,13 @@ def test_two_publishers_of_one_case_cannot_leave_a_dangling_pointer(tmp_path, mo
     o = str(tmp_path / "out")
     os.makedirs(o)
     c = R.case("dual", BIAS_MA)
+    rid = {n: f"20261129t120000_1_0000000{n.lower()}" for n in "ABC"}   # run ids (publish requires the form), in order
     def staged(name):
         d = os.path.join(o, f"_staging_{name}")
         os.makedirs(d)
         open(os.path.join(d, R.GENERATOR), "w").write(name)
         return d
-    R.publish(staged("A"), o, c, "A")
+    R.publish(staged("A"), o, c, rid["A"])
     paused, resume = threading.Event(), threading.Event()
     rename = os.rename
     def slow_rename(src, dst):
@@ -520,10 +521,10 @@ def test_two_publishers_of_one_case_cannot_leave_a_dangling_pointer(tmp_path, mo
             paused.set()
             resume.wait(10)
     monkeypatch.setattr(R.os, "rename", slow_rename)
-    tb = threading.Thread(target=R.publish, args=(staged("B"), o, c, "B"))
+    tb = threading.Thread(target=R.publish, args=(staged("B"), o, c, rid["B"]))
     tb.start()
     assert paused.wait(10)
-    tc = threading.Thread(target=R.publish, args=(staged("C"), o, c, "C"))
+    tc = threading.Thread(target=R.publish, args=(staged("C"), o, c, rid["C"]))
     tc.start()
     tc.join(0.3)
     assert tc.is_alive()                                   # C waits for B's lock instead of pruning B
@@ -531,8 +532,9 @@ def test_two_publishers_of_one_case_cannot_leave_a_dangling_pointer(tmp_path, mo
     tb.join(10)
     tc.join(10)
     d = R.run_dir("dual", BIAS_MA, o)
-    assert d.endswith("_run_C") and open(os.path.join(R.HERE, d, R.GENERATOR)).read() == "C"
-    assert sorted(f for f in os.listdir(o) if "_run_" in f) == [f"{c}_run_B", f"{c}_run_C"]   # A pruned, B kept
+    assert d.endswith(f"_run_{rid['C']}") and open(os.path.join(R.HERE, d, R.GENERATOR)).read() == "C"
+    runs = sorted(f for f in os.listdir(o) if "_run_" in f)
+    assert runs == [f"{c}_run_{rid['B']}", f"{c}_run_{rid['C']}"]   # A pruned, B kept
 
 
 def test_analyse_only_read_survives_two_publications(tmp_path, monkeypatch):

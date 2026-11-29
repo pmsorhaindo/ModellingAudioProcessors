@@ -238,13 +238,24 @@ def _fsync_tree(d):
         _fsync_dir(root)
 
 
+def _run_dir_of(o, n, c):
+    """True if <o>/<n> is a run directory this publisher made for case c: named <c>_run_<rid> with a real run id (RID,
+    nothing after it) and holding its GENERATOR record. publish()'s pruning and clean() delete nothing else, so a
+    look-alike such as a backup <c>_run_<rid>_old/ is never touched (PR #165 review, round 2)."""
+    m = RUN_DIR.match(n)
+    return (m is not None and m["c"] == c and os.path.isdir(os.path.join(o, n))
+            and os.path.isfile(os.path.join(o, n, GENERATOR)))
+
+
 def publish(sdir, o, c, rid):
     """Publish a complete, analysed staged run of case c: fsync its files, rename it to <o>/<c>_run_<rid> (atomic, one
-    filesystem), replace the pointer <o>/<c>.current atomically, then delete the run directories of c older than the
-    one just superseded, except pinned ones. The three steps hold the exclusive per-case lock, so two publishers of one
-    case cannot interleave: pruning never removes a directory another publisher is about to point at (PR #128 review).
-    Returns the published directory."""
+    filesystem), replace the pointer <o>/<c>.current atomically, then delete the run directories of c (_run_dir_of)
+    older than the one just superseded, except pinned ones. The three steps hold the exclusive per-case lock, so two
+    publishers of one case cannot interleave: pruning never removes a directory another publisher is about to point at
+    (PR #128 review). `rid` must be a run id (new_run_id()). Returns the published directory."""
     _posix()
+    if not re.fullmatch(RID, rid):
+        raise ValueError(f"run id {rid!r} is not of the form new_run_id() makes")
     _fsync_tree(sdir)
     with case_lock(o, c):
         name = f"{c}_run_{rid}"
@@ -254,7 +265,7 @@ def publish(sdir, o, c, rid):
         write_text(os.path.join(o, f"{c}.current"), name + "\n")
         keep = {name, prev}
         for d in sorted(os.listdir(o)):
-            if d.startswith(f"{c}_run_") and d not in keep:
+            if d not in keep and _run_dir_of(o, d, c):
                 _try_remove_run(os.path.join(o, d))
     return new
 
@@ -431,14 +442,14 @@ def clean(o, owns, netlists=None, grace_s=GRACE_S):
             cur = current(o, c)
             left = False
             for n in sorted(os.listdir(o)):
-                m = RUN_DIR.match(n)
                 d = os.path.join(o, n)
+                m = RUN_DIR.match(n)
                 if not m or m["c"] != c or n == cur or not os.path.isdir(d):
                     continue
-                if os.path.isfile(os.path.join(d, GENERATOR)) and _try_remove_run(d):
+                if _run_dir_of(o, n, c) and _try_remove_run(d):
                     removed.append(d)
                 else:
-                    left = True
+                    left = True          # pinned, or run-shaped but not ours (no record): keep it and the lock
             if cur is None and not left:      # nothing published or pinned: an orphan lock, unlinked while held
                 p = os.path.join(o, f"{c}.lock")
                 os.remove(p)
