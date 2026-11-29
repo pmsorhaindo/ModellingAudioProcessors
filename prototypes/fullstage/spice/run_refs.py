@@ -33,7 +33,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 from analysis import load_wrdata, resample_uniform, harmonics, thd, db_rel, cycle_mean, recovery_tau  # noqa: E402 -- after the sys.path setup
 from dk.circuit import VALUES  # noqa: E402 -- after the sys.path setup
 from spice import publish as P  # noqa: E402 -- after the sys.path setup
-from spice.publish import GENERATOR, write_json  # noqa: E402 -- after the sys.path setup
+from spice.publish import GENERATOR, write_json, Superseded  # noqa: E402,F401 -- after the sys.path setup; re-exported
 
 NGSPICE = os.environ.get("NGSPICE", os.path.join(HERE, "..", ".ngenv", "bin", "ngspice"))
 MODELS = {"koren": (".include models/12ax7_koren.lib", "12AX7"),
@@ -155,11 +155,8 @@ def run(model, solver=SOLVER, out="out", write=True):
         stage = os.path.join(out, st.name)                 # relative to HERE, as `out` (or absolute)
         for name in ANALYSES:
             fn = os.path.join(HERE, f"_gen_{out.replace('/', '_')}_{model}_{st.rid}_{name}.cir")   # unique per run
-            open(fn, "w").write(netlist(model, name, out=stage, solver=solver))
-            try:
+            with P.netlist(fn, netlist(model, name, out=stage, solver=solver)):   # held while ngspice runs
                 r = subprocess.run([NGSPICE, "-b", fn], cwd=HERE, capture_output=True, text=True)
-            finally:
-                os.remove(fn)
             open(os.path.join(o, f"{model}_{name}_log.txt"), "w").write(r.stdout + r.stderr)
             if r.returncode != 0:
                 raise RuntimeError(f"ngspice failed on {name} ({model}), see {o}/{model}_{name}_log.txt")
@@ -168,9 +165,13 @@ def run(model, solver=SOLVER, out="out", write=True):
         write_json(os.path.join(st.path, GENERATOR), gen)
         res = analyse(model, stage, gen, False)            # every trace present and readable, or raise
         st.publish()
-    if write:
-        write_json(os.path.join(HERE, f"reference_{model}.json"), res)
+    if write:      # only while this run is still current (a run superseded before its write warns, writes nothing)
+        P.write_reference(o, model, st.published, ref_file(model), res)
     return res
+
+
+def ref_file(model):
+    return os.path.join(HERE, f"reference_{model}.json")
 
 
 def run_dir(model, out="out"):
@@ -182,18 +183,19 @@ def run_dir(model, out="out"):
 def analyse_published(model, out="out", write=True):
     """--analyse-only: re-analyse the current published run with its own generator record, pinned for the whole read
     (publish.pinned). FileNotFoundError if nothing is published."""
-    with P.pinned(os.path.join(HERE, out), model) as d:
-        d = os.path.join(out, os.path.basename(d))
+    o = os.path.join(HERE, out)
+    with P.pinned(o, model) as run:
+        d = os.path.join(out, os.path.basename(run))
         res = analyse(model, d, json.load(open(os.path.join(HERE, d, GENERATOR))), False)
-    if write:
-        write_json(os.path.join(HERE, f"reference_{model}.json"), res)
+    if write:      # only if the pinned run is still current: never a superseded run's over a newer reference
+        P.write_reference(o, model, run, ref_file(model), res)
     return res
 
 
 def clean(out="out"):
     """--clean: remove the leftovers of killed and superseded runs, and the pre-#130 flat-layout traces, from
     spice/<out>/, and this script's stale netlists (publish.clean)."""
-    return P.clean(os.path.join(HERE, out), netlists=(HERE, f"_gen_{out.replace('/', '_')}_"))
+    return P.clean(os.path.join(HERE, out), lambda c: c in MODELS, netlists=HERE)
 
 
 def analyse(model, out="out", generator=None, write=True):
@@ -215,7 +217,7 @@ def analyse(model, out="out", generator=None, write=True):
     _, k = resample_uniform(t, v[:, 1], 1e6, 0.0, BURST["t_stop"])
     res["burst"] = burst_metrics(tu, g - k)
     if write:   # committed reference data
-        write_json(os.path.join(HERE, f"reference_{model}.json"), res)
+        write_json(ref_file(model), res)
     return res
 
 

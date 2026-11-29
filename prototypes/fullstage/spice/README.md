@@ -49,9 +49,11 @@ Each JSON records the solver settings, `.spiceinit` and the ngspice version unde
 each run is staged, analysed in place, then renamed to `out/<case>_run_<id>/` and named by the pointer
 `out/<case>.current` (the 12AX7 case is the model name). A failed run publishes nothing. `--analyse-only`
 re-analyses the published run and pins it for the whole read, so publications meanwhile cannot delete it.
-Reference JSONs are replaced atomically (temp file, fsync, rename). `--clean` removes killed runs' staging
-directories, superseded unpinned runs, pre-#130 flat traces in `out/`, orphan `.lock` files and stale temp
-files, and keeps each current run and the logs. The locks are `fcntl.flock`: POSIX only (macOS, Linux); keep
+Reference JSONs are replaced atomically (temp file, fsync, rename), and only from the case's current run, so a
+read or run that was superseded meanwhile warns and leaves the newer reference. `--clean` removes killed runs'
+staging directories and netlists, superseded unpinned runs, pre-#130 flat traces in `out/`, orphan `.lock`
+files and stale temp files. It only touches the script's own names and cases, in an output directory inside
+the script's directory, and keeps each current run, live runs and the logs. The locks are `fcntl.flock`: POSIX only (macOS, Linux); keep
 `out/` on a local disk.
 ```bash
 python run_refs.py --analyse-only [koren] [dz]   # re-analyse out/ (no ngspice)

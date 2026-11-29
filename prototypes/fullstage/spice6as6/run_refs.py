@@ -47,6 +47,7 @@ writes, --clean): spice/publish.py, shared with spice/run_refs.py (#130). Its lo
 import json
 import math
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -58,7 +59,7 @@ from analysis import load_wrdata, resample_uniform, harmonics, thd, db_rel  # no
 from spice.run_refs import (SOLVER, SINE, BURST, AC_GRID, AC_EDGES_HZ, AMPS, NGBEHAVIOR, NGSPICE, spice_num,  # noqa: E402 -- after the sys.path setup
                             burst_metrics)
 from spice import publish as P  # noqa: E402 -- after the sys.path setup
-from spice.publish import GENERATOR, publish, write_json  # noqa: E402,F401 -- after the sys.path setup; re-exported
+from spice.publish import GENERATOR, publish, write_json, Superseded  # noqa: E402,F401 -- after the sys.path setup; re-exported
 from dk6as6.circuit import VALUES, MODES, MODE, valve_cap_pins  # noqa: E402 -- after the sys.path setup
 from dk6as6 import pentode  # noqa: E402 -- after the sys.path setup
 from dk6as6.stage import cathode_resistor, BIAS_MA  # noqa: E402 -- after the sys.path setup
@@ -429,7 +430,8 @@ def run(model, bias, solver=SOLVER, out="out", write=True, mode=MODE, split=Fals
     <out>/<case>.current (run_dir) replaced atomically to name it. A published run directory is never written again;
     --analyse-only pins the run it reads (analyse_published), so it reads one run's record and traces however many
     runs are published meanwhile. A failed run deletes its staging directory and leaves the pointer and every
-    published run untouched. The reference JSON is replaced atomically (publish.write_json)."""
+    published run untouched. The reference JSON is replaced atomically, and only while this run is still the case's
+    current one (publish.write_reference: a run superseded before its write warns Superseded and writes nothing)."""
     check_mode(model, mode)
     if open(model_file(model, mode)).read() != subckt(model, mode=mode):
         raise RuntimeError(f"{model_file(model, mode)} is stale; run python spice6as6/run_refs.py --write-netlist")
@@ -451,7 +453,7 @@ def run(model, bias, solver=SOLVER, out="out", write=True, mode=MODE, split=Fals
         res = analyse(model, bias, stage, gen, False, mode)   # every trace present and readable, or raise
         st.publish()
     if write:
-        write_json(ref_file(model, bias, mode), res)
+        P.write_reference(o, c, st.published, ref_file(model, bias, mode), res)
     return res
 
 
@@ -464,11 +466,8 @@ def _caller(model, bias, out, c, st, solver, rk, mode):
     def one(name):
         tagn = name.replace(":", "_")
         fn = os.path.join(HERE, f"_gen_{out.replace('/', '_')}_{c}_{st.rid}_{tagn}.cir")   # unique per run
-        open(fn, "w").write(netlist(model, name, bias, out=stage, solver=solver, rk=rk, mode=mode))
-        try:
-            code, log = ngspice(["-b", fn])
-        finally:
-            os.remove(fn)
+        with P.netlist(fn, netlist(model, name, bias, out=stage, solver=solver, rk=rk, mode=mode)):
+            code, log = ngspice(["-b", fn])         # the netlist is held (locked) while ngspice runs, then removed
         open(os.path.join(o, f"{c}_{tagn}_log.txt"), "w").write(log)
         if code != 0:
             raise RuntimeError(f"ngspice failed on {name} ({c}), see {o}/{c}_{tagn}_log.txt")
@@ -508,7 +507,7 @@ def run_burst(model, bias, amp=BURST_AMPS[0], solver=SOLVER, out="out", mode=MOD
         write_json(os.path.join(st.path, GENERATOR), gen)
         res = analyse_burst(model, bias, amp, stage, gen, mode)
         st.publish()
-    write_json(burst_ref_file(model, bias, mode, amp), res)
+    P.write_reference(o, cb, st.published, burst_ref_file(model, bias, mode, amp), res)
     return res
 
 
@@ -540,19 +539,31 @@ def analyse_published(model, bias, out="out", write=True, mode=MODE):
     """--analyse-only: re-analyse the current published run with its own generator record, both from one run
     directory (PR #128 review), pinned for the whole read (publish.pinned, #130): runs published meanwhile cannot prune
     it. FileNotFoundError if nothing is published."""
-    with P.pinned(os.path.join(HERE, out), case(model, bias, mode)) as d:
-        d = os.path.join(out, os.path.basename(d))
+    o, c = os.path.join(HERE, out), case(model, bias, mode)
+    with P.pinned(o, c) as run:
+        d = os.path.join(out, os.path.basename(run))
         gen = json.load(open(os.path.join(HERE, d, GENERATOR)))
         res = analyse(model, bias, d, gen, False, mode)
-    if write:
-        write_json(ref_file(model, bias, mode), res)
+    if write:      # only if the pinned run is still current: never a superseded run's over a newer reference
+        P.write_reference(o, c, run, ref_file(model, bias, mode), res)
     return res
 
 
+# The case names (case(), and run_burst's <case>_burst<amp>v) this script publishes: what clean() may touch
+CASE = re.compile(rf"^(?:{'|'.join(sorted(map(re.escape, PARAMS), key=len, reverse=True))})"
+                  rf"(?:_(?:{'|'.join(m.lower() for m in MODES if m != 'P1')}))?_[0-9.]+ma(?:_burst[0-9.]+v)?$")
+
+
+def owns(c):
+    return CASE.fullmatch(c) is not None
+
+
 def clean(out="out"):
-    """--clean (#130): remove the leftovers of killed and superseded runs from spice6as6/<out>/ and this script's stale
-    netlists (publish.clean); each case's current run, a pinned or live run and the logs are kept."""
-    return P.clean(os.path.join(HERE, out), netlists=(HERE, f"_gen_{out.replace('/', '_')}_"))
+    """--clean (#130): remove the leftovers of killed and superseded runs of this script's cases (owns) from
+    spice6as6/<out>/, and its stale netlists and JSON temporaries (publish.clean); each case's current run, pinned and
+    live runs, logs and every file not of this script's naming are kept. The CLI only accepts an `out` inside
+    spice6as6/ (publish.output_dir)."""
+    return P.clean(os.path.join(HERE, out), owns, netlists=HERE)
 
 
 def generator(model, bias, solver=SOLVER, mode=MODE, split=False, rk=None):
@@ -659,6 +670,7 @@ if __name__ == "__main__":
         sys.exit(0)
     if sys.argv[1:2] == ["--clean"]:   # --clean [out ...] (default out and out_tight, #130)
         for d in sys.argv[2:] or ["out", "out_tight"]:
+            P.output_dir(HERE, d)      # ValueError unless d is inside spice6as6/
             for p in clean(d):
                 print("removed", os.path.relpath(p, HERE))
         sys.exit(0)
