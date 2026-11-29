@@ -44,4 +44,18 @@ NGSPICE=../.ngenv/bin/ngspice python run_refs.py      # default NGSPICE is ../.n
 ```
 Each JSON records the solver settings, `.spiceinit` and the ngspice version under `"generator"`.
 
+### Raw output and publication (#130)
+`run_refs.py` (12AX7) and `spice6as6/run_refs.py` (6AS6) publish their raw ngspice output through `publish.py`:
+each run is staged, analysed in place, then renamed to `out/<case>_run_<id>/` and named by the pointer
+`out/<case>.current` (the 12AX7 case is the model name). A failed run publishes nothing. `--analyse-only`
+re-analyses the published run and pins it for the whole read, so publications meanwhile cannot delete it.
+Reference JSONs are replaced atomically (temp file, fsync, rename). `--clean` removes killed runs' staging
+directories, superseded unpinned runs, pre-#130 flat traces in `out/`, orphan `.lock` files and stale temp
+files, and keeps each current run and the logs. The locks are `fcntl.flock`: POSIX only (macOS, Linux); keep
+`out/` on a local disk.
+```bash
+python run_refs.py --analyse-only [koren] [dz]   # re-analyse out/ (no ngspice)
+python run_refs.py --clean
+```
+
 Results: see `RESULTS.md`.

@@ -530,6 +530,66 @@ def test_two_publishers_of_one_case_cannot_leave_a_dangling_pointer(tmp_path, mo
     assert sorted(f for f in os.listdir(o) if "_run_" in f) == [f"{c}_run_B", f"{c}_run_C"]   # A pruned, B kept
 
 
+def test_analyse_only_read_survives_two_publications(tmp_path, monkeypatch):
+    """#130: an --analyse-only read (analyse_published) of run A has read A's op point when runs B and C are published
+    (C's prune would delete A, two generations back). The read is pinned, so it finishes on A's own record and traces;
+    C's prune skips A, and the next publication after the read deletes it."""
+    _fake(tmp_path, monkeypatch)
+    out = str(tmp_path / "out")
+    _run(monkeypatch, out, 150.0)
+    d_a = R.run_dir("dual", BIAS_MA, out)
+    gen_a = json.load(open(os.path.join(R.HERE, d_a, R.GENERATOR)))
+    load, during = R.load_wrdata, []
+    def load_during_publications(fn, n):
+        if not during and d_a in fn:                         # the reader's first trace after its op point
+            during.append(fn)
+            _run(monkeypatch, out, 151.0)                    # B
+            _run(monkeypatch, out, 152.0)                    # C
+            assert len([n for n in os.listdir(out) if "_run_" in n]) == 3 and R.run_dir("dual", BIAS_MA, out) != d_a
+        return load(fn, n)
+    monkeypatch.setattr(R, "load_wrdata", load_during_publications)
+    res = R.analyse_published("dual", BIAS_MA, out, write=False)
+    assert during and res["op"]["va"] == 150.0 and res["generator"] == gen_a
+    monkeypatch.setattr(R, "load_wrdata", load)
+    assert os.path.isdir(os.path.join(R.HERE, d_a))           # pinned during C's prune, so kept
+    assert R.analyse_published("dual", BIAS_MA, out, write=False)["op"]["va"] == 152.0
+    _run(monkeypatch, out, 153.0)                              # D: A is unpinned now
+    assert not os.path.exists(os.path.join(R.HERE, d_a))
+
+
+def test_clean_removes_leftovers_and_keeps_the_current_run(tmp_path, monkeypatch):
+    """#130: --clean (R.clean) on a 6AS6 output directory removes a killed run's staging directory and netlist, the
+    pre-#128 flat traces and the superseded run, and leaves the current run whole and re-analysable, and the logs."""
+    _fake(tmp_path, monkeypatch)
+    out = str(tmp_path / "out")
+    _run(monkeypatch, out, 150.0)
+    _run(monkeypatch, out, 151.0)
+    d, files, _ = _published(out)
+    c = R.case("dual", BIAS_MA)
+    old = time.time() - 2 * R.P.GRACE_S
+    killed = os.path.join(out, f"_staging_{c}_{R.P.new_run_id()}")   # a writer SIGKILLed mid-run (no lock held)
+    os.makedirs(killed)
+    open(os.path.join(killed, R.P.RUN_LOCK), "w").close()
+    rid = os.path.basename(killed).rsplit(f"{c}_", 1)[1]
+    cir = os.path.join(R.HERE, f"_gen_{out.replace('/', '_')}_{c}_{rid}_burst.cir")
+    open(cir, "w").write("* left by the killed run")
+    flat = [os.path.join(out, f"{c}_{n}.txt") for n in ("op", "ac", "ac_20", "sine_8", "burst")]
+    for p in flat:
+        open(p, "w").write("pre-#128")
+    for p in (killed, cir):
+        os.utime(p, (old, old))
+    superseded = [os.path.join(out, n) for n in os.listdir(out) if n.startswith(f"{c}_run_")
+                  and os.path.join(out, n) != os.path.join(R.HERE, d)]
+    try:
+        assert R.clean(out) == sorted([killed, cir] + flat + superseded)
+    finally:
+        if os.path.exists(cir):
+            os.remove(cir)
+    assert _published(out) == (d, files, 151.0)
+    assert sorted(n for n in os.listdir(out) if n.endswith("_log.txt")) == sorted(
+        f"{c}_{n.replace(':', '_')}_log.txt" for n in R.split_analyses() + ["burst"])
+
+
 def test_ngspice_has_a_wall_clock_limit(tmp_path, monkeypatch):
     """An ngspice that never returns is killed at NGSPICE_TIMEOUT_S and run() raises TimeoutError, with nothing left
     running and its generated netlist removed (#111: two ngspice children hung for ~2 h after writing their output)."""
