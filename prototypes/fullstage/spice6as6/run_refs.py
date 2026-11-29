@@ -38,17 +38,19 @@ Usage: python spice6as6/run_refs.py [dual] [r51] [dual:0.25] [dual/T] [dual/P2:0
        P1 BIASES case if none given; ~2-4 min each, except the P1 0.6 mA burst: ~2 h, dk6as6/RESULTS.md)
        python spice6as6/run_refs.py --write-netlist   (rewrites models/*.inc and stage_6as6*.cir; no ngspice needed)
        python spice6as6/run_refs.py --convergence [dual] [dual/T:0.25]  (TIGHT rerun vs the committed JSONs; ~2x)
+       python spice6as6/run_refs.py --analyse-only [cases]  (re-analyse the published runs in out/; no ngspice)
+       python spice6as6/run_refs.py --clean [out] [out_tight]  (remove killed / superseded runs' leftovers, #130)
+Publication of the raw output (staging, run directories, the .current pointer, locks, pinned readers, atomic JSON
+writes, --clean): spice/publish.py, shared with spice/run_refs.py (#130). Its locks are fcntl.flock: POSIX only
+(macOS, Linux; keep out/ on a local disk), see its docstring.
 """
-import fcntl
 import json
 import math
 import os
-import shutil
+import re
 import signal
 import subprocess
 import sys
-import time
-import uuid
 import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -56,6 +58,8 @@ sys.path.insert(0, ROOT)
 from analysis import load_wrdata, resample_uniform, harmonics, thd, db_rel  # noqa: E402 -- after the sys.path setup
 from spice.run_refs import (SOLVER, SINE, BURST, AC_GRID, AC_EDGES_HZ, AMPS, NGBEHAVIOR, NGSPICE, spice_num,  # noqa: E402 -- after the sys.path setup
                             burst_metrics)
+from spice import publish as P  # noqa: E402 -- after the sys.path setup
+from spice.publish import GENERATOR, publish, write_json, Superseded  # noqa: E402,F401 -- after the sys.path setup; re-exported
 from dk6as6.circuit import VALUES, MODES, MODE, valve_cap_pins  # noqa: E402 -- after the sys.path setup
 from dk6as6 import pentode  # noqa: E402 -- after the sys.path setup
 from dk6as6.stage import cathode_resistor, BIAS_MA  # noqa: E402 -- after the sys.path setup
@@ -419,13 +423,15 @@ def run(model, bias, solver=SOLVER, out="out", write=True, mode=MODE, split=Fals
     models/ is stale. split=True (#112) runs 'main' as split_analyses(), the same analyses as shorter ngspice calls,
     `jobs` at a time (each still under NGSPICE_TIMEOUT_S); every call is waited for before a failure is raised, so
     nothing is left running. A model / mode with no subckt (check_mode) raises before anything is written.
-    Raw output, one immutable directory per run (PR #128 review): ngspice writes into a fresh staging directory, the
-    run's generator record is saved beside the traces, and the staged run is ANALYSED IN PLACE, so a missing or
-    unreadable trace fails the run (whatever ngspice's exit code) before anything is published. Only then is the
-    directory renamed to <out>/<case>_run_<id>/ and the pointer <out>/<case>.current (run_dir) replaced atomically to
-    name it. A published run directory is never written again; the previous one is kept until the next publish, so a
-    reader that resolved the pointer (--analyse-only) reads one run's record and traces, never a mixture. A failed run
-    deletes its staging directory and leaves the pointer and every published run untouched."""
+    Raw output, one immutable directory per run (PR #128 review; spice/publish.py, shared with the 12AX7 since
+    #130): ngspice writes into a fresh staging directory, the run's generator record is saved beside the traces, and
+    the staged run is ANALYSED IN PLACE, so a missing or unreadable trace fails the run (whatever ngspice's exit code)
+    before anything is published. Only then is the directory renamed to <out>/<case>_run_<id>/ and the pointer
+    <out>/<case>.current (run_dir) replaced atomically to name it. A published run directory is never written again;
+    --analyse-only pins the run it reads (analyse_published), so it reads one run's record and traces however many
+    runs are published meanwhile. A failed run deletes its staging directory and leaves the pointer and every
+    published run untouched. The reference JSON is replaced atomically, and only while this run is still the case's
+    current one (publish.write_reference: a run superseded before its write warns Superseded and writes nothing)."""
     check_mode(model, mode)
     if open(model_file(model, mode)).read() != subckt(model, mode=mode):
         raise RuntimeError(f"{model_file(model, mode)} is stale; run python spice6as6/run_refs.py --write-netlist")
@@ -434,41 +440,49 @@ def run(model, bias, solver=SOLVER, out="out", write=True, mode=MODE, split=Fals
     spiceinit()
     rk = rk_of(model, bias, mode)
     c = case(model, bias, mode)
-    rid = f"{time.strftime('%Y%m%dT%H%M%S')}_{os.getpid()}_{uuid.uuid4().hex[:8]}"
-    stage = os.path.join(out, f"_staging_{c}_{rid}")      # relative to HERE, as `out` (or absolute)
-    sdir = os.path.join(HERE, stage)
-    os.makedirs(sdir)
-    def one(name):
-        tagn = name.replace(":", "_")
-        fn = os.path.join(HERE, f"_gen_{out.replace('/', '_')}_{c}_{rid}_{tagn}.cir")   # unique per run
-        open(fn, "w").write(netlist(model, name, bias, out=stage, solver=solver, rk=rk, mode=mode))
-        try:
-            code, log = ngspice(["-b", fn])
-        finally:
-            os.remove(fn)
-        open(os.path.join(o, f"{c}_{tagn}_log.txt"), "w").write(log)
-        if code != 0:
-            raise RuntimeError(f"ngspice failed on {name} ({c}), see {o}/{c}_{tagn}_log.txt")
-    try:
+    with P.Staging(o, c) as st:
+        stage = os.path.join(out, st.name)                 # relative to HERE, as `out` (or absolute)
+        one = _caller(model, bias, out, c, st, solver, rk, mode)
         if not split:
             for name in ANALYSES:   # one at a time: a failure stops the run with nothing left running (PR #120 review)
                 one(name)
         else:
-            from concurrent.futures import ThreadPoolExecutor
-            with ThreadPoolExecutor(jobs) as ex:     # leaving the block waits for every call (each has its timeout)
-                futs = [ex.submit(one, name) for name in split_analyses() + ["burst"]]
-            errs = [f.exception() for f in futs if f.exception() is not None]
-            if errs:
-                raise errs[0]
-        gen = dict(generator(model, bias, solver, mode, split, rk), run_id=rid)
-        json.dump(gen, open(os.path.join(sdir, GENERATOR), "w"), indent=1)
+            _all(one, split_analyses() + ["burst"], jobs)
+        gen = dict(generator(model, bias, solver, mode, split, rk), run_id=st.rid)
+        write_json(os.path.join(st.path, GENERATOR), gen)
         res = analyse(model, bias, stage, gen, False, mode)   # every trace present and readable, or raise
-        publish(sdir, o, c, rid)
-    finally:
-        shutil.rmtree(sdir, ignore_errors=True)            # gone if published (renamed); removed if not
+        st.publish()
     if write:
-        json.dump(res, open(ref_file(model, bias, mode), "w"), indent=1)
+        P.write_reference(o, c, st.published, ref_file(model, bias, mode), res)
     return res
+
+
+def _caller(model, bias, out, c, st, solver, rk, mode):
+    """one(name): write the netlist of analysis `name` of the run staged in `st` (wrdata into its directory), run
+    ngspice on it (its netlist removed afterwards), keep its log in <out>/<c>_<name>_log.txt, raise if it failed."""
+    o = os.path.join(HERE, out)
+    stage = os.path.join(out, st.name)
+
+    def one(name):
+        tagn = name.replace(":", "_")
+        fn = os.path.join(HERE, f"_gen_{out.replace('/', '_')}_{c}_{st.rid}_{tagn}.cir")   # unique per run
+        with P.netlist(fn, netlist(model, name, bias, out=stage, solver=solver, rk=rk, mode=mode)):
+            code, log = ngspice(["-b", fn])         # the netlist is held (locked) while ngspice runs, then removed
+        open(os.path.join(o, f"{c}_{tagn}_log.txt"), "w").write(log)
+        if code != 0:
+            raise RuntimeError(f"ngspice failed on {name} ({c}), see {o}/{c}_{tagn}_log.txt")
+    return one
+
+
+def _all(one, names, jobs):
+    """one(name) for every name, `jobs` at a time; waits for every call (each has its timeout), then raises the first
+    failure, so nothing is left running."""
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(jobs) as ex:
+        futs = [ex.submit(one, name) for name in names]
+    errs = [f.exception() for f in futs if f.exception() is not None]
+    if errs:
+        raise errs[0]
 
 
 def run_burst(model, bias, amp=BURST_AMPS[0], solver=SOLVER, out="out", mode=MODE):
@@ -483,39 +497,17 @@ def run_burst(model, bias, amp=BURST_AMPS[0], solver=SOLVER, out="out", mode=MOD
     os.makedirs(o, exist_ok=True)
     spiceinit()
     rk = rk_of(model, bias, mode)
-    c = case(model, bias, mode)
-    cb = f"{c}_burst{amp:g}v"
-    rid = f"{time.strftime('%Y%m%dT%H%M%S')}_{os.getpid()}_{uuid.uuid4().hex[:8]}"
-    stage = os.path.join(out, f"_staging_{cb}_{rid}")
-    sdir = os.path.join(HERE, stage)
-    os.makedirs(sdir)
-    def one(name):
-        tagn = name.replace(":", "_")
-        fn = os.path.join(HERE, f"_gen_{out.replace('/', '_')}_{cb}_{rid}_{tagn}.cir")
-        open(fn, "w").write(netlist(model, name, bias, out=stage, solver=solver, rk=rk, mode=mode))
-        try:
-            code, log = ngspice(["-b", fn])
-        finally:
-            os.remove(fn)
-        open(os.path.join(o, f"{cb}_{tagn}_log.txt"), "w").write(log)
-        if code != 0:
-            raise RuntimeError(f"ngspice failed on {name} ({cb}), see {o}/{cb}_{tagn}_log.txt")
-    try:
-        from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(2) as ex:
-            futs = [ex.submit(one, n) for n in ("opac", f"burst:{amp:g}")]
-        errs = [f.exception() for f in futs if f.exception() is not None]
-        if errs:
-            raise errs[0]
+    cb = f"{case(model, bias, mode)}_burst{amp:g}v"
+    with P.Staging(o, cb) as st:
+        stage = os.path.join(out, st.name)
+        _all(_caller(model, bias, out, cb, st, solver, rk, mode), ("opac", f"burst:{amp:g}"), 2)
         gen = dict(generator(model, bias, solver, mode, False, rk), burst=b, analyses=["opac", f"burst:{amp:g}"],
-                   run_id=rid)
+                   run_id=st.rid)
         del gen["sine"]
-        json.dump(gen, open(os.path.join(sdir, GENERATOR), "w"), indent=1)
+        write_json(os.path.join(st.path, GENERATOR), gen)
         res = analyse_burst(model, bias, amp, stage, gen, mode)
-        publish(sdir, o, cb, rid)
-    finally:
-        shutil.rmtree(sdir, ignore_errors=True)
-    json.dump(res, open(burst_ref_file(model, bias, mode, amp), "w"), indent=1)
+        st.publish()
+    P.write_reference(o, cb, st.published, burst_ref_file(model, bias, mode, amp), res)
     return res
 
 
@@ -536,47 +528,42 @@ def analyse_burst(model, bias, amp, out, generator, mode=MODE):
                 burst=burst_metrics(tu, g - k))
 
 
-GENERATOR = "generator.json"          # the run's generator record, inside its run directory
-
-
-def publish(sdir, o, c, rid):
-    """Publish a complete, analysed staged run of case c: rename it to <o>/<c>_run_<rid> (atomic, one filesystem), then
-    replace the pointer <o>/<c>.current atomically; delete the run directories of c older than the one just
-    superseded (kept so a reader that resolved it can finish). The three steps hold an exclusive per-case lock
-    (<o>/<c>.lock), so two publishers of one case cannot interleave: pruning never removes a directory another
-    publisher is about to point at (PR #128 review)."""
-    with open(os.path.join(o, f"{c}.lock"), "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)                   # released when the file closes
-        new = os.path.join(o, f"{c}_run_{rid}")
-        os.rename(sdir, new)
-        ptr = os.path.join(o, f"{c}.current")
-        prev = open(ptr).read().strip() if os.path.exists(ptr) else None
-        tmp = f"{ptr}.{rid}.tmp"
-        open(tmp, "w").write(os.path.basename(new) + "\n")
-        os.replace(tmp, ptr)
-        keep = {os.path.basename(new), prev}
-        for d in os.listdir(o):
-            if d.startswith(f"{c}_run_") and d not in keep:
-                shutil.rmtree(os.path.join(o, d), ignore_errors=True)
-
-
 def run_dir(model, bias, out="out", mode=MODE):
-    """The current published run directory of a case, relative to HERE as `out` (resolved once: read the pointer,
-    then read only inside the directory it names, which is never modified); None if no run was published."""
-    ptr = os.path.join(HERE, out, f"{case(model, bias, mode)}.current")
-    if not os.path.exists(ptr):
-        return None
-    return os.path.join(out, open(ptr).read().strip())
+    """The current published run directory of a case, relative to HERE as `out`; None if no run was published.
+    Not pinned (publish.run_dir): a read survives one later publication, not two; analyse_published pins its run."""
+    name = P.current(os.path.join(HERE, out), case(model, bias, mode))
+    return None if name is None else os.path.join(out, name)
 
 
 def analyse_published(model, bias, out="out", write=True, mode=MODE):
-    """--analyse-only: re-analyse the current published run with its own generator record (both from one run
-    directory, PR #128 review)."""
-    d = run_dir(model, bias, out, mode)
-    if d is None:
-        raise FileNotFoundError(f"no published run of {case(model, bias, mode)} in {out}/ (no .current pointer)")
-    gen = json.load(open(os.path.join(HERE, d, GENERATOR)))
-    return analyse(model, bias, d, gen, write, mode)
+    """--analyse-only: re-analyse the current published run with its own generator record, both from one run
+    directory (PR #128 review), pinned for the whole read (publish.pinned, #130): runs published meanwhile cannot prune
+    it. FileNotFoundError if nothing is published."""
+    o, c = os.path.join(HERE, out), case(model, bias, mode)
+    with P.pinned(o, c) as run:
+        d = os.path.join(out, os.path.basename(run))
+        gen = json.load(open(os.path.join(HERE, d, GENERATOR)))
+        res = analyse(model, bias, d, gen, False, mode)
+    if write:      # only if the pinned run is still current: never a superseded run's over a newer reference
+        P.write_reference(o, c, run, ref_file(model, bias, mode), res)
+    return res
+
+
+# The case names (case(), and run_burst's <case>_burst<amp>v) this script publishes: what clean() may touch
+CASE = re.compile(rf"^(?:{'|'.join(sorted(map(re.escape, PARAMS), key=len, reverse=True))})"
+                  rf"(?:_(?:{'|'.join(m.lower() for m in MODES if m != 'P1')}))?_[0-9.]+ma(?:_burst[0-9.]+v)?$")
+
+
+def owns(c):
+    return CASE.fullmatch(c) is not None
+
+
+def clean(out="out"):
+    """--clean (#130): remove the leftovers of killed and superseded runs of this script's cases (owns) from
+    spice6as6/<out>/, and its stale netlists and JSON temporaries (publish.clean); each case's current run, pinned and
+    live runs, logs and every file not of this script's naming are kept. The CLI only accepts an `out` inside
+    spice6as6/ (publish.output_dir)."""
+    return P.clean(os.path.join(HERE, out), owns, netlists=HERE)
 
 
 def generator(model, bias, solver=SOLVER, mode=MODE, split=False, rk=None):
@@ -617,7 +604,7 @@ def analyse(model, bias, out="out", generator=None, write=True, mode=MODE):
     _, k = resample_uniform(t, v[:, 1], 1e6, 0.0, BURST["t_stop"])
     res["burst"] = burst_metrics(tu, g - k)
     if write:   # committed reference data
-        json.dump(res, open(ref_file(model, bias, mode), "w"), indent=1)
+        write_json(ref_file(model, bias, mode), res)
     return res
 
 
@@ -643,7 +630,7 @@ def convergence(model="dual", bias=BIAS_MA, mode=MODE):
                       tau_rel=abs(sb["recovery_tau_s"] / sa["recovery_tau_s"] - 1),
                       traj_rel=float(np.sqrt(np.mean((np.array(sb["traj_vgk"]) - sb["rest_vgk"]
                                                       - np.array(sa["traj_vgk"]) + sa["rest_vgk"]) ** 2)) / abs(shift)))
-    json.dump(d, open(os.path.join(HERE, f"convergence_{tag(model, mode)}_{bias:g}mA.json"), "w"), indent=1)
+    write_json(os.path.join(HERE, f"convergence_{tag(model, mode)}_{bias:g}mA.json"), d)
     return d
 
 
@@ -680,6 +667,12 @@ if __name__ == "__main__":
         sys.exit(0)
     if sys.argv[1:] == ["--write-netlist"]:
         print("wrote", *write_netlist())
+        sys.exit(0)
+    if sys.argv[1:2] == ["--clean"]:   # --clean [out ...] (default out and out_tight, #130)
+        for d in sys.argv[2:] or ["out", "out_tight"]:
+            P.output_dir(HERE, d)      # ValueError unless d is inside spice6as6/
+            for p in clean(d):
+                print("removed", os.path.relpath(p, HERE))
         sys.exit(0)
     args, split = sys.argv[1:], 0
     if "--split" in args:          # --split N: run 'main' as split_analyses(), N ngspice calls at a time (#112)

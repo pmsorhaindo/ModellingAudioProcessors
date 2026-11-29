@@ -383,13 +383,18 @@ def test_failed_analysis_stops_the_run(tmp_path, monkeypatch):
 
 # A stand-in ngspice for the publication tests (PR #128 review): writes parseable traces into every literal wrdata
 # target of the netlist it is given (cwd spice6as6/): the op point with Va = $FAKE_VA, a flat AC response, 1 kHz sines,
-# a burst; skips targets containing $FAKE_SKIP; exits $FAKE_BURST_STATUS on a burst netlist, else 0.
+# a burst; skips targets containing $FAKE_SKIP; exits $FAKE_BURST_STATUS on a burst netlist, else 0; first waits for
+# the file $FAKE_WAIT if set.
 FAKE_NGSPICE = """#!{python}
 import os, sys
 import numpy as np
 if sys.argv[1] == "--version":
     print("** ngspice-41 : stand-in")
     sys.exit(0)
+if os.environ.get("FAKE_WAIT"):                             # block until this file exists (a long-running call)
+    import time
+    while not os.path.exists(os.environ["FAKE_WAIT"]):
+        time.sleep(0.02)
 skip = os.environ.get("FAKE_SKIP") or None
 def pairs(t, cols):
     return np.column_stack([c for x in cols for c in (t, x)])
@@ -501,12 +506,13 @@ def test_two_publishers_of_one_case_cannot_leave_a_dangling_pointer(tmp_path, mo
     o = str(tmp_path / "out")
     os.makedirs(o)
     c = R.case("dual", BIAS_MA)
+    rid = {n: f"20261129t120000_1_0000000{n.lower()}" for n in "ABC"}   # run ids (publish requires the form), in order
     def staged(name):
         d = os.path.join(o, f"_staging_{name}")
         os.makedirs(d)
         open(os.path.join(d, R.GENERATOR), "w").write(name)
         return d
-    R.publish(staged("A"), o, c, "A")
+    R.publish(staged("A"), o, c, rid["A"])
     paused, resume = threading.Event(), threading.Event()
     rename = os.rename
     def slow_rename(src, dst):
@@ -515,10 +521,10 @@ def test_two_publishers_of_one_case_cannot_leave_a_dangling_pointer(tmp_path, mo
             paused.set()
             resume.wait(10)
     monkeypatch.setattr(R.os, "rename", slow_rename)
-    tb = threading.Thread(target=R.publish, args=(staged("B"), o, c, "B"))
+    tb = threading.Thread(target=R.publish, args=(staged("B"), o, c, rid["B"]))
     tb.start()
     assert paused.wait(10)
-    tc = threading.Thread(target=R.publish, args=(staged("C"), o, c, "C"))
+    tc = threading.Thread(target=R.publish, args=(staged("C"), o, c, rid["C"]))
     tc.start()
     tc.join(0.3)
     assert tc.is_alive()                                   # C waits for B's lock instead of pruning B
@@ -526,8 +532,112 @@ def test_two_publishers_of_one_case_cannot_leave_a_dangling_pointer(tmp_path, mo
     tb.join(10)
     tc.join(10)
     d = R.run_dir("dual", BIAS_MA, o)
-    assert d.endswith("_run_C") and open(os.path.join(R.HERE, d, R.GENERATOR)).read() == "C"
-    assert sorted(f for f in os.listdir(o) if "_run_" in f) == [f"{c}_run_B", f"{c}_run_C"]   # A pruned, B kept
+    assert d.endswith(f"_run_{rid['C']}") and open(os.path.join(R.HERE, d, R.GENERATOR)).read() == "C"
+    runs = sorted(f for f in os.listdir(o) if "_run_" in f)
+    assert runs == [f"{c}_run_{rid['B']}", f"{c}_run_{rid['C']}"]   # A pruned, B kept
+
+
+def test_analyse_only_read_survives_two_publications(tmp_path, monkeypatch):
+    """#130: an --analyse-only read (analyse_published, write=True as the CLI) of run A has read A's op point when
+    runs B and C are published and write their references (C's prune would delete A, two generations back). The read
+    is pinned, so it finishes on A's own record and traces; C's prune skips A, and the next publication after the read
+    deletes it. A's result is returned but not written: C's reference stays (PR #165 review, finding 3)."""
+    _fake(tmp_path, monkeypatch)
+    out = str(tmp_path / "out")
+    ref = str(tmp_path / "reference.json")
+    monkeypatch.setattr(R, "ref_file", lambda *a, **k: ref)
+    _run(monkeypatch, out, 150.0)
+    d_a = R.run_dir("dual", BIAS_MA, out)
+    gen_a = json.load(open(os.path.join(R.HERE, d_a, R.GENERATOR)))
+    load, during = R.load_wrdata, []
+    def load_during_publications(fn, n):
+        if not during and d_a in fn:                         # the reader's first trace after its op point
+            during.append(fn)
+            for va in (151.0, 152.0):                        # B, C: as the CLI, each writes its reference
+                monkeypatch.setenv("FAKE_VA", str(va))
+                R.run("dual", BIAS_MA, out=out, write=True, split=True)
+            assert len([n for n in os.listdir(out) if "_run_" in n]) == 3 and R.run_dir("dual", BIAS_MA, out) != d_a
+        return load(fn, n)
+    monkeypatch.setattr(R, "load_wrdata", load_during_publications)
+    with pytest.warns(R.Superseded, match="superseded"):
+        res = R.analyse_published("dual", BIAS_MA, out, write=True)
+    assert during and res["op"]["va"] == 150.0 and res["generator"] == gen_a
+    assert json.load(open(ref))["op"]["va"] == 152.0          # C's reference, not the superseded A's
+    monkeypatch.setattr(R, "load_wrdata", load)
+    assert os.path.isdir(os.path.join(R.HERE, d_a))           # pinned during C's prune, so kept
+    assert R.analyse_published("dual", BIAS_MA, out, write=False)["op"]["va"] == 152.0
+    _run(monkeypatch, out, 153.0)                              # D: A is unpinned now
+    assert not os.path.exists(os.path.join(R.HERE, d_a))
+
+
+def test_clean_removes_leftovers_and_keeps_the_current_run(tmp_path, monkeypatch):
+    """#130: --clean (R.clean) on a 6AS6 output directory removes a killed run's staging directory and netlist, the
+    pre-#128 flat traces and the superseded run, and leaves the current run whole and re-analysable, and the logs."""
+    _fake(tmp_path, monkeypatch)
+    out = str(tmp_path / "out")
+    _run(monkeypatch, out, 150.0)
+    _run(monkeypatch, out, 151.0)
+    d, files, _ = _published(out)
+    c = R.case("dual", BIAS_MA)
+    old = time.time() - 2 * R.P.GRACE_S
+    killed = os.path.join(out, f"_staging_{c}_{R.P.new_run_id()}")   # a writer SIGKILLed mid-run (no lock held)
+    os.makedirs(killed)
+    open(os.path.join(killed, R.P.RUN_LOCK), "w").close()
+    rid = os.path.basename(killed).rsplit(f"{c}_", 1)[1]
+    cir = os.path.join(R.HERE, f"_gen_{out.replace('/', '_')}_{c}_{rid}_burst.cir")
+    open(cir, "w").write(R.netlist("dual", "burst", BIAS_MA, out=killed))   # left by the killed run
+    flat = [os.path.join(out, f"{c}_{n}.txt") for n in ("op", "ac", "ac_20", "sine_8", "burst")]
+    for p in flat:
+        open(p, "w").write("pre-#128")
+    for p in (killed, cir):
+        os.utime(p, (old, old))
+    superseded = [os.path.join(out, n) for n in os.listdir(out) if n.startswith(f"{c}_run_")
+                  and os.path.join(out, n) != os.path.join(R.HERE, d)]
+    try:
+        assert R.clean(out) == sorted([killed, cir] + flat + superseded)
+    finally:
+        if os.path.exists(cir):
+            os.remove(cir)
+    assert _published(out) == (d, files, 151.0)
+    assert sorted(n for n in os.listdir(out) if n.endswith("_log.txt")) == sorted(
+        f"{c}_{n.replace(':', '_')}_log.txt" for n in R.split_analyses() + ["burst"])
+
+
+def test_clean_out_leaves_a_live_out_tight_run_alone(tmp_path, monkeypatch):
+    """PR #165 review, finding 1: a convergence run in out_tight is waiting on ngspice with its netlist older than
+    GRACE_S when out is cleaned. out_tight's netlist names share out's prefix (_gen_<out>_tight_...), but clean(out)
+    only removes netlists that write into out and that no writer holds, so the run finishes and publishes."""
+    import threading
+    _fake(tmp_path, monkeypatch)
+    out, tight, go = str(tmp_path / "out"), str(tmp_path / "out_tight"), tmp_path / "go"
+    _run(monkeypatch, out, 150.0)
+    monkeypatch.setenv("FAKE_WAIT", str(go))
+    monkeypatch.setenv("FAKE_VA", "151.0")
+    res, errs = [], []
+    def convergence_run():
+        try:
+            res.append(R.run("dual", BIAS_MA, out=tight, write=False, split=True))
+        except BaseException as e:
+            errs.append(e)
+    t = threading.Thread(target=convergence_run)
+    t.start()
+    try:
+        pre = f"_gen_{tight.replace('/', '_')}_"
+        for _ in range(500):
+            cirs = [f for f in os.listdir(R.HERE) if f.startswith(pre)]
+            if cirs:
+                break
+            time.sleep(0.02)
+        assert cirs, "the out_tight run never wrote its netlist"
+        assert cirs[0].startswith(f"_gen_{out.replace('/', '_')}_")      # the overlapping prefix of the review
+        old = time.time() - 2 * R.P.GRACE_S
+        os.utime(os.path.join(R.HERE, cirs[0]), (old, old))
+        assert [p for p in R.clean(out) if "out_tight" in p] == []
+        assert os.path.exists(os.path.join(R.HERE, cirs[0]))
+    finally:
+        go.write_text("")
+        t.join(60)
+    assert not errs and res[0]["op"]["va"] == 151.0 and R.run_dir("dual", BIAS_MA, tight)
 
 
 def test_ngspice_has_a_wall_clock_limit(tmp_path, monkeypatch):
