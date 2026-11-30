@@ -402,7 +402,7 @@ over hq / standard / eco:
 | H2–H5 above −90 dBc | 5.5e-8 dB | 1e-5 dB | 0.1 dB |
 | H1 amplitude / THD (relative) | 7.1e-10 / 3.0e-9 | 1e-7 / 1e-6 | — |
 | burst Vgk rest / min / trajectory | 5.1e-9 V | 1e-6 V | 0.5 % / 1 % / 0.5 % |
-| burst t_min, recovery τ | 0 | 1e-9 s / 1e-6 | — |
+| burst t_min, recovery τ | 0 / ≤ 7.0e-9 (tail τ, #124; the padded crossing read 0) | 1e-9 s / 1e-6 | — |
 | Newton histograms (every run) | identical | 1e-4 | — |
 
 Every `pass_vs_dz` criterion holds for the C++ core in all three settings. Harmonics below the −90 dBc test floor

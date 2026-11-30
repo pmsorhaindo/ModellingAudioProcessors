@@ -69,7 +69,7 @@ Findings:
 3. Together, (1)+(2) make **16× cost the same as today's 8× (F vs A: 0.99×) with 15 dB less aliasing** (−75 dBc at
    10 kHz/8 V; −66 dBc worst at 19 kHz) and 4× smaller small-signal error (0.013 dB).
 4. **IIR halfbands have a fidelity caveat:** their nonlinear phase near 20 kHz changes the burst-recovery τ by
-   ~5 % (still inside the 10 % criterion, but from 0.04 %). The linear-phase FIR halfband (C) keeps 0.04 % at
+   ~5 % (still inside the 10 % criterion, but from 0.04 %; the padded crossing τ of the time, #124). The linear-phase FIR halfband (C) keeps 0.04 % at
    ~1/3 of the baseline filter cost. So: IIR for the Octatrack / eco path; FIR halfband where phase-exact
    matching to the reference matters (or as a plugin "HQ" mode).
 5. Fractional factors work (12×: −68.5 dBc) but rule out halfband cascades, so they cost more per dB than 16× HB.

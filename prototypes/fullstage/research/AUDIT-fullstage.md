@@ -40,7 +40,8 @@ Fresh run: `python -m pytest -q dk/tests` gave **12 passed in 18 s**. Paths belo
 14. In `analysis.load_wrdata`, the header sniff reads only the first character. `run_refs.analyse` uses positional op indices (`op[1], op[3]...`), which is fragile. Write named vectors and parse by name.
 15. The pnjlim `VCRIT = 0` (`solver.py:19`) is not SPICE's vcrit (vt·ln(vt/√2·Is)). It is a defensible choice for the DZ law, but document it as ours, not "SPICE style".
 16. The test fixture runs the whole of `validate.run()` (18 s). Split it into fast unit tests (Jacobian FD, op, silence, a streaming-equals-whole-buffer check after #6) and a slow marker for the ngspice comparison.
-17. Metric naming: the burst "recovery τ" (1/e of the cycle-averaged Vgk, 12.75 ms) differs from the "≈100 ms recovery" quoted in chat and in the earlier ngspice summary, which used a visual full-recovery time. Pick one, define it in `run_refs.burst_metrics`, and use it everywhere.
+17. Metric naming: the burst "recovery τ" (1/e of the cycle-averaged Vgk, 12.75 ms) differs from the "≈100 ms recovery" quoted in chat and in the earlier ngspice summary, which used a visual full-recovery time. Pick one, define it in `run_refs.burst_metrics`, and use it everywhere. *(#124: defined once as the tail τ in
+   `analysis.py`, used by every burst comparison through `dk/validate.burst_compare`.)*
 
 ## C++ / realtime-readiness checklist
 - **State:** 6 capacitor states, 2 NR unknowns, and fixed 6×6, 2×6, 2×2 matrices. Store them row-major in `std::array`, with no allocation.
