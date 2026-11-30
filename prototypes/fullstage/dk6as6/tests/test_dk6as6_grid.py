@@ -112,13 +112,13 @@ def test_burst_recovery_measure_is_not_the_padded_trace_end():
     0.5 mA with grid current the same DK burst captured for 250 ms crosses 1/e (full-window cycle-mean samples, from
     31 ms) at ~106 ms, where the 120 ms trace's padded crossing says 89 ms. The tail tau that CRIT now compares (a fit
     over 31-118 ms of the 120 ms trajectory) agrees with that observed crossing to 1 %; the padded one does not."""
-    from analysis import cycle_mean
+    from analysis import cycle_mean, TAU_T0
     b120, _ = V.burst(model="dualg", bias=0.5, mode="T")
     b250, _ = V.burst(model="dualg", bias=0.5, mode="T", t_stop=0.25, raw=True)
     t, vg, fs = b250["raw"]
     n = int(round(fs / 1000.0))
     cm = cycle_mean(vg, fs, 1000.0)
-    full = (t >= V.TAIL_T0) & (t <= t[-1] - n / fs)                    # whole one-cycle windows only
+    full = (t >= TAU_T0) & (t <= t[-1] - n / fs)                       # whole one-cycle windows only
     dev = cm[full] - b250["rest_vgk"]
     j = np.nonzero(dev / dev[0] < np.exp(-1))[0][0]
     observed = t[full][j] - t[full][0]

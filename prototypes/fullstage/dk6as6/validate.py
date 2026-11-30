@@ -5,9 +5,10 @@
   There is no (i): no independent 6AS6 SPICE model in this repo's sources.
 Same measurements as dk/validate.py (op point, small signal 20 Hz-20 kHz over the whole resampler chain, H2-H5 of 1 kHz
 sines at spice/run_refs.AMPS, the 4 V tone-burst bias shift and recovery). The shift and trajectory criteria are
-unchanged. Recovery (#124, resolved for this stage in #112): CRIT's burst_tau_rel (1 %) compares the tail tau, the
-decay constant of the post-burst recovery fitted on full-window cycle-mean samples only (burst_compare, below; the
-shared burst_metrics' crossing tau read the zero-padded end of the trace). Without grid current that tail is the
+unchanged. Recovery (#124): CRIT's burst_tau_rel (1 %) compares the tail tau, the decay constant of the post-burst
+recovery fitted on full-window cycle-mean samples only (analysis.tail_tau, shared with the 12AX7 stage through
+dk/validate.burst_compare; the padded crossing tau the records store read the zero-padded end of the trace and started
+on a sample straddling the burst's end). Without grid current that tail is the
 ~0.07 % coupling-cap tail; with it, grid blocking. `python -m dk6as6.validate --rescore` re-evaluates every committed
 results[_grid][_<mode>].json burst comparison from the stored trajectories (no simulation).
 run(model="r51") checks the DK stage with the #51 parameters against reference_r51_0.45mA.json the same way (for
@@ -45,14 +46,14 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
-from analysis import harmonics, thd, db_rel  # noqa: E402 -- after the sys.path setup
+from analysis import harmonics, thd, db_rel, tail_tau, cross_tau  # noqa: E402,F401 -- tail_tau, cross_tau re-exported
 from spice.run_refs import burst_metrics, AMPS  # noqa: E402 -- after the sys.path setup
-from dk.validate import CRIT, aligned  # noqa: E402 -- after the sys.path setup
+from dk.validate import CRIT, aligned, burst_compare, burst_ok  # noqa: E402,F401 -- after the sys.path setup
 from dk6as6.stage import Stage, QUALITY, BIAS_MA  # noqa: E402 -- after the sys.path setup
 from dk6as6 import linear, pentode  # noqa: E402 -- after the sys.path setup
 from dk6as6.circuit import MODE  # noqa: E402 -- after the sys.path setup
 from spice6as6.run_refs import (MODE_BIASES, GRID_BIASES, BOUND_BIASES, HARDNESS, GRID_SHAPE, ref_file,  # noqa: E402,F401
-                                 biases_of, shape)
+                                 biases_of, shape, burst_ref_file)
 
 FS = 48000.0
 PARAMS = {"dual": pentode.DUAL_CONTROL, "r51": pentode.REFIT_51, "dualg": pentode.DUAL_CONTROL,
@@ -159,71 +160,11 @@ def burst(quality="standard", filt="fir", model="dual", bias=BIAS_MA, mode=MODE,
     return m, s.iteration_stats()
 
 
-# The burst recovery measure (#124, resolved here for the 6AS6 stage; PR #128 review). spice/run_refs.burst_metrics'
-# recovery_tau (kept in every record as "padded" tau, informational) starts on the 30.5 ms sample, whose one-cycle mean
-# still straddles the burst's end, and searches the cycle mean right up to the end of the 120 ms trace, where
-# np.convolve(..., "same") pads with zeros: where the true 1/e crossing lies beyond the trace it reports the padded edge
-# (T 0.5 mA with grid current: 89.0 ms on the 120 ms trace, 106.0 ms on a 250 ms one). Both measures below use only the
-# stored 0.5 ms trajectory (traj_t / traj_vgk: the cycle mean at 0-118.5 ms, every sample a full one-cycle window inside
-# the trace) from TAIL_T0 = 31 ms, the first sample whose window has left the burst (10-30 ms):
-#   tail tau   the decay constant of a log-linear fit of |Vgk - rest| over 31-118 ms (the tail single-signed: above
-#              rest for the coupling-cap tail without grid current, below it for grid blocking). THE CRITERION: CRIT's
-#              burst_tau_rel (1 %), unchanged, compares it with the reference's.
-#   cross tau  the time from 31 ms for |Vgk - rest| to fall to 1/e of its 31 ms value, on the same samples; NaN
-#              ("unobserved") if it does not within the trace. Reported, compared where both are observed.
-TAIL_T0, TAIL_T1 = 31e-3, 118e-3
-
-
-def _tail(burst, t0=TAIL_T0, t1=TAIL_T1):
-    t, v = np.array(burst["traj_t"]), np.array(burst["traj_vgk"]) - burst["rest_vgk"]
-    m = (t >= t0 - 1e-9) & (t <= t1 + 1e-9)
-    return t[m], v[m]
-
-
-def tail_tau(burst, t0=TAIL_T0, t1=TAIL_T1):
-    """The tail tau (s) above; NaN if the tail crosses rest (no single decay constant)."""
-    t, v = _tail(burst, t0, t1)
-    sgn = np.sign(np.mean(v))
-    if not np.all(sgn * v > 0):
-        return float("nan")
-    return float(-1.0 / np.polyfit(t, np.log(sgn * v), 1)[0])
-
-
-def cross_tau(burst, t0=TAIL_T0):
-    """The cross tau (s) above; NaN where the 1/e crossing is not observed in the full-window trajectory."""
-    t, v = _tail(burst, t0, burst["traj_t"][-1])
-    j = np.nonzero(v / v[0] < np.exp(-1))[0] if v[0] != 0 else []
-    return float(t[j[0]] - t[0]) if len(j) else float("nan")
-
-
-def _rel(a, b):
-    return abs(a / b - 1) if np.isfinite(a) and np.isfinite(b) else None
-
-
-def burst_compare(dk, ref):
-    """The burst criteria of a DK burst record against its reference's (both burst_metrics dicts): shift, trajectory
-    and the tail tau (CRIT), the cross tau and the padded tau for information."""
-    shift_ref = ref["min_vgk"] - ref["rest_vgk"]
-    tr = np.array(dk["traj_vgk"]) - dk["rest_vgk"]
-    rr = np.array(ref["traj_vgk"]) - ref["rest_vgk"]
-    td, trf = tail_tau(dk), tail_tau(ref)
-    cd, crf = cross_tau(dk), cross_tau(ref)
-    return dict(min_rel=abs((dk["min_vgk"] - dk["rest_vgk"]) / shift_ref - 1),
-                traj_rel=float(np.sqrt(np.mean((tr - rr) ** 2)) / abs(shift_ref)),
-                tau_tested=bool(np.isfinite(trf)),
-                tau_rel=abs(td / trf - 1) if np.isfinite(trf) else None,       # tail tau; inf-safe: NaN DK fails
-                tail_tau_s=dict(dk=td, ref=trf),
-                cross_tau_s=dict(dk=cd, ref=crf), cross_tau_rel=_rel(cd, crf),
-                padded_tau_s=dict(dk=dk["recovery_tau_s"], ref=ref["recovery_tau_s"]),
-                **({"spice_exp_capped": True} if dk.get("spice_exp_capped") else {}),
-                t_min_diff_ms=1e3 * (dk["t_min"] - ref["t_min"]),
-                ref=dict(rest=ref["rest_vgk"], min=ref["min_vgk"]))
-
-
-def burst_ok(b):
-    tau_ok = not b["tau_tested"] or (b["tau_rel"] is not None and np.isfinite(b["tau_rel"])
-                                     and b["tau_rel"] < CRIT["burst_tau_rel"])
-    return b["min_rel"] < CRIT["burst_min_rel"] and b["traj_rel"] < CRIT["burst_traj_rel"] and tau_ok
+# The burst recovery measure (#124): analysis.tail_tau, defined and documented there (why the padded crossing tau
+# that every record still stores as "recovery_tau_s" misread P2 0.6 mA and the grid-current T cases). burst_compare
+# and burst_ok are dk/validate's, shared with the 12AX7 stage; a DK record flagged spice_exp_capped carries the flag.
+# No 6AS6 reference's tail reaches 1/e of its 31 ms value by 118 ms, so every 6AS6 tail tau is the 31-118 ms fit
+# that #128 introduced here, bit for bit.
 
 
 def harm_dev(sine, r):
@@ -288,26 +229,61 @@ def run(T=0.5, quality="standard", filt="fir", model="dual", bias=BIAS_MA, mode=
     return out
 
 
+# Committed records holding 6AS6 DK burst records beside their comparisons, beyond results_file()'s.
+RESCORE_EXTRA = ("results_4x.json", "results_grid_bounds_T_44100.json", "results_grid_bounds_T_burst8V.json")
+
+
+def _runs(x, path=()):
+    """(path, run) for every dict inside a loaded record that holds a DK burst record and its comparison."""
+    if isinstance(x, dict):
+        if isinstance(x.get("burst"), dict) and "traj_t" in x["burst"] and x.get("vs") is not None:
+            yield path, x
+        for k, v in x.items():
+            yield from _runs(v, path + (k,))
+
+
+def rescore_files():
+    """Every committed 6AS6 file rescore() rewrites (absolute paths, sorted)."""
+    files = {results_file(mode, model) for model, modes in (("dual", MODE_BIASES), ("dualg", GRID_BIASES),
+                                                            *((m, BOUND_BIASES) for m in GRID_SHAPE))
+             for mode in modes}
+    return sorted(files | {os.path.join(HERE, f) for f in RESCORE_EXTRA})
+
+
 def rescore():
-    """Re-evaluate the burst comparison of every committed results[_grid][_<mode>].json case with burst_compare (#124),
-    from its stored DK burst record and its reference's, and rewrite the files. Returns {file: {bias: {quality:
-    (status before, status after)}}}."""
+    """Re-evaluate the burst comparison (burst_compare, #124) of every committed 6AS6 run: results[_grid][_<mode>].json
+    and RESCORE_EXTRA, from its stored DK burst record and its reference's (the 4 V reference of its model, bias and
+    mode; for an 8 V burst record, run_refs.burst_ref_file's), and rewrite the files. Returns {file: {path: (status
+    before, after, tau_rel before, after)}}. Records without a stored DK trajectory (adaa_results.json,
+    grid_adaa_results.json, fit_comparison.json) cannot be rescored; their references' tail windows are all 31-118 ms,
+    so their tail taus are unchanged."""
     out = {}
-    for model, modes in (("dual", MODE_BIASES), ("dualg", GRID_BIASES),
-                         *((m, BOUND_BIASES) for m in GRID_SHAPE)):
-        for mode in modes:
-            fn = results_file(mode, model)
-            res = json.load(open(fn))
-            rep = out.setdefault(os.path.basename(fn), {})
-            for b, rb in res.items():
-                for q, r in rb.items():
-                    before = status(r)
-                    o = r["vs"][r["model"]]
-                    o["burst"] = burst_compare(r["burst"], ref(r["model"], float(b), mode)["burst"])
-                    r["passed"]["burst"] = None if o["burst"].get("spice_exp_capped") else burst_ok(o["burst"])
-                    rep.setdefault(b, {})[q] = (before, status(r))
-            json.dump(res, open(fn, "w"), indent=1, default=float)
+    for fn in rescore_files():
+        raw = open(fn).read()
+        res = json.loads(raw)
+        out[os.path.basename(fn)] = rescore_record(res)
+        open(fn, "w").write(json.dumps(res, indent=1, default=float) + ("\n" if raw.endswith("\n") else ""))
     return out
+
+
+def rescore_record(res):
+    """rescore() on one loaded file, in place: {path: (status before, after, tau_rel before, after)}."""
+    rep = {}
+    for path, r in _runs(res):
+        mode = r.get("mode", "T" if "burst_amp_v" in r else "P1")
+        if "burst_amp_v" in r:          # grid_bounds_burst's 8 V records: vs is the comparison itself
+            ref_b = json.load(open(burst_ref_file(r["model"], r["bias_ma"], mode, r["burst_amp_v"])))["burst"]
+            before = (r["passed"]["burst"], r["vs"]["tau_rel"])
+            r["vs"] = burst_compare(r["burst"], ref_b)
+            r["passed"]["burst"] = None if r["vs"].get("spice_exp_capped") else burst_ok(r["vs"])
+            rep["/".join(path)] = (before[0], r["passed"]["burst"], before[1], r["vs"]["tau_rel"])
+            continue
+        o = r["vs"][r["model"]]
+        before = (status(r), o["burst"]["tau_rel"])
+        o["burst"] = burst_compare(r["burst"], ref(r["model"], r["bias_ma"], mode)["burst"])
+        r["passed"]["burst"] = None if o["burst"].get("spice_exp_capped") else burst_ok(o["burst"])
+        rep["/".join(path)] = (before[0], status(r), before[1], o["burst"]["tau_rel"])
+    return rep
 
 
 def status(res):

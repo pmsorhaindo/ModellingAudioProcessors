@@ -55,7 +55,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
-from analysis import load_wrdata, resample_uniform, harmonics, thd, db_rel  # noqa: E402 -- after the sys.path setup
+from analysis import load_wrdata, resample_uniform, harmonics, thd, db_rel, tail_tau, tail_window  # noqa: E402 -- after the sys.path setup
 from spice.run_refs import (SOLVER, SINE, BURST, AC_GRID, AC_EDGES_HZ, AMPS, NGBEHAVIOR, NGSPICE, spice_num,  # noqa: E402 -- after the sys.path setup
                             burst_metrics)
 from spice import publish as P  # noqa: E402 -- after the sys.path setup
@@ -599,10 +599,7 @@ def analyse(model, bias, out="out", generator=None, write=True, mode=MODE):
         _, y = resample_uniform(t, v[:, 0], SINE["fs_resample"], SINE["t_save"], SINE["t_stop"])
         h = harmonics(y, SINE["fs_resample"], SINE["f0"], SINE["ncycles"])
         res["sine"][a] = dict(H_peak_V=h[:5].tolist(), H_dBc=db_rel(h)[:5].tolist(), thd_pct=100 * thd(h))
-    t, v = load_wrdata(os.path.join(o, f"{c}_burst.txt"), 4)
-    tu, g = resample_uniform(t, v[:, 0], 1e6, 0.0, BURST["t_stop"])
-    _, k = resample_uniform(t, v[:, 1], 1e6, 0.0, BURST["t_stop"])
-    res["burst"] = burst_metrics(tu, g - k)
+    res["burst"] = burst_from_dir(model, bias, out, mode)
     if write:   # committed reference data
         write_json(ref_file(model, bias, mode), res)
     return res
@@ -624,14 +621,51 @@ def convergence(model="dual", bias=BIAS_MA, mode=MODE):
              harm_db={x: {f"H{h + 1}": dict(ref_dBc=a["sine"][x]["H_dBc"][h],
                                              diff_db=b["sine"][x]["H_dBc"][h] - a["sine"][x]["H_dBc"][h])
                           for h in range(1, 5)} for x in AMPS})
-    sa, sb = a["burst"], b["burst"]
-    shift = sa["min_vgk"] - sa["rest_vgk"]
-    d["burst"] = dict(shift_rel=abs((sb["min_vgk"] - sb["rest_vgk"]) / shift - 1),
-                      tau_rel=abs(sb["recovery_tau_s"] / sa["recovery_tau_s"] - 1),
-                      traj_rel=float(np.sqrt(np.mean((np.array(sb["traj_vgk"]) - sb["rest_vgk"]
-                                                      - np.array(sa["traj_vgk"]) + sa["rest_vgk"]) ** 2)) / abs(shift)))
-    write_json(os.path.join(HERE, f"convergence_{tag(model, mode)}_{bias:g}mA.json"), d)
+    d["burst"] = convergence_burst(b["burst"], a["burst"])
+    write_json(convergence_file(model, bias, mode), d)
     return d
+
+
+def convergence_file(model="dual", bias=BIAS_MA, mode=MODE):
+    return os.path.join(HERE, f"convergence_{tag(model, mode)}_{bias:g}mA.json")
+
+
+def burst_from_dir(model, bias, out, mode=MODE):
+    """burst_metrics of the 4 V burst trace <case>_burst.txt in run directory `out` (relative to HERE, or absolute)."""
+    t, v = load_wrdata(os.path.join(HERE, out, f"{case(model, bias, mode)}_burst.txt"), 4)
+    tu, g = resample_uniform(t, v[:, 0], 1e6, 0.0, BURST["t_stop"])
+    _, k = resample_uniform(t, v[:, 1], 1e6, 0.0, BURST["t_stop"])
+    return burst_metrics(tu, g - k)
+
+
+def convergence_burst(sb, sa):
+    """The burst part of convergence(): a TIGHT burst record sb against the committed reference's sa. Shift and
+    trajectory relative to the reference's shift; tau_rel the tail tau (#124, analysis.tail_tau), both fitted over the
+    reference's window (NaN if the reference has no recovery time); padded_tau_rel the padded crossing, for
+    information.."""
+    shift = sa["min_vgk"] - sa["rest_vgk"]
+    w = tail_window(sa)
+    trf = tail_tau(sa, w) if w is not None else float("nan")
+    return dict(shift_rel=abs((sb["min_vgk"] - sb["rest_vgk"]) / shift - 1),
+                tau_rel=abs(tail_tau(sb, w) / trf - 1) if np.isfinite(trf) else float("nan"),
+                padded_tau_rel=abs(sb["recovery_tau_s"] / sa["recovery_tau_s"] - 1),
+                traj_rel=float(np.sqrt(np.mean((np.array(sb["traj_vgk"]) - sb["rest_vgk"]
+                                                - np.array(sa["traj_vgk"]) + sa["rest_vgk"]) ** 2)) / abs(shift)))
+
+
+def rescore_convergence(model, bias, mode, out):
+    """#124: recompute the burst comparison of committed convergence_<tag>_<bias>mA.json from the TIGHT run's archived
+    burst trace in `out` (no ngspice run), and rewrite it. The trace must be the one the record was made from: its
+    shift_rel and traj_rel must reproduce exactly, else ValueError. Returns (burst before, after)."""
+    fn = convergence_file(model, bias, mode)
+    d = json.load(open(fn))
+    ref = json.load(open(ref_file(model, bias, mode)))["burst"]
+    new = convergence_burst(burst_from_dir(model, bias, out, mode), ref)
+    if any(new[k] != d["burst"][k] for k in ("shift_rel", "traj_rel")):
+        raise ValueError(f"{out}: not the TIGHT trace of {os.path.basename(fn)} ({d['burst']} vs {new})")
+    before, d["burst"] = d["burst"], new
+    write_json(fn, d)
+    return before, new
 
 
 def biases_of(model, mode=MODE):
@@ -664,6 +698,10 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["--convergence"]:
         for mdl, md, bias in cases(sys.argv[2:] or ["dual"]):
             print(json.dumps(convergence(mdl, bias, md), indent=1))
+        sys.exit(0)
+    if sys.argv[1:2] == ["--rescore-convergence"]:   # --rescore-convergence DIR case ... (#124; no ngspice)
+        for mdl, md, bias in cases(sys.argv[3:]):
+            print(mdl, md, bias, json.dumps(rescore_convergence(mdl, bias, md, sys.argv[2]), default=float))
         sys.exit(0)
     if sys.argv[1:] == ["--write-netlist"]:
         print("wrote", *write_netlist())

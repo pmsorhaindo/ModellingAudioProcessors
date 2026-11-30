@@ -268,6 +268,7 @@ and compared with the committed JSONs; ngspice 41, as the references. This is th
 | H2–H5 with reference above −90 dBc, max | 1.1e-3 dB (H4, 2 V, −82.2 dBc) | 5.5e-4 dB (H4, 2 V, −79.2 dBc) | 7.6e-4 dB (H4, 2 V, −74.5 dBc) | 2.5e-4 dB (H4, 2 V, −67.7 dBc) |
 | H2–H5 at −90 to −120 dBc, max | 0.044 dB (H4, 0.5 V, −118.9 dBc) | 0.0083 dB (H5, 2 V, −98.0 dBc) | 0.080 dB (H4, 0.5 V, −111.4 dBc) | 0.069 dB (H4, 0.5 V, −104.1 dBc) |
 | burst shift / trajectory, relative | 1.6e-6 / 2.0e-7 | 1.3e-6 / 1.3e-7 | 1.2e-6 / 1.7e-7 | 9.4e-7 / 1.4e-7 |
+| burst recovery: tail τ, relative (#124) | 4.7e-07 | 2.3e-07 | 1.9e-08 | 2.2e-07 |
 
 Below −120 dBc the references are at their numerical floor (up to 5.5 dB: H5 at 0.05 V, 0.1 mA, −156.1 dBc), which is why
 CRIT tests only above −90 dBc. So above −90 dBc the references are converged to ≤ 1.1e-3 dB (0.1 mA, H4 at 2 V; the
@@ -1058,6 +1059,7 @@ Partial; completing it is #125. Started for T and P2 at 0.25 and 0.45 mA only (`
 | H2–H5 with reference above −90 dBc, max | — | 8.2e-3 dB (H4, 2 V, −80.0 dBc) | 3.5e-3 dB (H5, 2 V, −68.5 dBc) | 3.2e-3 dB (H3, 0.05 V, −85.6 dBc) |
 | H4 at 0.5 V (P2's largest DK deviation) | — | — | 1.3e-3 dB | 8.0e-4 dB |
 | burst shift / trajectory | — | 1.4e-7 / 1.0e-7 | **not run** (below) | **not run** |
+| burst recovery: tail τ (#124) | — | 4.3e-08 | **not run** | **not run** |
 
 - **T 0.25 mA:** ngspice's TIGHT transient aborts at its first step ("Timestep too small", node in1, at 2.5 ns), the
   first-step failure #118 met with other settings; the reference itself runs at the unchanged #5 settings. Nothing
@@ -1343,6 +1345,12 @@ tail τ of the 120 ms run matches the crossing actually observed in the long run
 and that the padded 89 ms does not. The 12AX7 stage's validation (`dk/validate.py`) still uses the shared crossing.
 Its bypass-cap recovery (τ ≈ 9 ms) crosses 1/e far inside the trace, so it does not read the padding, but it starts
 on the same straddling sample: left to #124.
+*Shared by #124. The tail τ is now `analysis.tail_tau`, defined and documented there, and `burst_compare` /
+`burst_ok` are `dk/validate`'s, used by both stages (`dk/RESULTS.md`, "Burst recovery metric (#124)"). The fit window
+now ends at the recovery's first e-fold if that comes before 118 ms, so that the 12AX7's tail, which crosses rest, has
+a decay constant. No 6AS6 4 V reference reaches 1/e by 118 ms, so every number above is unchanged, bit for bit.
+`results_4x.json`, which this rescore had not covered, is now compared (≤ 0.0052 %). The only 6AS6 value that moves is
+the experimental RSD-2 T 0.35 mA 8 V bound ("8 V burst", below).*
 
 ### What the grid current changes (DK standard, ngspice agreeing to the digits shown; `python -m dk6as6.grid tables`)
 **4 V, 1 kHz burst (10–30 ms): grid DC (cycle-mean Vgk), V.** "No grid" is the #111 stage. Raw shift and trajectory,
@@ -1937,7 +1945,7 @@ burst amplitude changed (1 kHz, 10–30 ms, 120 ms), plus the op point, which ma
 side is `validate.burst(amp=8)` and `validate.burst_compare` / `burst_ok`, unchanged (`dk/validate.CRIT`: shift 0.5 %,
 trajectory 0.5 %, tail τ 1 %), with the op point against the reference: `python -m dk6as6.grid_bounds_burst --burst8`
 → `results_grid_bounds_T_burst8V.json`. **Every case passes every criterion at both rates, standard and hq**:
-shift ≤ 0.14 %, trajectory ≤ 0.11 %, tail τ ≤ 0.45 % of the reference's (largest over every case). EHX-1's 0.35 mA 8 V reference took 3 h 54 min (a
+shift ≤ 0.14 %, trajectory ≤ 0.11 %, tail τ ≤ 0.44 % of the reference's (largest over every case; 0.45 % before #124's fit window). EHX-1's 0.35 mA 8 V reference took 3 h 54 min (a
 first attempt hit `run_refs.NGSPICE_TIMEOUT_S`, 4 h, and was re-run with `NGSPICE_TIMEOUT_S=36000`; the other 14 took
 15–17 min, all 15 started together).
 
@@ -1952,7 +1960,7 @@ first attempt hit `run_refs.NGSPICE_TIMEOUT_S`, 4 h, and was re-run with `NGSPIC
 | 0.25 mA | RSD-2 | -5.3748 | -1.128 | -6.503 / -5.372 / -5.372 / -5.373 | 115.4 ms | 2.75 / 1.34 | passed / passed |
 | 0.25 mA | EHX-1 | -5.3748 | -1.128 | -6.503 / -5.372 / -5.372 / -5.373 | 115.4 ms | 2.75 / 1.34 | passed / passed |
 | 0.35 mA | RSD-1 | -3.9416 | -1.449 | -5.390 / -3.947 / -3.947 / -3.944 | 107.3 ms | -5.81 / -2.67 | passed / passed |
-| 0.35 mA | RSD-2 | -3.9416 | -1.443 | -5.384 / -3.942 / -3.942 / -3.942 | 68.4 ms | -0.25 / -0.07 | passed / passed |
+| 0.35 mA | RSD-2 | -3.9416 | -1.443 | -5.384 / -3.942 / -3.942 / -3.942 | 69.6 ms | -0.25 / -0.07 | passed / passed |
 | 0.35 mA | EHX-1 | -3.9416 | -1.447 | -5.389 / -3.946 / -3.945 / -3.944 | 106.6 ms | -4.41 / -2.02 | passed / passed |
 | 0.45 mA | RSD-1 | -2.6527 | -2.665 | -5.318 / -3.452 / -3.346 / -3.017 | 106.3 ms | -799.17 / -364.37 | passed / passed |
 | 0.45 mA | RSD-2 | -2.6527 | -2.644 | -5.297 / -3.433 / -3.330 / -3.009 | 106.3 ms | -780.67 / -356.01 | passed / passed |
@@ -1972,7 +1980,7 @@ first attempt hit `run_refs.NGSPICE_TIMEOUT_S`, 4 h, and was re-run with `NGSPIC
 | 0.25 mA | RSD-2 | -5.3748 | -1.128 | -6.502 / -5.372 / -5.372 / -5.373 | 115.4 ms | 2.75 / 1.34 | passed / passed |
 | 0.25 mA | EHX-1 | -5.3748 | -1.128 | -6.502 / -5.372 / -5.372 / -5.373 | 115.4 ms | 2.75 / 1.34 | passed / passed |
 | 0.35 mA | RSD-1 | -3.9416 | -1.448 | -5.390 / -3.947 / -3.947 / -3.944 | 107.3 ms | -5.81 / -2.67 | passed / passed |
-| 0.35 mA | RSD-2 | -3.9416 | -1.442 | -5.383 / -3.942 / -3.942 / -3.942 | 68.5 ms | -0.25 / -0.07 | passed / passed |
+| 0.35 mA | RSD-2 | -3.9416 | -1.442 | -5.383 / -3.942 / -3.942 / -3.942 | 69.6 ms | -0.25 / -0.07 | passed / passed |
 | 0.35 mA | EHX-1 | -3.9416 | -1.446 | -5.388 / -3.946 / -3.945 / -3.944 | 106.6 ms | -4.41 / -2.02 | passed / passed |
 | 0.45 mA | RSD-1 | -2.6527 | -2.664 | -5.317 / -3.452 / -3.346 / -3.017 | 106.3 ms | -799.16 / -364.37 | passed / passed |
 | 0.45 mA | RSD-2 | -2.6527 | -2.643 | -5.296 / -3.433 / -3.330 / -3.009 | 106.3 ms | -780.67 / -356.00 | passed / passed |
@@ -1984,8 +1992,10 @@ first attempt hit `run_refs.NGSPICE_TIMEOUT_S`, 4 h, and was re-run with `NGSPIC
 **What moves at 8 V.**
 - **0.1–0.25 mA:** no blocking (Vgk 1.0–2.8 mV *above* rest at 35 ms, the coupling-cap tail), identical across shapes.
 - **0.35 mA:** the onset. The nominal blocks by 5.8 mV at 35 ms (2.7 mV at 118.5 ms; tail τ 107 ms), EHX-1 by
-  4.4 mV, but RSD-2 barely blocks (0.25 mV). Its tail is near zero, so its fitted τ (68 ms) describes a residual about a twentieth the
-  size; ngspice agrees with it to 0.45 %.
+  4.4 mV, but RSD-2 barely blocks (0.25 mV). Its tail is near zero, so its fitted τ (70 ms) describes a residual about a twentieth the
+  size; ngspice agrees with it to 0.44 %. It is the only 6AS6 reference whose tail reaches 1/e of its 31 ms value
+  inside the trace (at 100.5 ms), so #124's fit window (the first e-fold) ends there: 69.6 ms, against 68.4 ms
+  over 31–118 ms.
 - **0.45–0.5 mA: real blocking**, 0.78–1.36 V at 35 ms. The bounds move the peak shift by ≤ 21 mV (≤ 0.8 %), the
   residual by ≤ 19 mV (≤ 2.4 %) and the tail τ by < 0.1 ms, against the nominal (RSD-2 blocks least,
   as at 4 V).

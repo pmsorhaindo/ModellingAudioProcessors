@@ -771,6 +771,10 @@
        "dk": 0.11292342331127192,
        "ref": 0.11291660322930189
       },
+      "tail_window_s": [
+       0.031,
+       0.11800000000000001
+      ],
       "cross_tau_s": {
        "dk": NaN,
        "ref": NaN
@@ -780,6 +784,7 @@
        "dk": 0.08413802083333334,
        "ref": NaN
       },
+      "padded_tau_rel": null,
       "t_min_diff_ms": 0.0,
       "ref": {
        "rest": -8.016824339999996,
@@ -1635,6 +1640,10 @@
        "dk": 0.11292338644292757,
        "ref": 0.11291660322930189
       },
+      "tail_window_s": [
+       0.031,
+       0.11800000000000001
+      ],
       "cross_tau_s": {
        "dk": NaN,
        "ref": NaN
@@ -1644,6 +1653,7 @@
        "dk": 0.08429427083333334,
        "ref": NaN
       },
+      "padded_tau_rel": null,
       "t_min_diff_ms": 0.0,
       "ref": {
        "rest": -8.016824339999996,
@@ -2503,6 +2513,10 @@
        "dk": 0.11394962993023551,
        "ref": 0.11394612912459462
       },
+      "tail_window_s": [
+       0.031,
+       0.11800000000000001
+      ],
       "cross_tau_s": {
        "dk": NaN,
        "ref": NaN
@@ -2512,6 +2526,7 @@
        "dk": NaN,
        "ref": NaN
       },
+      "padded_tau_rel": null,
       "t_min_diff_ms": 0.0,
       "ref": {
        "rest": -5.37479449000177,
@@ -3368,6 +3383,10 @@
        "dk": 0.11394962225078821,
        "ref": 0.11394612912459462
       },
+      "tail_window_s": [
+       0.031,
+       0.11800000000000001
+      ],
       "cross_tau_s": {
        "dk": NaN,
        "ref": NaN
@@ -3377,6 +3396,7 @@
        "dk": NaN,
        "ref": NaN
       },
+      "padded_tau_rel": null,
       "t_min_diff_ms": 0.0,
       "ref": {
        "rest": -5.37479449000177,
@@ -4237,6 +4257,10 @@
        "dk": 0.11188188479079265,
        "ref": 0.11187998003555176
       },
+      "tail_window_s": [
+       0.031,
+       0.11800000000000001
+      ],
       "cross_tau_s": {
        "dk": NaN,
        "ref": NaN
@@ -4246,6 +4270,7 @@
        "dk": NaN,
        "ref": NaN
       },
+      "padded_tau_rel": null,
       "t_min_diff_ms": 0.0,
       "ref": {
        "rest": -3.941618732303993,
@@ -5103,6 +5128,10 @@
        "dk": 0.11188187010016351,
        "ref": 0.11187998003555176
       },
+      "tail_window_s": [
+       0.031,
+       0.11800000000000001
+      ],
       "cross_tau_s": {
        "dk": NaN,
        "ref": NaN
@@ -5112,6 +5141,7 @@
        "dk": NaN,
        "ref": NaN
       },
+      "padded_tau_rel": null,
       "t_min_diff_ms": 0.0,
       "ref": {
        "rest": -3.941618732303993,
@@ -5975,6 +6005,10 @@
        "dk": 0.10909985722893704,
        "ref": 0.10909867207065554
       },
+      "tail_window_s": [
+       0.031,
+       0.11800000000000001
+      ],
       "cross_tau_s": {
        "dk": NaN,
        "ref": NaN
@@ -5984,6 +6018,7 @@
        "dk": NaN,
        "ref": NaN
       },
+      "padded_tau_rel": null,
       "t_min_diff_ms": 0.0,
       "ref": {
        "rest": -2.652700740001386,
@@ -6845,6 +6880,10 @@
        "dk": 0.10909983355672659,
        "ref": 0.10909867207065554
       },
+      "tail_window_s": [
+       0.031,
+       0.11800000000000001
+      ],
       "cross_tau_s": {
        "dk": NaN,
        "ref": NaN
@@ -6854,6 +6893,7 @@
        "dk": NaN,
        "ref": NaN
       },
+      "padded_tau_rel": null,
       "t_min_diff_ms": 0.0,
       "ref": {
        "rest": -2.652700740001386,
@@ -7721,6 +7761,10 @@
        "dk": 0.10458748764094716,
        "ref": 0.10603456345001498
       },
+      "tail_window_s": [
+       0.031,
+       0.11800000000000001
+      ],
       "cross_tau_s": {
        "dk": NaN,
        "ref": NaN
@@ -7730,6 +7774,7 @@
        "dk": NaN,
        "ref": 0.089001
       },
+      "padded_tau_rel": null,
       "spice_exp_capped": true,
       "t_min_diff_ms": 0.0,
       "ref": {
@@ -8599,6 +8644,10 @@
        "dk": 0.10458746721995042,
        "ref": 0.10603456345001498
       },
+      "tail_window_s": [
+       0.031,
+       0.11800000000000001
+      ],
       "cross_tau_s": {
        "dk": NaN,
        "ref": NaN
@@ -8608,6 +8657,7 @@
        "dk": NaN,
        "ref": 0.089001
       },
+      "padded_tau_rel": null,
       "spice_exp_capped": true,
       "t_min_diff_ms": 0.0,
       "ref": {

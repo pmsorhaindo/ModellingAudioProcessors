@@ -283,11 +283,13 @@ at tight ngspice tolerances (reltol 1e-6, 0.5 µs step; `spice/RESULTS.md`, v3).
 | operating point, each of Va/Vk/Ia/Vgk | 1 % | 0.1 % | 2.1×10⁻⁹ (Vk) | 5×10⁵ |
 | H2–H5 at 0.05/0.5/2/8 V, where ref > floor | 1 dB, floor −100 dBc | 0.1 dB, floor −90 dBc | 0.00076 dB (H5, 2 V) | 130× |
 | burst Vgk shift | 5 % | 0.5 % | 0.031 % | 16× |
-| burst recovery τ | 10 % | 1 % | 0.041 % | 24× |
+| burst recovery τ (tail τ since #124) | 10 % | 1 % | 0.0012 % (0.041 % as the padded crossing) | 850× |
 | burst trajectory RMS / shift | 5 % | 0.5 % | 0.0034 % | 145× |
 | small signal 20 Hz–20 kHz (unchanged) | 0.1 dB | 0.1 dB | 0.0520 dB, trapezoidal warping (#38 budget below) | 1.9× |
 
-With `filt="iir"` the worst values are 2.1×10⁻⁹ / 0.00053 dB / 0.030 % / 0.082 % / 0.0047 %, also passing.
+With `filt="iir"` the worst values are 2.1×10⁻⁹ / 0.00053 dB / 0.030 % / 0.0014 % / 0.0047 %, also passing (recovery τ
+was 0.082 % as the padded crossing; #124, rerun from the DK burst, every setting: 0.0006 / 0.0014 / 0.0105 % at hq /
+standard / eco).
 
 ## Against (ii), same valve equations — the test
 
@@ -296,7 +298,7 @@ With `filt="iir"` the worst values are 2.1×10⁻⁹ / 0.00053 dB / 0.030 % / 0.
 | operating point (Va, Vk, Ia, Vgk) | within 0.1 % | all within 2×10⁻⁹ relative (Va 204.536 V, Vk 1.4321 V, Ia 0.9546 mA, Vgk −1.5178 V) | pass |
 | small signal, 20 Hz–20 kHz | within 0.1 dB | **0.0520 dB** worst, at 20 kHz (with resampling filters; stage alone 0.0518 dB; before #38, on a grid without the band edge, 0.0517 dB at 19.95 kHz). −0.0067 dB at 10 kHz, < 0.001 dB at 1 kHz and below. At 4× it is 0.213 dB (fail). Breakdown: "Small-signal error budget" below | pass |
 | H2–H5 per drive level (where the reference is above −90 dBc) | within 0.1 dB | worst 0.00076 dB (H5 at 2 V: −43.0353 vs ref −43.0346 dBc); every tested harmonic ≤ 0.00076 dB; H1 within 2.1×10⁻⁵ dB; THD 0.169/1.776/16.700/60.691 % vs ref 0.169/1.776/16.700/60.693 % | pass |
-| 4 V burst: cycle-averaged Vgk shift, recovery τ, trajectory | 0.5 % / 1 % / 0.5 % RMS of shift | shift −2.841 V vs −2.842 V (0.03 %); τ 12.755 ms vs 12.750 ms (0.04 %, i.e. 2 samples at 384 kHz); trajectory RMS 0.003 % of shift; minimum at 30.0 ms in both | pass |
+| 4 V burst: cycle-averaged Vgk shift, recovery τ, trajectory | 0.5 % / 1 % / 0.5 % RMS of shift | shift −2.841 V vs −2.842 V (0.03 %); tail τ 12.6887 ms vs 12.6885 ms (0.0012 %; #124, fitted over 31–43.5 ms, the reference's first e-fold; the padded crossing it replaced read 12.755 vs 12.750 ms, 0.04 %, i.e. 2 samples at 384 kHz); trajectory RMS 0.003 % of shift; minimum at 30.0 ms in both | pass |
 
 **Measurement fix (issue #2).** Earlier figures (H5 at 0.5 V −0.645 dB, H3 at 0.05 V 0.22 dB) were an artefact: `Stage.process` resamples offline, so its last ~1.3 ms is FIR ringing against zero padding, and `harmonics()` analyses the last cycles of the buffer. `validate.py` now simulates 20 ms extra and ends the analysis window before that tail. The remaining -0.138 dB on H5 at 0.5 V was reference precision: an ngspice run with reltol 1e-6 and a 0.5 µs step gave −97.866 dBc (audit, 4 Nov 2026), within 0.004 dB of DK. Since #5 the committed reference is that tight run (−97.875 dBc, DK within 0.005 dB); H5 at 0.5 V is now below the −90 dBc floor anyway. Since #14 the resampler streams: every run feeds `latency_samples` extra input and drops that many output samples, so the analysed window never depends on input past the end of the signal, and the 20 ms guard is gone. Table rows below are generated from `results.json`.
 
@@ -319,6 +321,113 @@ and below 1 kHz the DK response matches ngspice's AC analysis to < 10⁻⁵ dB. 
 use a higher-order discretisation for the small capacitances; or relax the criterion above ~10 kHz.
 **Decision (Michael, 4 Nov 2026): 8×.** Re-measured at 8×: 0.050 dB (chain), 0.052 dB (stage) — pass.
 The warping correction is now the eco setting (#17, above): 4× with the small caps pre-warped, 0.054 dB.
+
+## Burst recovery metric (#124): one definition for every burst comparison
+The recovery criterion (CRIT's `burst_tau_rel`, 1 %, unchanged) now compares the **tail τ**, defined and documented
+once in `analysis.py` (`tail_window`, `tail_tau`) and applied by `dk/validate.burst_compare`. That comparison is
+shared by the 12AX7 stage, the 6AS6 stage in every mode (`dk6as6/validate` wraps it), the WDF stage, the C++ parity
+checks (`cpp/validate_cpp[_6as6].py`) and the ngspice TIGHT convergence check (`spice6as6/run_refs.convergence`).
+No reference JSON changes: every input is already in the committed records (`rest_vgk`, `traj_t` / `traj_vgk`).
+
+**What it measures.** How fast the cycle-averaged grid bias returns to rest after the 4 V burst (10–30 ms): the
+12AX7's bypass-cap recovery (τ ≈ 12.7 ms; it overshoots rest at ~77 ms), the 6AS6 coupling-cap tail (88–114 ms) and,
+with grid current, its grid blocking (102–107 ms). The tail τ is −1 / slope of a least-squares fit of ln(v / v0),
+v = cycle-mean Vgk − rest, on the 0.5 ms trajectory. Every sample on that trajectory is a full one-cycle window inside
+the trace. The fit runs from 31 ms, the first sample whose window has left the burst, to the last sample before v / v0
+drops below 1/e (crossing rest counts), and at most to 118 ms. That is the recovery's first e-fold, or as much of it as
+the trace holds. For a single exponential the result is its time constant either way. The DK record is fitted over the
+reference's window, so both sides use the same samples. A tail that does not decay has no recovery time (PR #168
+review): the fitted slope must be finite and negative, and τ at most 10 window lengths. The fitted tail must therefore fall
+by at least 9.5 % across the window. A growing tail, an exactly flat one, or a constant offset whose slope is only
+rounding all fail that. The longest committed tail is 114 ms over the 87 ms window, so the bound has a margin of 7.6×. If
+the reference has no window or does not decay, recovery is not tested, and `tau_untested` records why (the shift and
+trajectory criteria still compare the whole trajectory). If the DK record has no recovery time on that window, it fails.
+
+**What the old metric was, and why P2 0.6 mA failed it.** `analysis.recovery_tau` (still stored in every record as
+`recovery_tau_s`, now labelled the padded crossing and informational only) took the full-rate cycle mean's value at
+30.5 ms as v0 and reported the first time it fell below v0 / e. It had three defects:
+1. **The start sample straddles the burst.** The 30.5 ms window, [30.0, 31.0) ms, still holds the burst's end. P2
+   0.6 mA hardly shifts at all: its tail is +110 µV at 31 ms. On the DK side that window also holds the 8× interpolator's
+   ringing after the burst (Vgk is seen after the interpolator), so v0 was 186.8 µV for DK against 110.3 µV for
+   ngspice, and the 1/e levels 68.7 µV against 40.6 µV. The two tails agree to 0.26 % from 31 ms on, and they cross
+   those levels at 72.2 ms and 118.3 ms: **41.7 ms against 87.8 ms, 52.5 % off**. This is why the shift, the trajectory
+   and the fitted tail all agreed while this one number did not. The tail τ gives 87.58 against 87.60 ms (0.027 %).
+2. **It reads the zero padding.** The crossing search runs to the end of the full-rate cycle mean, where
+   `np.convolve(..., "same")` pads with zeros. Where the true crossing lies beyond the trace, it reports the padded edge
+   (#128: 89.0 ms in every T case with grid current, against 106.0 ms on a 250 ms capture).
+3. **It is one quantised sample.** The crossing falls on each run's own time grid (DK 2.6 µs at 8×, ngspice 1 µs).
+   Most of the 12AX7's 0.041 % (12.755 against 12.750 ms) is that quantisation, and two runs that cross on the same
+   sample read exactly 0 (the C++ parity's "measured 0").
+
+#128 had already fixed the 6AS6 side with a 31–118 ms fit (`dk6as6/validate.tail_tau`). That fit cannot be shared: the
+12AX7 tail crosses rest, so a log fit over 31–118 ms is undefined there (it returns NaN, which would have left the
+12AX7 recovery untested). Ending the window at the first e-fold makes one definition serve both stages. No 6AS6
+4 V reference reaches 1/e by 118 ms, so every 6AS6 value #128 recorded is unchanged, bit for bit.
+
+**Rerun (rescored from the committed records, no simulation):** `python -m dk.validate --rescore` (12AX7 and WDF:
+`dk.validate.RESCORE_FILES`), `python -m cpp.validate_cpp --rescore` (the stored C++ / Python deviations) and
+`python -m dk6as6.validate --rescore` (every 6AS6 record with a stored trajectory). `dk/tests/test_burst_metric.py`
+checks the definition on synthetic records and checks that every committed comparison is current.
+
+12AX7, against (ii) (dz). The worst tail τ is 0.013 %, the worst padded crossing was 0.062 %, and no pass / fail
+changed. Koren (i) is informational: 4.21 % → 4.44 % at 48 kHz (its own bypass-cap recovery is 13.28 ms against
+12.69 ms).
+
+| record | settings | τ_rel, padded crossing → tail τ | DK / ref tail τ, ms |
+|---|---|---|---|
+| `dk/results.json`, `results_fastmath.json`, `wdf/results.json` (48 kHz) | hq / standard / eco | 0.0408 / 0.0408 / 0.0408 % → 0.0004 / 0.0012 / 0.0107 % | 12.6886 / 12.6887 / 12.6872 vs 12.6885 |
+| `filt="iir"`, rerun from the DK burst (48 kHz) | hq / standard / eco | 0.0715 / 0.0817 / 0.0817 % → 0.0006 / 0.0014 / 0.0105 % | |
+| `dk/` and `cpp/results_sample_rates.json` | 44.1–192 kHz × 3 | 0.0000–0.0622 % → 0.0001–0.0129 % (table above) | 12.6869–12.6887 |
+| `dk/results_issue96_shipped.json` (44.1 kHz, Python and C++) | hq / standard / eco | 0.0400 / 0.0622 / 0.0400 % → 0.0006 / 0.0002 / 0.0129 % | |
+| `cpp/results_internal_rate_proposal.json` | 88.2–192 kHz × 3 | 0.0000–0.0400 % → 0.0002–0.0131 % | |
+
+The C++ / Python deviation of the recovery τ (`cpp/validate_cpp.LIMITS["burst_tau_rel"]`, 1e-6, unchanged) is now a fit
+on trajectories that differ by ≤ 5.0e-9 V. It reads 6e-13 to 7.0e-9 (worst at 176.4 kHz hq) where the padded crossing read 0
+(the same sample). `burst_crit` goes up to 7.0e-9 (limit 1e-7). `cpp/results.json` (#62, Linux gcc) stores no C++ burst
+record, so it cannot be rescored; its recorded 0 is the padded crossing's. `test_validate_reproduced` recomputes the
+deviation live on every CI run.
+
+6AS6 (every mode, with and without grid current, the #131 bounds and their 44.1 kHz and 8 V runs). No status changed.
+
+| record | cases | padded crossing (pre-#128): compared / τ_rel | τ_rel at #128 (31–118 ms) | τ_rel now | unchanged |
+|---|---|---|---|---|---|
+| `results.json` (P1) | 9 | 0 / – | 0.0022–0.0028 % | 0.0022–0.0028 % | 9 |
+| `results_P2.json` | 8 | 2 / **52.50–53.03 %** (0.6 mA) | 0.0012–0.0272 % | 0.0012–0.0272 % | 8 |
+| `results_T.json` | 10 | 0 / – | 0.0011–1.3647 %* | 0.0011–1.3647 %* | 10 |
+| `results_grid.json`, `results_grid_T.json` | 6 + 12 | 6 / 0.0002–0.0019 % | 0.0000–0.0060 % | 0.0000–0.0060 % | 18 |
+| `results_grid_{rsd2,ehx1}_T.json` | 12 + 12 | 12 / 0.0002–0.0019 % | 0.0000–0.0060 % | 0.0000–0.0060 % | 24 |
+| `results_grid_bounds_T_44100.json` | 30 | 12 / 0.0001–0.0033 % | 0.0000–0.0059 % | 0.0000–0.0059 % | 30 |
+| `results_grid_bounds_T_burst8V.json` (8 V) | 60 | 36 / 0.0000–**99.99 %** | 0.0000–0.4413 % | 0.0000–0.4375 % | 56 |
+| `results_4x.json` (informational 4×) | 7 | 0 / – | **not compared** (pre-#128 record) | 0.0003–0.0052 % | 0 |
+
+*T 0.6 mA without grid current: ngspice's exp() cap, so not compared ("inconclusive"), as before.
+
+The 11 cases (of 166) that change:
+- **`results_4x.json`:** #128's rescore did not cover this file, so its seven records still held the pre-#128
+  comparison. In those, recovery was "not tested", because the reference's padded crossing was not observed. They are
+  now compared and pass (≤ 0.0052 %).
+- **RSD-2 T 0.35 mA, 8 V** (`results_grid_bounds_T_burst8V.json`, 48 and 44.1 kHz, standard and hq; experimental): this
+  is the one 6AS6 reference whose tail reaches 1/e inside the trace (at 100.5 ms; its tail is a near-zero residual,
+  0.26 mV). The window therefore ends at 100 ms. The reference's tail τ is 69.39 ms (68.18 ms over 31–118 ms). τ_rel goes
+  0.322 → 0.296 % (48 kHz) and 0.441 → 0.437 % (44.1 kHz). Both still pass.
+
+The ADAA records (`dk6as6/adaa_results.json`, `grid_adaa_results.json`) and `fit_comparison.json` store no DK
+trajectory, so they cannot be rescored. All their references are 4 V references with a 31–118 ms window, so their
+recorded tail-τ comparisons are what the shared metric gives. The five completed ngspice TIGHT convergence runs
+(`spice6as6/convergence_dual_{0.1,0.25,0.45,0.6}mA.json`, `convergence_dual_T_0.45mA.json`) held the padded crossing,
+NaN in every case (the crossing was never observed), so their recovery was not compared. They are rescored from the
+TIGHT runs' archived burst traces (`python -m spice6as6.run_refs --rescore-convergence DIR dual dual/T:0.45`, no
+ngspice run; PR #168 review). The rescore refuses a trace whose shift and trajectory differences do not reproduce the
+committed ones exactly, and all five reproduce bit for bit. TIGHT moves the tail τ by 4.7e-07 / 2.3e-07 /
+1.9e-08 / 2.2e-07 (P1 0.1 / 0.25 / 0.45 / 0.6 mA) and 4.3e-08 (T 0.45 mA), against CRIT's 1e-2.
+The shift and trajectory (≤ 1.6e-6) are unchanged. The P2 TIGHT runs never finished their bursts (`burst: null`,
+#125), so there is nothing to rescore.
+
+**Not changed: the shift is a straddling sample too.** `min_vgk` is the minimum of the cycle mean over 10.5–119 ms.
+In every committed reference (12AX7 and 6AS6) it falls on the 30.0 ms sample, whose window is half burst and half
+silence. It is a fixed, well-defined sample that both sides compute the same way, so the comparison is valid, but it
+reads the waveform's last half-cycle rather than the bias shift alone (12AX7: −2.84 V at 30.0 ms against −0.24 V at
+29.5 ms). That is outside #124 (the recovery time), and it is filed as #167.
 
 ## Small-signal error budget (#38): the 1.9× headroom is the trapezoidal warping
 `python -m dk.budget [--e2e]` prints the tables below; `dk/tests/test_smallsignal_budget.py` pins them. The deviation
@@ -648,28 +757,30 @@ eco.
 | 192 | 16× / 3072 | 8× / 1536 | 4× / 768 |
 
  **Reference validation.** Each paired cell is **Python / C++**. AC and tested H2–H5 errors are maxima in dB;
-limits are 0.1 dB. Burst is shift / recovery τ / trajectory error in %, limits 0.5 / 1 / 0.5 %.
+limits are 0.1 dB. Burst is shift / recovery τ / trajectory error in %, limits 0.5 / 1 / 0.5 %. Recovery τ is the
+tail τ (#124, "Burst recovery metric" below), rescored from the committed records; the padded crossing it replaced
+read 0.0026–0.0622 % here.
 
 | host kHz | setting | AC stage dB P / C | AC chain dB P / C | H2–H5 dB P / C | burst % Python | burst % C++ |
 |---|---|---|---|---|---|---|
-| 44.1 | hq | 0.01525 / 0.01525 | 0.01492 / 0.01492 | 0.000247 / 0.000247 | 0.0633 / 0.0400 / 0.0063 | 0.0633 / 0.0400 / 0.0063 |
-| 44.1 | standard | 0.06152 / 0.06152 | 0.06085 / 0.06085 | 0.000877 / 0.000877 | 0.0630 / 0.0622 / 0.0079 | 0.0630 / 0.0622 / 0.0079 |
-| 44.1 | eco | 0.06421 / 0.06421 | 0.06359 / 0.06359 | 0.019561 / 0.019561 | 0.0977 / 0.0400 / 0.0168 | 0.0977 / 0.0400 / 0.0168 |
-| 48 | hq | 0.01287 / 0.01287 | 0.01331 / 0.01331 | 0.000228 / 0.000228 | 0.0308 / 0.0408 / 0.0035 | 0.0308 / 0.0408 / 0.0035 |
-| 48 | standard | 0.05184 / 0.05184 | 0.05196 / 0.05196 | 0.000760 / 0.000760 | 0.0306 / 0.0408 / 0.0034 | 0.0306 / 0.0408 / 0.0034 |
-| 48 | eco | 0.05371 / 0.05371 | 0.05380 / 0.05380 | 0.016495 / 0.016495 | 0.0091 / 0.0408 / 0.0078 | 0.0091 / 0.0408 / 0.0078 |
-| 88.2 | hq | 0.00381 / 0.00381 | 0.00417 / 0.00417 | 0.000197 / 0.000197 | 0.0022 / 0.0178 / 0.0023 | 0.0022 / 0.0178 / 0.0023 |
-| 88.2 | standard | 0.01525 / 0.01525 | 0.01547 / 0.01547 | 0.000213 / 0.000213 | 0.0355 / 0.0178 / 0.0038 | 0.0355 / 0.0178 / 0.0038 |
-| 88.2 | eco | 0.01563 / 0.01563 | 0.01529 / 0.01529 | 0.004900 / 0.004900 | 0.0289 / 0.0178 / 0.0057 | 0.0289 / 0.0178 / 0.0057 |
-| 96 | hq | 0.00321 / 0.00321 | 0.00367 / 0.00367 | 0.000195 / 0.000195 | 0.0075 / 0.0102 / 0.0011 | 0.0075 / 0.0102 / 0.0011 |
-| 96 | standard | 0.01287 / 0.01287 | 0.01320 / 0.01320 | 0.000184 / 0.000184 | 0.0074 / 0.0102 / 0.0009 | 0.0074 / 0.0102 / 0.0009 |
-| 96 | eco | 0.01319 / 0.01319 | 0.01296 / 0.01296 | 0.004171 / 0.004171 | 0.0018 / 0.0204 / 0.0022 | 0.0018 / 0.0204 / 0.0022 |
-| 176.4 | hq | 0.00095 / 0.00095 | 0.00143 / 0.00143 | 0.000179 / 0.000179 | 0.0045 / 0.0067 / 0.0013 | 0.0045 / 0.0067 / 0.0013 |
-| 176.4 | standard | 0.00381 / 0.00381 | 0.00425 / 0.00425 | 0.000176 / 0.000176 | 0.0045 / 0.0067 / 0.0020 | 0.0045 / 0.0067 / 0.0020 |
-| 176.4 | eco | 0.00389 / 0.00389 | 0.00410 / 0.00410 | 0.001357 / 0.001357 | 0.0272 / 0.0067 / 0.0032 | 0.0272 / 0.0067 / 0.0032 |
-| 192 | hq | 0.00080 / 0.00080 | 0.00123 / 0.00123 | 0.000183 / 0.000183 | 0.0018 / 0.0026 / 0.0009 | 0.0018 / 0.0026 / 0.0009 |
-| 192 | standard | 0.00321 / 0.00321 | 0.00360 / 0.00360 | 0.000180 / 0.000180 | 0.0018 / 0.0051 / 0.0005 | 0.0018 / 0.0051 / 0.0005 |
-| 192 | eco | 0.00329 / 0.00329 | 0.00347 / 0.00347 | 0.001180 / 0.001180 | 0.0004 / 0.0000 / 0.0005 | 0.0004 / 0.0000 / 0.0005 |
+| 44.1 | hq | 0.01525 / 0.01525 | 0.01492 / 0.01492 | 0.000247 / 0.000247 | 0.0633 / 0.0005 / 0.0063 | 0.0633 / 0.0005 / 0.0063 |
+| 44.1 | standard | 0.06152 / 0.06152 | 0.06085 / 0.06085 | 0.000877 / 0.000877 | 0.0630 / 0.0003 / 0.0079 | 0.0630 / 0.0003 / 0.0079 |
+| 44.1 | eco | 0.06421 / 0.06421 | 0.06359 / 0.06359 | 0.019561 / 0.019561 | 0.0977 / 0.0129 / 0.0168 | 0.0977 / 0.0129 / 0.0168 |
+| 48 | hq | 0.01287 / 0.01287 | 0.01331 / 0.01331 | 0.000228 / 0.000228 | 0.0308 / 0.0004 / 0.0035 | 0.0308 / 0.0004 / 0.0035 |
+| 48 | standard | 0.05184 / 0.05184 | 0.05196 / 0.05196 | 0.000760 / 0.000760 | 0.0306 / 0.0012 / 0.0034 | 0.0306 / 0.0012 / 0.0034 |
+| 48 | eco | 0.05371 / 0.05371 | 0.05380 / 0.05380 | 0.016495 / 0.016495 | 0.0091 / 0.0107 / 0.0078 | 0.0091 / 0.0107 / 0.0078 |
+| 88.2 | hq | 0.00381 / 0.00381 | 0.00417 / 0.00417 | 0.000197 / 0.000197 | 0.0022 / 0.0005 / 0.0023 | 0.0022 / 0.0005 / 0.0023 |
+| 88.2 | standard | 0.01525 / 0.01525 | 0.01547 / 0.01547 | 0.000213 / 0.000213 | 0.0355 / 0.0004 / 0.0038 | 0.0355 / 0.0004 / 0.0038 |
+| 88.2 | eco | 0.01563 / 0.01563 | 0.01529 / 0.01529 | 0.004900 / 0.004900 | 0.0289 / 0.0044 / 0.0057 | 0.0289 / 0.0044 / 0.0057 |
+| 96 | hq | 0.00321 / 0.00321 | 0.00367 / 0.00367 | 0.000195 / 0.000195 | 0.0075 / 0.0001 / 0.0011 | 0.0075 / 0.0001 / 0.0011 |
+| 96 | standard | 0.01287 / 0.01287 | 0.01320 / 0.01320 | 0.000184 / 0.000184 | 0.0074 / 0.0003 / 0.0009 | 0.0074 / 0.0003 / 0.0009 |
+| 96 | eco | 0.01319 / 0.01319 | 0.01296 / 0.01296 | 0.004171 / 0.004171 | 0.0018 / 0.0023 / 0.0022 | 0.0018 / 0.0023 / 0.0022 |
+| 176.4 | hq | 0.00095 / 0.00095 | 0.00143 / 0.00143 | 0.000179 / 0.000179 | 0.0045 / 0.0004 / 0.0013 | 0.0045 / 0.0004 / 0.0013 |
+| 176.4 | standard | 0.00381 / 0.00381 | 0.00425 / 0.00425 | 0.000176 / 0.000176 | 0.0045 / 0.0006 / 0.0020 | 0.0045 / 0.0006 / 0.0020 |
+| 176.4 | eco | 0.00389 / 0.00389 | 0.00410 / 0.00410 | 0.001357 / 0.001357 | 0.0272 / 0.0007 / 0.0032 | 0.0272 / 0.0007 / 0.0032 |
+| 192 | hq | 0.00080 / 0.00080 | 0.00123 / 0.00123 | 0.000183 / 0.000183 | 0.0018 / 0.0004 / 0.0009 | 0.0018 / 0.0004 / 0.0009 |
+| 192 | standard | 0.00321 / 0.00321 | 0.00360 / 0.00360 | 0.000180 / 0.000180 | 0.0018 / 0.0002 / 0.0005 | 0.0018 / 0.0002 / 0.0005 |
+| 192 | eco | 0.00329 / 0.00329 | 0.00347 / 0.00347 | 0.001180 / 0.001180 | 0.0004 / 0.0006 / 0.0005 | 0.0004 / 0.0006 / 0.0005 |
 
  All reference criteria pass in both backends at all rates. Worst operating-point error (Va / Vk / Ia / Vgk, all
 settings and rates) is 2.15e-09 relative, against 0.001. No reference-validation or rest sample failed Newton
