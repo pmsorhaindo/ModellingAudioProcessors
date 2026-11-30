@@ -4,6 +4,7 @@ analysis.py. These tests need no simulation: synthetic records and the committed
 Run from prototypes/fullstage:  python -m pytest -q dk/tests/test_burst_metric.py
 """
 import json
+import math
 import os
 import sys
 import numpy as np
@@ -127,20 +128,22 @@ def test_committed_12ax7_comparisons_are_current():
     for fn in V.RESCORE_FILES:
         for r in V._runs(load(fn)):
             for m, o in r["vs"].items():
-                assert o["burst"] == json.loads(json.dumps(V.burst_compare(r["burst"], R[m]), default=float)), (fn, m)
+                now = json.loads(json.dumps(V.burst_compare(r["burst"], R[m]), default=float))
+                assert _same(now, o["burst"]), (fn, m)
             assert r["pass_vs_dz"]["burst"] is True and r["vs"]["dz"]["burst"]["tau_tested"], fn
             n += 1
     assert n == 66
 
 
 def _same(a, b):
-    """Equal, with NaN equal to NaN (6AS6 records hold NaN cross / padded taus)."""
+    """Equal, with NaN equal to NaN (6AS6 records hold NaN cross / padded taus) and floats to rounding: the fit's last
+    bits differ between platforms' LAPACK (the committed records were rescored on macOS arm64; CI also runs Linux)."""
     if isinstance(a, dict):
         return isinstance(b, dict) and a.keys() == b.keys() and all(_same(a[k], b[k]) for k in a)
     if isinstance(a, (list, tuple)):
         return isinstance(b, (list, tuple)) and len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b))
-    if isinstance(a, float) and isinstance(b, float) and np.isnan(a) and np.isnan(b):
-        return True
+    if isinstance(a, float) and isinstance(b, float):
+        return bool((np.isnan(a) and np.isnan(b)) or a == b or math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-12))
     return a == b
 
 
