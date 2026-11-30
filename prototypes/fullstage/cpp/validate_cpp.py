@@ -17,6 +17,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
+from analysis import tail_tau, tail_window  # noqa: E402 -- after the sys.path setup
 from dk import circuit, validate  # noqa: E402 -- after the sys.path setup
 from dk.resample import Resampler  # noqa: E402 -- after the sys.path setup
 from dk.stage import QUALITY  # noqa: E402 -- after the sys.path setup
@@ -115,8 +116,8 @@ LIMITS = dict(op_rel=1e-9,          # operating point, relative             meas
               thd_rel=1e-6,         # THD, relative                         3.0e-9
               burst_v=1e-6,         # rest / min Vgk and trajectory (V)     5.1e-9
               burst_t_s=1e-9,       # time of the Vgk minimum (s)           0 (a sample is 2.6e-6 s at 8x)
-              burst_tau_rel=1e-6,   # recovery tau, relative                0
-              burst_crit=1e-7,      # burst min_rel / tau_rel / traj_rel    1.1e-10
+              burst_tau_rel=1e-6,   # recovery (tail) tau, relative         <= 7.0e-9 (#124; padded crossing 0)
+              burst_crit=1e-7,      # burst min_rel / tau_rel / traj_rel    1.1e-10 (<= 7.0e-9 with the tail tau, #124)
               iter_hist_frac=1e-4)  # Newton histograms, L1 / samples       0 (identical)
 
 
@@ -146,7 +147,8 @@ def compare(c, p):
     d["burst_v"] = max([abs(cb[k] - pb[k]) for k in ("rest_vgk", "min_vgk")] +
                        list(np.abs(np.subtract(cb["traj_vgk"], pb["traj_vgk"]))))
     d["burst_t_s"] = abs(cb["t_min"] - pb["t_min"])
-    d["burst_tau_rel"] = abs(cb["recovery_tau_s"] / pb["recovery_tau_s"] - 1)
+    w = tail_window(pb)     # #124: the tail tau (analysis.tail_tau), both over the Python record's window
+    d["burst_tau_rel"] = abs(tail_tau(cb, w) / tail_tau(pb, w) - 1)
     d["burst_crit"] = max(abs(c["vs"][m]["burst"][k] - p["vs"][m]["burst"][k])
                           for m in ("dz", "koren") for k in ("min_rel", "tau_rel", "traj_rel"))
     hist = []
@@ -173,7 +175,44 @@ def check(d):
     return bad
 
 
+def rescore_parity():
+    """#124: recompute the stored C++ / Python deviations whose C++ and Python records are both committed (after
+    `python -m dk.validate --rescore`): cpp/results_sample_rates.json's python_comparison against
+    dk/results_sample_rates.json, and dk/results_issue96_shipped.json's reference comparisons. Only the burst
+    deviations may change (asserted). cpp/results.json stores no C++ burst record: rerun this module for it."""
+    def redo(old, c, p):
+        d = compare(c, p)
+        for k, v in old.items():
+            if not k.startswith("burst_tau") and k != "burst_crit":
+                assert d[k] == v, (k, d[k], v)
+        return d, dict(burst_tau_rel=(old["burst_tau_rel"], d["burst_tau_rel"]), burst_crit=(old["burst_crit"],
+                                                                                              d["burst_crit"]))
+    out = {}
+    def load(fn):
+        raw = open(os.path.join(ROOT, fn)).read()
+        return json.loads(raw), raw.endswith("\n")
+    def save(fn, x, nl):
+        open(os.path.join(ROOT, fn), "w").write(json.dumps(x, indent=1, default=float) + ("\n" if nl else ""))
+    cr, nl = load("cpp/results_sample_rates.json")
+    pr, _ = load("dk/results_sample_rates.json")
+    for fs, row in cr.get("python_comparison", {}).items():
+        for q, e in row.items():
+            e["deviation"], out[f"sample_rates/{fs}/{q}"] = redo(e["deviation"], cr["rates"][fs]["settings"][q],
+                                                                  pr["rates"][fs]["settings"][q])
+            e["failed"] = check(e["deviation"])
+    save("cpp/results_sample_rates.json", cr, nl)
+    sh, nl = load("dk/results_issue96_shipped.json")
+    for q, e in sh["reference"].items():
+        e["comparison"], out[f"issue96_shipped/{q}"] = redo(e["comparison"], e["cpp"], e["python"])
+        e["failed"] = check(e["comparison"])
+    save("dk/results_issue96_shipped.json", sh, nl)
+    return out
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--rescore"]:
+        print(json.dumps(rescore_parity(), indent=1, default=float))
+        sys.exit(0)
     ref = json.load(open(os.path.join(ROOT, "dk", "results.json")))
     out = dict(method="python -m cpp.validate_cpp: dk.validate.run with the C++ core (cpp/dk_core.h, test_core cli, "
                       "gcc -O2) in place of dk.stage.Stage; deviations = |C++ - Python| against dk/results.json",

@@ -55,7 +55,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
-from analysis import load_wrdata, resample_uniform, harmonics, thd, db_rel  # noqa: E402 -- after the sys.path setup
+from analysis import load_wrdata, resample_uniform, harmonics, thd, db_rel, tail_tau, tail_window  # noqa: E402 -- after the sys.path setup
 from spice.run_refs import (SOLVER, SINE, BURST, AC_GRID, AC_EDGES_HZ, AMPS, NGBEHAVIOR, NGSPICE, spice_num,  # noqa: E402 -- after the sys.path setup
                             burst_metrics)
 from spice import publish as P  # noqa: E402 -- after the sys.path setup
@@ -626,8 +626,10 @@ def convergence(model="dual", bias=BIAS_MA, mode=MODE):
                           for h in range(1, 5)} for x in AMPS})
     sa, sb = a["burst"], b["burst"]
     shift = sa["min_vgk"] - sa["rest_vgk"]
+    w = tail_window(sa)     # #124: the tail tau (analysis.tail_tau), both fitted over the committed reference's window
     d["burst"] = dict(shift_rel=abs((sb["min_vgk"] - sb["rest_vgk"]) / shift - 1),
-                      tau_rel=abs(sb["recovery_tau_s"] / sa["recovery_tau_s"] - 1),
+                      tau_rel=abs(tail_tau(sb, w) / tail_tau(sa, w) - 1) if w is not None else float("nan"),
+                      padded_tau_rel=abs(sb["recovery_tau_s"] / sa["recovery_tau_s"] - 1),
                       traj_rel=float(np.sqrt(np.mean((np.array(sb["traj_vgk"]) - sb["rest_vgk"]
                                                       - np.array(sa["traj_vgk"]) + sa["rest_vgk"]) ** 2)) / abs(shift)))
     write_json(os.path.join(HERE, f"convergence_{tag(model, mode)}_{bias:g}mA.json"), d)

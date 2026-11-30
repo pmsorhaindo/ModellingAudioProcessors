@@ -20,7 +20,7 @@ from scipy.optimize import minimize_scalar
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
-from analysis import harmonics, thd, db_rel  # noqa: E402 -- after the sys.path setup
+from analysis import harmonics, thd, db_rel, tail_tau, tail_window, cross_tau  # noqa: E402 -- after the sys.path setup
 from spice.run_refs import burst_metrics, AMPS  # noqa: E402 -- after the sys.path setup
 from dk.stage import Stage, QUALITY  # noqa: E402 -- after the sys.path setup
 from dk import aliasing as AL  # noqa: E402 -- after the sys.path setup
@@ -42,6 +42,48 @@ def aligned(stage, x, record=("out",)):
     L = stage.latency_samples
     r = stage.process(x, record)
     return {k: (v[L:] if k != "_internal" else v) for k, v in r.items()}
+
+
+def _rel(a, b):
+    return abs(a / b - 1) if np.isfinite(a) and np.isfinite(b) else None
+
+
+def burst_compare(dk, ref):
+    """The burst criteria of a DK (or C++, or TIGHT ngspice) burst record against its reference's (both
+    spice/run_refs.burst_metrics dicts). Shared by both stages (#124): dk6as6/validate wraps it.
+      min_rel   the shift: |(min - rest) / (ref min - ref rest) - 1|;
+      traj_rel  RMS of the trajectories' difference (each about its own rest) over |ref shift|;
+      tau_rel   the recovery: |tail tau / ref tail tau - 1|, both fitted over the REFERENCE's tail window
+                (analysis.tail_tau, where the metric is defined and documented). tau_tested is False where the
+                reference has no recovery time (no window); a DK record that cannot be fitted on that window
+                (crosses rest or changes sign) has tau_rel inf and fails.
+    Informational only: the cross tau (analysis.cross_tau) and the padded crossing tau the records store
+    ("recovery_tau_s", analysis.recovery_tau), which is what tau_rel compared before #124."""
+    shift_ref = ref["min_vgk"] - ref["rest_vgk"]
+    tr = np.array(dk["traj_vgk"]) - dk["rest_vgk"]
+    rr = np.array(ref["traj_vgk"]) - ref["rest_vgk"]
+    w = tail_window(ref)
+    trf = tail_tau(ref, w)
+    td = tail_tau(dk, w) if w is not None else float("nan")
+    cd, crf = cross_tau(dk), cross_tau(ref)
+    return dict(min_rel=abs((dk["min_vgk"] - dk["rest_vgk"]) / shift_ref - 1),
+                traj_rel=float(np.sqrt(np.mean((tr - rr) ** 2)) / abs(shift_ref)),
+                tau_tested=w is not None,
+                tau_rel=(abs(td / trf - 1) if np.isfinite(td) else float("inf")) if w is not None else None,
+                tail_tau_s=dict(dk=td, ref=trf), tail_window_s=w,
+                cross_tau_s=dict(dk=cd, ref=crf), cross_tau_rel=_rel(cd, crf),
+                padded_tau_s=dict(dk=dk["recovery_tau_s"], ref=ref["recovery_tau_s"]),
+                padded_tau_rel=_rel(dk["recovery_tau_s"], ref["recovery_tau_s"]),
+                **({"spice_exp_capped": True} if dk.get("spice_exp_capped") else {}),   # 6AS6: not the same law
+                t_min_diff_ms=1e3 * (dk["t_min"] - ref["t_min"]),
+                ref=dict(rest=ref["rest_vgk"], min=ref["min_vgk"]))
+
+
+def burst_ok(b):
+    """Shift, trajectory and (where the reference has a recovery time) the tail tau, against CRIT."""
+    tau_ok = not b["tau_tested"] or (b["tau_rel"] is not None and np.isfinite(b["tau_rel"])
+                                     and b["tau_rel"] < CRIT["burst_tau_rel"])
+    return bool(b["min_rel"] < CRIT["burst_min_rel"] and b["traj_rel"] < CRIT["burst_traj_rel"] and tau_ok)
 
 
 def ref(model):
@@ -142,16 +184,7 @@ def run(T=0.5, quality="standard", filt="fir", triode_math="libm", fs=FS, measur
     out["burst"] = burst_metrics(ti, vg)
     its["burst"] = s.iteration_stats()
     for mname, r in R.items():
-        o = out["vs"][mname]
-        rb_ = r["burst"]
-        shift_ref = rb_["min_vgk"] - rb_["rest_vgk"]
-        tr = np.array(out["burst"]["traj_vgk"]) - out["burst"]["rest_vgk"]
-        rr = np.array(rb_["traj_vgk"]) - rb_["rest_vgk"]
-        o["burst"] = dict(min_rel=abs((out["burst"]["min_vgk"] - out["burst"]["rest_vgk"]) / shift_ref - 1),
-                          tau_rel=abs(out["burst"]["recovery_tau_s"] / rb_["recovery_tau_s"] - 1),
-                          traj_rel=float(np.sqrt(np.mean((tr - rr) ** 2)) / abs(shift_ref)),
-                          t_min_diff_ms=1e3 * (out["burst"]["t_min"] - rb_["t_min"]),
-                          ref=dict(rest=rb_["rest_vgk"], min=rb_["min_vgk"], tau=rb_["recovery_tau_s"]))
+        out["vs"][mname]["burst"] = burst_compare(out["burst"], r["burst"])
     out["iterations"] = its
     if measure_cpu:
         out["cpu"] = dict(method=f"time.perf_counter around Stage.process (pure Python, one core, {fs:g} Hz base, "
@@ -165,8 +198,7 @@ def run(T=0.5, quality="standard", filt="fir", triode_math="libm", fs=FS, measur
         ac_chain=o["ac_maxdev_db_chain"] < CRIT["ac_db"],
         harmonics=all(abs(h["dev_db"]) < CRIT["harm_db"] for a in AMPS for k, h in o["harm"][a].items()
                       if isinstance(h, dict) and h["tested"]),
-        burst=(o["burst"]["min_rel"] < CRIT["burst_min_rel"] and o["burst"]["tau_rel"] < CRIT["burst_tau_rel"]
-               and o["burst"]["traj_rel"] < CRIT["burst_traj_rel"]))
+        burst=burst_ok(o["burst"]))
     return out
 
 
@@ -186,6 +218,46 @@ def aliasing(workers=None):
                             band_hz=AL.BAND_HZ, mask_bins=AL.MASK_BINS, margin_db=AL.MARGIN_DB),
                 wall_s=time.perf_counter() - t0, worst=worst, passed=all(v["passed"] for v in worst.values()),
                 records=recs)
+
+
+# Committed 12AX7 records holding dk.validate.run results (a DK or C++ burst record beside its "vs" comparisons).
+RESCORE_FILES = ("dk/results.json", "dk/results_fastmath.json", "dk/results_sample_rates.json",
+                 "dk/results_issue96_shipped.json", "cpp/results_sample_rates.json",
+                 "cpp/results_internal_rate_proposal.json",
+                 "../wdf/wdf/results.json")          # prototypes/wdf: dk.validate.run with its WdfStage (#12)
+
+
+def _runs(x):
+    """Every dk.validate.run-shaped dict inside a loaded record (any nesting)."""
+    if isinstance(x, dict):
+        if isinstance(x.get("burst"), dict) and "traj_t" in x["burst"] and isinstance(x.get("vs"), dict):
+            yield x
+        for v in x.values():
+            yield from _runs(v)
+    elif isinstance(x, list):
+        for v in x:
+            yield from _runs(v)
+
+
+def rescore(files=RESCORE_FILES):
+    """Re-evaluate the burst comparison (burst_compare, #124) of every run in `files` from its stored burst record and
+    the committed references (no simulation), and rewrite the files. Returns {file: [(tau_rel before, after,
+    burst pass before, after) per run, vs dz]}."""
+    R = {m: ref(m)["burst"] for m in ("dz", "koren")}
+    out = {}
+    for fn in files:
+        path = os.path.join(ROOT, fn)
+        raw = open(path).read()
+        res = json.loads(raw)
+        rep = out.setdefault(fn, [])
+        for r in _runs(res):
+            before = (r["vs"]["dz"]["burst"]["tau_rel"], r["pass_vs_dz"]["burst"])
+            for m in r["vs"]:
+                r["vs"][m]["burst"] = burst_compare(r["burst"], R[m])
+            r["pass_vs_dz"]["burst"] = burst_ok(r["vs"]["dz"]["burst"])
+            rep.append((before[0], r["vs"]["dz"]["burst"]["tau_rel"], before[1], r["pass_vs_dz"]["burst"]))
+        open(path, "w").write(json.dumps(res, indent=1, default=float) + ("\n" if raw.endswith("\n") else ""))
+    return out
 
 
 def summary(res):
@@ -215,7 +287,13 @@ if __name__ == "__main__":
     ap.add_argument("--triode-math", default="libm", choices=("libm", "fast"),
                     help="fast (#18): every setting with dk/fastmath.py's exp/log1p/pow against the same criteria, "
                          "-> dk/results_fastmath.json (no aliasing sweep or prewarp search; results.json untouched)")
+    ap.add_argument("--rescore", action="store_true",
+                    help="#124: re-evaluate every committed RESCORE_FILES burst comparison from the stored records "
+                         "(no simulation) and rewrite them")
     args = ap.parse_args()
+    if args.rescore:
+        print(json.dumps(rescore(), indent=1, default=float))
+        sys.exit(0)
     if args.triode_math == "fast":
         res = {q: run(quality=q, triode_math="fast", measure_cpu=args.measure_cpu) for q in QUALITY}
         json.dump(res, open(os.path.join(HERE, "results_fastmath.json"), "w"), indent=1, default=float)

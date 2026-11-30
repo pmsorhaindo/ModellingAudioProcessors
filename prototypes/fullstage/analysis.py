@@ -47,9 +47,84 @@ def cycle_mean(x, fs, f0):
 
 
 def recovery_tau(t, b, t_end, rest):
-    """Time after t_end for (b - rest) to fall to 1/e of its value at t_end (cycle-averaged bias)."""
+    """The PADDED crossing tau: time after t_end for (b - rest) to fall to 1/e of its value at t_end (cycle-averaged
+    bias). Not a criterion (#124): kept only because spice/run_refs.burst_metrics stores it in every committed reference
+    and DK record as "recovery_tau_s", and the references must reproduce. See tail_tau below for why it misreads."""
     i0 = np.searchsorted(t, t_end)
     d0 = b[i0] - rest
     rel = (b[i0:] - rest) / d0
     j = np.argmax(rel < np.exp(-1))
     return float(t[i0 + j] - t[i0]) if rel[j] < np.exp(-1) else float("nan")
+
+
+# The burst recovery-time metric (#124), shared by every burst comparison (dk/validate.burst_compare: the 12AX7 stage,
+# and through it the 6AS6 stage in every mode, the C++ parity checks and the ngspice TIGHT convergence checks).
+#
+# The stimulus (spice/run_refs.BURST, dk[6as6]/validate): a 4 V 1 kHz burst at 10-30 ms, a 120 ms trace. A record
+# (spice/run_refs.burst_metrics) holds rest_vgk and traj_t / traj_vgk: the one-cycle mean of Vgk (analysis.cycle_mean)
+# on a 0.5 ms grid at 0-118.5 ms. Every one of those samples is a full one-cycle window inside the trace.
+#
+# What the metric measures: how fast the cycle-mean grid bias returns to rest after the burst (the bias shift's
+# recovery): the bypass-cap recovery of the 12AX7 stage (~13 ms, overshooting rest at ~77 ms), the coupling-cap
+# tail of the 6AS6 stage (88-114 ms, single-signed) and, with grid current, its grid blocking (102-107 ms).
+#
+# tail tau = -1 / slope of a least-squares fit of ln(v / v0) against t, v = traj_vgk - rest_vgk, over the samples
+#            from TAU_T0 = 31 ms (v0 = v at 31 ms) up to the first one where v / v0 drops below 1/e (which includes
+#            crossing rest), and at most TAU_T1 = 118 ms: the recovery's first e-fold, or as much of it as the trace
+#            holds. For a single exponential this is its time constant, whichever end applies. NaN ("not resolved":
+#            no recovery time to compare) if v0 is 0 or the window holds fewer than TAU_MIN_SAMPLES samples.
+#            burst_compare fits the DK record over the reference's window, so both use the same samples.
+#
+# Why the padded crossing (recovery_tau, above) misreads, and why P2 0.6 mA failed it (52.5 % against 1 %) while the
+# shift, the trajectory and the tail agreed:
+#   1. It starts on the 30.5 ms sample of the full-rate cycle mean, whose window [30.0, 31.0) ms still holds the
+#      burst's end, and takes that ONE sample as v0. P2 0.6 mA barely shifts: its tail is +110 uV above rest at 31 ms.
+#      DK's 30.5 ms window also holds the interpolator's ringing after the burst (Vgk is seen after the 8x
+#      interpolator), so its v0 is 186.8 uV against ngspice's 110.3 uV, and its 1/e level is 68.7 uV against 40.6 uV.
+#      The same tail (DK and ngspice agree to 0.26 % from 31 ms on) then crosses those levels at 72.2 ms and 118.3 ms:
+#      41.7 against 87.8 ms. The tail tau fits both from 31 ms: 87.58 against 87.60 ms (0.027 %).
+#   2. It searches the full-rate cycle mean to the end of the trace, where np.convolve(..., "same") pads with zeros:
+#      where the true crossing lies beyond the trace it reports the padded edge (#128: 89.0 ms in every T case with
+#      grid current; 106.0 ms on a 250 ms capture).
+#   3. It is a single-sample threshold crossing, quantised to each run's own grid (DK 2.6 us at 8x, ngspice 1 us): the
+#      12AX7's 0.041 % (12.755 against 12.750 ms) is mostly that quantisation.
+# The tail tau uses only full-window samples from 31 ms (1, 2) and a fit over many samples (1, 3).
+TAU_T0, TAU_T1 = 31e-3, 118e-3
+TAU_MIN_SAMPLES = 3
+
+
+def tail_window(burst, t0=TAU_T0, t1=TAU_T1):
+    """(t first, t last) of the samples the tail tau of a burst record is fitted over (see above); None if fewer than
+    TAU_MIN_SAMPLES (or v0 = 0)."""
+    t, v = np.array(burst["traj_t"]), np.array(burst["traj_vgk"]) - burst["rest_vgk"]
+    m = (t >= t0 - 1e-9) & (t <= t1 + 1e-9)
+    t, v = t[m], v[m]
+    if not len(v) or v[0] == 0:
+        return None
+    below = np.nonzero(v / v[0] < np.exp(-1))[0]
+    n = below[0] if len(below) else len(v)
+    return (float(t[0]), float(t[n - 1])) if n >= TAU_MIN_SAMPLES else None
+
+
+def tail_tau(burst, window=None):
+    """The tail tau (s) of a burst record (see above), fitted over `window` (default: its own, tail_window). NaN if
+    there is no window, or if the record's v changes sign from v0 (crosses rest) inside the window (no decay to fit)."""
+    window = tail_window(burst) if window is None else window
+    if window is None:
+        return float("nan")
+    t, v = np.array(burst["traj_t"]), np.array(burst["traj_vgk"]) - burst["rest_vgk"]
+    m = (t >= window[0] - 1e-9) & (t <= window[1] + 1e-9)
+    t, v = t[m], v[m]
+    if len(v) < TAU_MIN_SAMPLES or v[0] == 0 or not np.all(v / v[0] > 0):
+        return float("nan")
+    return float(-1.0 / np.polyfit(t, np.log(np.sign(v[0]) * v), 1)[0])   # ln|v|: the slope of ln(v / v0)
+
+
+def cross_tau(burst, t0=TAU_T0):
+    """Informational: the time from t0 for |v| to fall to 1/e of its t0 value on the full-window trajectory (no
+    padding), quantised to its 0.5 ms grid; NaN ("unobserved") if it does not within the trace."""
+    t, v = np.array(burst["traj_t"]), np.array(burst["traj_vgk"]) - burst["rest_vgk"]
+    m = t >= t0 - 1e-9
+    t, v = t[m], v[m]
+    j = np.nonzero(v / v[0] < np.exp(-1))[0] if v[0] != 0 else []
+    return float(t[j[0]] - t[0]) if len(j) else float("nan")

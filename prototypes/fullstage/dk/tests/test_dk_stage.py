@@ -78,5 +78,5 @@ def test_harmonics_H2_H5_within_0p1dB_above_m90dBc(res, amp):
 def test_burst_bias_shift_and_recovery(res):
     b = res["vs"]["dz"]["burst"]
     assert b["min_rel"] < C["burst_min_rel"]
-    assert b["tau_rel"] < C["burst_tau_rel"]
+    assert b["tau_tested"] and b["tau_rel"] < C["burst_tau_rel"]     # the tail tau (analysis.tail_tau, #124)
     assert b["traj_rel"] < C["burst_traj_rel"]

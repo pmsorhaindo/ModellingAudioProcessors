@@ -24,6 +24,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
+from analysis import tail_window  # noqa: E402 -- after the sys.path setup
 from dk.resample import Resampler  # noqa: E402 -- after the sys.path setup
 from dk6as6 import circuit, pentode, validate  # noqa: E402 -- after the sys.path setup
 from dk6as6.stage import QUALITY, BIAS_MA, GRID_SHAPE, supported  # noqa: E402 -- after the sys.path setup
@@ -179,7 +180,8 @@ def compare(c, p):
     d["burst_v"] = max([abs(cb[k] - pb[k]) for k in ("rest_vgk", "min_vgk")] +
                        list(np.abs(np.subtract(cb["traj_vgk"], pb["traj_vgk"]))))
     d["burst_t_s"] = abs(cb["t_min"] - pb["t_min"])
-    td, tp = validate.tail_tau(cb), validate.tail_tau(pb)
+    w = tail_window(pb)     # #124: both over the Python record's window (analysis.tail_tau)
+    td, tp = (validate.tail_tau(cb, w), validate.tail_tau(pb, w)) if w is not None else (float("nan"),) * 2
     d["burst_tau_rel"] = abs(td / tp - 1) if _fin(td) and _fin(tp) else (0.0 if not (_fin(td) or _fin(tp)) else 1.0)
     d["burst_crit"] = max(abs(cv["burst"][k] - pv["burst"][k]) for k in ("min_rel", "traj_rel")
                           if _fin(cv["burst"][k]) and _fin(pv["burst"][k]))
