@@ -161,3 +161,21 @@ def test_committed_6as6_comparisons_are_current():
         assert _same(json.loads(json.dumps(new, default=float)), res), fn
         n += len(rep)
     assert n == 166
+
+
+def test_spice6as6_convergence_uses_the_tail_tau(monkeypatch):
+    """spice6as6/run_refs.convergence (the TIGHT ngspice check) compares the tail tau over the committed reference's
+    window, as burst_compare does, and keeps the padded crossing as padded_tau_rel. ngspice is not run: the "TIGHT"
+    result is the committed P2 0.6 mA DK record, so the expected numbers are burst_compare's."""
+    from spice6as6 import run_refs as R6
+    a = load("spice6as6/reference_dual_P2_0.6mA.json")
+    dk = load("dk6as6/results_P2.json")["0.6"]["standard"]
+    tight = dict(a, op=dict(a["op"]), burst=dk["burst"])
+    written = {}
+    monkeypatch.setattr(R6, "run", lambda *args, **kw: tight)
+    monkeypatch.setattr(R6, "write_json", lambda path, d: written.setdefault(path, d))
+    d = R6.convergence("dual", 0.6, "P2")
+    want = V.burst_compare(dk["burst"], a["burst"])
+    assert d["burst"]["tau_rel"] == want["tau_rel"] < 1e-3
+    assert d["burst"]["padded_tau_rel"] == want["padded_tau_rel"] > 0.5
+    assert list(written.values()) == [d]
