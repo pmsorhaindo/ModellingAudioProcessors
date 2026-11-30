@@ -72,7 +72,12 @@ def recovery_tau(t, b, t_end, rest):
 #            from TAU_T0 = 31 ms (v0 = v at 31 ms) up to the first one where v / v0 drops below 1/e (which includes
 #            crossing rest), and at most TAU_T1 = 118 ms: the recovery's first e-fold, or as much of it as the trace
 #            holds. For a single exponential this is its time constant, whichever end applies. NaN ("not resolved":
-#            no recovery time to compare) if v0 is 0 or the window holds fewer than TAU_MIN_SAMPLES samples.
+#            no recovery time to compare) if v0 is 0 or the window holds fewer than TAU_MIN_SAMPLES samples, and NaN
+#            ("no decay", PR #168 review) unless the fit shows the tail returning to rest within the trace: the slope
+#            must be finite and negative, and tau at most TAU_MAX_SPANS = 10 window lengths, i.e. the fitted tail falls
+#            by at least 1 - exp(-1/10) = 9.5 % across the window. A growing tail (positive slope), an exactly flat one
+#            (zero slope) and a constant offset whose slope is rounding (tau ~1e14 windows) are all "no decay". Every
+#            committed reference and record is far inside the bound: the longest is 114 ms over the 87 ms window (1.3).
 #            burst_compare fits the DK record over the reference's window, so both use the same samples.
 #
 # Why the padded crossing (recovery_tau, above) misreads, and why P2 0.6 mA failed it (52.5 % against 1 %) while the
@@ -91,6 +96,7 @@ def recovery_tau(t, b, t_end, rest):
 # The tail tau uses only full-window samples from 31 ms (1, 2) and a fit over many samples (1, 3).
 TAU_T0, TAU_T1 = 31e-3, 118e-3
 TAU_MIN_SAMPLES = 3
+TAU_MAX_SPANS = 10
 
 
 def tail_window(burst, t0=TAU_T0, t1=TAU_T1):
@@ -108,7 +114,8 @@ def tail_window(burst, t0=TAU_T0, t1=TAU_T1):
 
 def tail_tau(burst, window=None):
     """The tail tau (s) of a burst record (see above), fitted over `window` (default: its own, tail_window). NaN if
-    there is no window, or if the record's v changes sign from v0 (crosses rest) inside the window (no decay to fit)."""
+    there is no window, if the record's v changes sign from v0 (crosses rest) inside the window, or if the fit shows no
+    decay (slope not finite and negative, or tau over TAU_MAX_SPANS window lengths)."""
     window = tail_window(burst) if window is None else window
     if window is None:
         return float("nan")
@@ -117,7 +124,10 @@ def tail_tau(burst, window=None):
     t, v = t[m], v[m]
     if len(v) < TAU_MIN_SAMPLES or v[0] == 0 or not np.all(v / v[0] > 0):
         return float("nan")
-    return float(-1.0 / np.polyfit(t, np.log(np.sign(v[0]) * v), 1)[0])   # ln|v|: the slope of ln(v / v0)
+    slope = float(np.polyfit(t, np.log(np.sign(v[0]) * v), 1)[0])        # ln|v|: the slope of ln(v / v0)
+    if not (np.isfinite(slope) and slope < 0) or -1.0 / slope > TAU_MAX_SPANS * (t[-1] - t[0]):
+        return float("nan")
+    return -1.0 / slope
 
 
 def cross_tau(burst, t0=TAU_T0):

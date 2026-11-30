@@ -182,3 +182,79 @@ def test_spice6as6_convergence_uses_the_tail_tau(monkeypatch):
     assert d["burst"]["tau_rel"] == want["tau_rel"] < 1e-3
     assert d["burst"]["padded_tau_rel"] == want["padded_tau_rel"] > 0.5
     assert list(written.values()) == [d]
+
+
+def GROW(t):          # PR #168 review: a tail growing with tau = -100 ms
+    return np.where(t >= 0.030, 1e-3 * np.exp(10 * (t - 0.031)), -2.0)
+
+
+def OFFSET(t):        # flat: no recovery
+    return np.where(t >= 0.030, 1e-4, -2.0)
+
+
+@pytest.mark.parametrize("v", [GROW, OFFSET,
+                               lambda t: np.where(t >= 0.030, 1e-4 * (1 + 1e-15 * np.sin(1e4 * t)), -2.0),  # rounding
+                               expo(-1.4, 2.0)],                                   # 23 windows long: under 9.5 % decay
+                         ids=["growing", "flat", "flat_with_rounding", "too_slow_to_resolve"])
+def test_a_tail_that_does_not_decay_has_no_recovery_time(v):
+    """PR #168 review, finding 1: a fit whose slope is not finite and negative, or whose tau exceeds TAU_MAX_SPANS
+    window lengths, is "no decay" (NaN), not a recovery time."""
+    r = record(v)
+    assert A.tail_window(r) is not None and np.isnan(A.tail_tau(r))
+
+
+def test_slowest_measurable_tail_is_well_beyond_every_committed_one():
+    span = A.TAU_T1 - A.TAU_T0
+    assert A.tail_tau(record(expo(-1.4, 0.9 * A.TAU_MAX_SPANS * span))) == pytest.approx(
+        0.9 * A.TAU_MAX_SPANS * span, rel=1e-9)
+    assert 0.114 / span < A.TAU_MAX_SPANS / 5                     # longest committed tail: 114 ms over 87 ms
+
+
+def test_comparison_reports_invalid_candidate_and_reference():
+    """An invalid candidate (DK) fails on the recovery; an invalid reference leaves recovery untested and says why
+    (the shift and trajectory criteria still compare the whole trajectory)."""
+    good = record(expo(-1.4, 12.75e-3))
+    b = V.burst_compare(record(GROW), good)
+    assert b["tau_tested"] and b["tau_rel"] == float("inf") and not V.burst_ok(b)
+    b = V.burst_compare(record(OFFSET), good)
+    assert b["tau_tested"] and b["tau_rel"] == float("inf") and not V.burst_ok(b)
+    for ref in (record(GROW), record(OFFSET)):
+        b = V.burst_compare(ref, ref)                            # the review's case: growing DK against growing ref
+        assert not b["tau_tested"] and b["tau_rel"] is None
+        assert b["tau_untested"] == "reference: no decay (flat or growing tail)"
+        assert np.isnan(b["tail_tau_s"]["dk"]) and np.isnan(b["tail_tau_s"]["ref"])
+    b = V.burst_compare(good, record(lambda t: np.where(t >= 0.030, 0.0, -2.0)))
+    assert not b["tau_tested"] and b["tau_untested"] == "reference: no tail window"
+
+
+def test_committed_tight_convergence_records_compare_the_tail_tau():
+    """PR #168 review, finding 2: the five completed TIGHT ngspice convergence runs (P1 0.1-0.6 mA, T 0.45 mA) are
+    rescored from their archived burst traces (spice6as6/run_refs.rescore_convergence): the recovery is compared,
+    to < 1e-6, as are the shift and trajectory. The P2 runs never finished their bursts (#125)."""
+    from spice6as6 import run_refs as R6
+    for mode, bias in (("P1", 0.1), ("P1", 0.25), ("P1", 0.45), ("P1", 0.6), ("T", 0.45)):
+        b = json.load(open(R6.convergence_file("dual", bias, mode)))["burst"]
+        assert all(b[k] < 1e-5 for k in ("shift_rel", "tau_rel", "traj_rel")), (mode, bias, b)
+        assert np.isnan(b["padded_tau_rel"])                     # the padded crossing never saw a 6AS6 tail cross
+    for bias in (0.25, 0.45):
+        assert json.load(open(R6.convergence_file("dual", bias, "P2"))).get("burst") is None
+
+
+def test_rescore_convergence_refuses_a_different_trace(tmp_path, monkeypatch):
+    """rescore_convergence rewrites a committed record only from the trace it was made from: its shift_rel and
+    traj_rel must reproduce exactly."""
+    from spice6as6 import run_refs as R6
+    ref = load("spice6as6/reference_dual_0.45mA.json")["burst"]
+    fn = tmp_path / "convergence.json"
+    old = dict(R6.convergence_burst(ref, ref), tau_rel=float("nan"))
+    del old["padded_tau_rel"]
+    fn.write_text(json.dumps(dict(model="dual", bias_ma=0.45, burst=old)))
+    monkeypatch.setattr(R6, "convergence_file", lambda *a: str(fn))
+    monkeypatch.setattr(R6, "write_json", lambda path, d: open(path, "w").write(json.dumps(d)))
+    monkeypatch.setattr(R6, "burst_from_dir", lambda *a: load("dk6as6/results.json")["0.45"]["standard"]["burst"])
+    with pytest.raises(ValueError):
+        R6.rescore_convergence("dual", 0.45, "P1", "elsewhere")
+    monkeypatch.setattr(R6, "burst_from_dir", lambda *a: ref)
+    before, after = R6.rescore_convergence("dual", 0.45, "P1", "elsewhere")
+    assert np.isnan(before["tau_rel"]) and after["tau_rel"] == 0.0
+    assert json.loads(fn.read_text())["burst"]["tau_rel"] == 0.0

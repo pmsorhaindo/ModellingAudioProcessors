@@ -298,8 +298,7 @@ standard / eco).
 | operating point (Va, Vk, Ia, Vgk) | within 0.1 % | all within 2×10⁻⁹ relative (Va 204.536 V, Vk 1.4321 V, Ia 0.9546 mA, Vgk −1.5178 V) | pass |
 | small signal, 20 Hz–20 kHz | within 0.1 dB | **0.0520 dB** worst, at 20 kHz (with resampling filters; stage alone 0.0518 dB; before #38, on a grid without the band edge, 0.0517 dB at 19.95 kHz). −0.0067 dB at 10 kHz, < 0.001 dB at 1 kHz and below. At 4× it is 0.213 dB (fail). Breakdown: "Small-signal error budget" below | pass |
 | H2–H5 per drive level (where the reference is above −90 dBc) | within 0.1 dB | worst 0.00076 dB (H5 at 2 V: −43.0353 vs ref −43.0346 dBc); every tested harmonic ≤ 0.00076 dB; H1 within 2.1×10⁻⁵ dB; THD 0.169/1.776/16.700/60.691 % vs ref 0.169/1.776/16.700/60.693 % | pass |
-| 4 V burst: cycle-averaged Vgk shift, recovery τ, trajectory | 0.5 % / 1 % / 0.5 % RMS of shift | shift −2.841 V vs −2.842 V (0.03 %); tail τ 12.6887 ms vs 12.6885 ms (0.0012 %; #124, fitted over 31–43.5 ms, the reference's first e-fold; the padded
-crossing it replaced read 12.755 vs 12.750 ms, 0.04 %, i.e. 2 samples at 384 kHz); trajectory RMS 0.003 % of shift; minimum at 30.0 ms in both | pass |
+| 4 V burst: cycle-averaged Vgk shift, recovery τ, trajectory | 0.5 % / 1 % / 0.5 % RMS of shift | shift −2.841 V vs −2.842 V (0.03 %); tail τ 12.6887 ms vs 12.6885 ms (0.0012 %; #124, fitted over 31–43.5 ms, the reference's first e-fold; the padded crossing it replaced read 12.755 vs 12.750 ms, 0.04 %, i.e. 2 samples at 384 kHz); trajectory RMS 0.003 % of shift; minimum at 30.0 ms in both | pass |
 
 **Measurement fix (issue #2).** Earlier figures (H5 at 0.5 V −0.645 dB, H3 at 0.05 V 0.22 dB) were an artefact: `Stage.process` resamples offline, so its last ~1.3 ms is FIR ringing against zero padding, and `harmonics()` analyses the last cycles of the buffer. `validate.py` now simulates 20 ms extra and ends the analysis window before that tail. The remaining -0.138 dB on H5 at 0.5 V was reference precision: an ngspice run with reltol 1e-6 and a 0.5 µs step gave −97.866 dBc (audit, 4 Nov 2026), within 0.004 dB of DK. Since #5 the committed reference is that tight run (−97.875 dBc, DK within 0.005 dB); H5 at 0.5 V is now below the −90 dBc floor anyway. Since #14 the resampler streams: every run feeds `latency_samples` extra input and drops that many output samples, so the analysed window never depends on input past the end of the signal, and the 20 ms guard is gone. Table rows below are generated from `results.json`.
 
@@ -337,8 +336,12 @@ v = cycle-mean Vgk − rest, on the 0.5 ms trajectory. Every sample on that traj
 the trace. The fit runs from 31 ms, the first sample whose window has left the burst, to the last sample before v / v0
 drops below 1/e (crossing rest counts), and at most to 118 ms. That is the recovery's first e-fold, or as much of it as
 the trace holds. For a single exponential the result is its time constant either way. The DK record is fitted over the
-reference's window, so both sides use the same samples. If the reference has no window, recovery is not tested. If the
-DK record cannot be fitted on that window, it fails.
+reference's window, so both sides use the same samples. A tail that does not decay has no recovery time (PR #168
+review): the fitted slope must be finite and negative, and τ at most 10 window lengths. The fitted tail must therefore fall
+by at least 9.5 % across the window. A growing tail, an exactly flat one, or a constant offset whose slope is only
+rounding all fail that. The longest committed tail is 114 ms over the 87 ms window, so the bound has a margin of 7.6×. If
+the reference has no window or does not decay, recovery is not tested, and `tau_untested` records why (the shift and
+trajectory criteria still compare the whole trajectory). If the DK record has no recovery time on that window, it fails.
 
 **What the old metric was, and why P2 0.6 mA failed it.** `analysis.recovery_tau` (still stored in every record as
 `recovery_tau_s`, now labelled the padded crossing and informational only) took the full-rate cycle mean's value at
@@ -410,11 +413,15 @@ The 11 cases (of 166) that change:
 
 The ADAA records (`dk6as6/adaa_results.json`, `grid_adaa_results.json`) and `fit_comparison.json` store no DK
 trajectory, so they cannot be rescored. All their references are 4 V references with a 31–118 ms window, so their
-recorded tail-τ comparisons are what the shared metric gives. The ngspice TIGHT convergence records
-(`spice6as6/convergence_*.json`) hold the padded crossing (NaN in every case, never observed) and store no TIGHT
-trajectory. `convergence()` now writes the tail τ, with the padded value as `padded_tau_rel`, but the committed files
-were not regenerated: that needs multi-hour ngspice runs. Their shift and trajectory differences (≤ 1.6e-6) are
-unchanged.
+recorded tail-τ comparisons are what the shared metric gives. The five completed ngspice TIGHT convergence runs
+(`spice6as6/convergence_dual_{0.1,0.25,0.45,0.6}mA.json`, `convergence_dual_T_0.45mA.json`) held the padded crossing,
+NaN in every case (the crossing was never observed), so their recovery was not compared. They are rescored from the
+TIGHT runs' archived burst traces (`python -m spice6as6.run_refs --rescore-convergence DIR dual dual/T:0.45`, no
+ngspice run; PR #168 review). The rescore refuses a trace whose shift and trajectory differences do not reproduce the
+committed ones exactly, and all five reproduce bit for bit. TIGHT moves the tail τ by 4.7e-07 / 2.3e-07 /
+1.9e-08 / 2.2e-07 (P1 0.1 / 0.25 / 0.45 / 0.6 mA) and 4.3e-08 (T 0.45 mA), against CRIT's 1e-2.
+The shift and trajectory (≤ 1.6e-6) are unchanged. The P2 TIGHT runs never finished their bursts (`burst: null`,
+#125), so there is nothing to rescore.
 
 **Not changed: the shift is a straddling sample too.** `min_vgk` is the minimum of the cycle mean over 10.5–119 ms.
 In every committed reference (12AX7 and 6AS6) it falls on the 30.0 ms sample, whose window is half burst and half

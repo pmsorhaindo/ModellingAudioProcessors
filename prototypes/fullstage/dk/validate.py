@@ -55,21 +55,25 @@ def burst_compare(dk, ref):
       traj_rel  RMS of the trajectories' difference (each about its own rest) over |ref shift|;
       tau_rel   the recovery: |tail tau / ref tail tau - 1|, both fitted over the REFERENCE's tail window
                 (analysis.tail_tau, where the metric is defined and documented). tau_tested is False where the
-                reference has no recovery time (no window); a DK record that cannot be fitted on that window
-                (crosses rest or changes sign) has tau_rel inf and fails.
+                reference has no recovery time, with tau_untested saying why (no window; or no decay: a flat or
+                growing tail). The shift and trajectory criteria still compare the whole trajectory then. A DK record
+                with no recovery time on that window (it crosses rest, or does not decay) has tau_rel inf and fails.
     Informational only: the cross tau (analysis.cross_tau) and the padded crossing tau the records store
     ("recovery_tau_s", analysis.recovery_tau), which is what tau_rel compared before #124."""
     shift_ref = ref["min_vgk"] - ref["rest_vgk"]
     tr = np.array(dk["traj_vgk"]) - dk["rest_vgk"]
     rr = np.array(ref["traj_vgk"]) - ref["rest_vgk"]
     w = tail_window(ref)
-    trf = tail_tau(ref, w)
-    td = tail_tau(dk, w) if w is not None else float("nan")
+    trf = tail_tau(ref, w) if w is not None else float("nan")
+    tested = bool(np.isfinite(trf))
+    td = tail_tau(dk, w) if tested else float("nan")
     cd, crf = cross_tau(dk), cross_tau(ref)
     return dict(min_rel=abs((dk["min_vgk"] - dk["rest_vgk"]) / shift_ref - 1),
                 traj_rel=float(np.sqrt(np.mean((tr - rr) ** 2)) / abs(shift_ref)),
-                tau_tested=w is not None,
-                tau_rel=(abs(td / trf - 1) if np.isfinite(td) else float("inf")) if w is not None else None,
+                tau_tested=tested,
+                **({} if tested else {"tau_untested": "reference: no tail window" if w is None
+                                      else "reference: no decay (flat or growing tail)"}),
+                tau_rel=(abs(td / trf - 1) if np.isfinite(td) else float("inf")) if tested else None,
                 tail_tau_s=dict(dk=td, ref=trf), tail_window_s=w,
                 cross_tau_s=dict(dk=cd, ref=crf), cross_tau_rel=_rel(cd, crf),
                 padded_tau_s=dict(dk=dk["recovery_tau_s"], ref=ref["recovery_tau_s"]),

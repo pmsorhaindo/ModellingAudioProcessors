@@ -268,6 +268,7 @@ and compared with the committed JSONs; ngspice 41, as the references. This is th
 | H2–H5 with reference above −90 dBc, max | 1.1e-3 dB (H4, 2 V, −82.2 dBc) | 5.5e-4 dB (H4, 2 V, −79.2 dBc) | 7.6e-4 dB (H4, 2 V, −74.5 dBc) | 2.5e-4 dB (H4, 2 V, −67.7 dBc) |
 | H2–H5 at −90 to −120 dBc, max | 0.044 dB (H4, 0.5 V, −118.9 dBc) | 0.0083 dB (H5, 2 V, −98.0 dBc) | 0.080 dB (H4, 0.5 V, −111.4 dBc) | 0.069 dB (H4, 0.5 V, −104.1 dBc) |
 | burst shift / trajectory, relative | 1.6e-6 / 2.0e-7 | 1.3e-6 / 1.3e-7 | 1.2e-6 / 1.7e-7 | 9.4e-7 / 1.4e-7 |
+| burst recovery: tail τ, relative (#124) | 4.7e-07 | 2.3e-07 | 1.9e-08 | 2.2e-07 |
 
 Below −120 dBc the references are at their numerical floor (up to 5.5 dB: H5 at 0.05 V, 0.1 mA, −156.1 dBc), which is why
 CRIT tests only above −90 dBc. So above −90 dBc the references are converged to ≤ 1.1e-3 dB (0.1 mA, H4 at 2 V; the
@@ -1058,6 +1059,7 @@ Partial; completing it is #125. Started for T and P2 at 0.25 and 0.45 mA only (`
 | H2–H5 with reference above −90 dBc, max | — | 8.2e-3 dB (H4, 2 V, −80.0 dBc) | 3.5e-3 dB (H5, 2 V, −68.5 dBc) | 3.2e-3 dB (H3, 0.05 V, −85.6 dBc) |
 | H4 at 0.5 V (P2's largest DK deviation) | — | — | 1.3e-3 dB | 8.0e-4 dB |
 | burst shift / trajectory | — | 1.4e-7 / 1.0e-7 | **not run** (below) | **not run** |
+| burst recovery: tail τ (#124) | — | 4.3e-08 | **not run** | **not run** |
 
 - **T 0.25 mA:** ngspice's TIGHT transient aborts at its first step ("Timestep too small", node in1, at 2.5 ns), the
   first-step failure #118 met with other settings; the reference itself runs at the unchanged #5 settings. Nothing
