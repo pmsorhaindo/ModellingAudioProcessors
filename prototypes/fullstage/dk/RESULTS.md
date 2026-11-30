@@ -420,7 +420,7 @@ unchanged.
 In every committed reference (12AX7 and 6AS6) it falls on the 30.0 ms sample, whose window is half burst and half
 silence. It is a fixed, well-defined sample that both sides compute the same way, so the comparison is valid, but it
 reads the waveform's last half-cycle rather than the bias shift alone (12AX7: −2.84 V at 30.0 ms against −0.24 V at
-29.5 ms). That is outside #124 (the recovery time), and it is filed as a follow-up.
+29.5 ms). That is outside #124 (the recovery time), and it is filed as #167.
 
 ## Small-signal error budget (#38): the 1.9× headroom is the trapezoidal warping
 `python -m dk.budget [--e2e]` prints the tables below; `dk/tests/test_smallsignal_budget.py` pins them. The deviation
