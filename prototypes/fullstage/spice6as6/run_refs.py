@@ -48,8 +48,6 @@ import json
 import math
 import os
 import re
-import signal
-import subprocess
 import sys
 import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -59,6 +57,7 @@ from analysis import load_wrdata, resample_uniform, harmonics, thd, db_rel, tail
 from spice.run_refs import (SOLVER, SINE, BURST, AC_GRID, AC_EDGES_HZ, AMPS, NGBEHAVIOR, NGSPICE, spice_num,  # noqa: E402 -- after the sys.path setup
                             burst_metrics)
 from spice import publish as P  # noqa: E402 -- after the sys.path setup
+from spice import ngspice as N  # noqa: E402 -- after the sys.path setup
 from spice.publish import GENERATOR, publish, write_json, Superseded  # noqa: E402,F401 -- after the sys.path setup; re-exported
 from dk6as6.circuit import VALUES, MODES, MODE, valve_cap_pins  # noqa: E402 -- after the sys.path setup
 from dk6as6 import pentode  # noqa: E402 -- after the sys.path setup
@@ -384,37 +383,20 @@ def write_netlist():
 
 
 # Every ngspice call has a wall-clock limit (#111: two Rosetta ngspice children wrote all their output, then hung
-# for ~2 h until killed). The longest analysis so far took 2.4 h with eight runs sharing the CPU (P2 0.1 mA main).
-NGSPICE_TIMEOUT_S = float(os.environ.get("NGSPICE_TIMEOUT_S", 4 * 3600))
-KILL_WAIT_S = 30.0
+# for ~2 h until killed; #126 moved the default ngspice to a native arm64 build on Apple Silicon). spice/ngspice.py
+# runs the call; NGSPICE_TIMEOUT_S is $NGSPICE_TIMEOUT_S (default 4 h, ngspice.TIMEOUT_S).
+NGSPICE_TIMEOUT_S = N.TIMEOUT_S
 
 
 def ngspice(args, timeout=None):
     """(returncode, stdout + stderr) of `ngspice args` in spice6as6/. Past `timeout` seconds (NGSPICE_TIMEOUT_S) its
     process group is killed (SIGKILL), reaped with a bounded wait, and TimeoutError is raised: nothing waits forever,
-    even on a child that does not die (then it is left to the OS and the error says so)."""
-    timeout = NGSPICE_TIMEOUT_S if timeout is None else timeout
-    p = subprocess.Popen([NGSPICE, *args], cwd=HERE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                         start_new_session=True)
-    try:
-        out, err = p.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        try:
-            os.killpg(p.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        try:
-            p.communicate(timeout=KILL_WAIT_S)
-            reaped = "killed"
-        except subprocess.TimeoutExpired:
-            reaped = f"killed but not reaped after {KILL_WAIT_S:g} s (pid {p.pid})"
-        raise TimeoutError(f"ngspice {' '.join(args)} ran past {timeout:g} s: {reaped}") from None
-    return p.returncode, out + err
+    even on a child that does not die (then it is left to the OS and the error says so). spice/ngspice.call()."""
+    return N.call(NGSPICE, args, HERE, NGSPICE_TIMEOUT_S if timeout is None else timeout)
 
 
 def ngspice_version():
-    _, txt = ngspice(["--version"], timeout=60)
-    return next((ln.strip("* ").split(":")[0].strip() for ln in txt.splitlines() if "ngspice-" in ln), txt.strip())
+    return N.version(NGSPICE)
 
 
 def run(model, bias, solver=SOLVER, out="out", write=True, mode=MODE, split=False, jobs=1):
