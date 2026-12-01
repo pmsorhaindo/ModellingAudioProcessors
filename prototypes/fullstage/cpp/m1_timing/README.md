@@ -227,9 +227,12 @@ default setting come from PR #146's C++ sweep on the shipping core (k140, grid c
 - On main, #136's record (`dk6as6/RESULTS.md`, "State-space antiderivative antialiasing") reads 8× the same way at
   P1 0.6 mA: −21.26 / −21.10 dB.
 - HQ meets the criterion at the default setting **for inputs below 20 kHz**, and is still offered.
-- **Above 20 kHz, HQ fails in every case measured, and Standard is unmeasured.** In the same record, HQ at the
-  default setting fails between 20 kHz and Nyquist by −72.4 / −76.7 dB at 48 kHz (2 / 8 V, 23,299 Hz input) and −70.7 / −73.8 dB at 44.1 kHz
-  (21,799 Hz). #146 did not run Standard 8× above 20 kHz. That mechanism is #147, out of #143's scope.
+- **Above 20 kHz, HQ fails 22 of the 26 measured points, and Standard is unmeasured.** These come from the same
+  record, at the default setting, between 20 kHz and Nyquist.
+  - At least one tone fails at each rate and drive. The worst margins are −72.4 / −76.7 dB at 48 kHz (2 / 8 V,
+    23,299 Hz input) and −70.7 / −73.8 dB at 44.1 kHz (21,799 Hz).
+  - The four passes are all the 20,299 Hz tone: +57.3 / +43.0 dB at 48 kHz and +11.6 / +2.5 dB at 44.1 kHz.
+  - #146 did not run Standard 8× above 20 kHz. That mechanism is #147, out of #143's scope.
 
 **What it buys: about half the CPU of HQ.** These are the quiet-window figures
 (1 Dec 2026, above): % of one M1 core at 48 kHz, one instance, block 64, at 0.5–8 V, over two runs that agree to
