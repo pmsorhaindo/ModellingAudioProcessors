@@ -30,7 +30,7 @@ def test_spread_known_values():
     # 20 000 ns per sample is 96 % of one core at 48 kHz; 25 000 is 120 %
     s = S.spread([_rec(_row(20000, 19000)), _rec(_row(25000, 18000)), _rec(_row(21000, 20000))])
     (k, v), = s.items()
-    assert k == ("hq", 16, "P1_0.45mA", "x2", 8.0, 64)
+    assert k == ("hq", 16, "P1_0.45mA", "", "x2", 8.0, 64)
     assert v["pct_runs"] == pytest.approx([96.0, 120.0, 100.8])
     assert v["pct_median"] == pytest.approx(100.8)
     assert v["spread"] == pytest.approx(25000 / 20000)
@@ -72,7 +72,15 @@ def test_different_factors_are_never_combined():
 def test_modes_are_separate_configurations():
     # the 12AX7 StereoStage (s2) and two mono stages (x2) at the same settings are different rows
     rec = _rec(_row(1000, 900, path="stereo_simd"), _row(1500, 1400, path="mono"))
-    assert {k[3] for k in S.spread([rec])} == {"s2", "x2"}
+    assert {k[4] for k in S.spread([rec])} == {"s2", "x2"}
+
+
+def test_maths_are_separate_configurations():
+    # the #135 records hold libm and fast-maths rows of the same variant and mode: never one configuration
+    a, b = _row(10000, 9900), _row(7000, 6900)
+    a["math"], b["math"] = "libm", "fast"
+    s = S.spread([_rec(a, b)])
+    assert sorted(k[3] for k in s) == ["fast", "libm"]
 
 
 def test_runs_must_hold_the_same_configurations():
@@ -104,3 +112,23 @@ def test_quiet_clock_estimate_reproduces_the_quiet_record():
     assert rec["state_before"]["loadavg_1_5_15"][0] < 2.0
     for r in rec["results"]:
         assert abs(S.pct_at(r["cycles_per_sample"]) / r["pct_core"] - 1) < 0.02, r["name"]
+
+
+def test_quiet_window_records():
+    """The #143 quiet-window run (1 Dec 2026): two full 6AS6 runs of this PR's b79b204 from a clean tree, agreeing to
+    within 1.05x on every configuration, and the conclusions cpp/m1_timing/README.md draws from them: stereo Standard
+    stays inside the 64-sample callback at p99, stereo HQ overruns it at the median, in every run and peak."""
+    quiet = os.path.join(TIMING, "quiet_20261201")
+    recs = [json.load(open(os.path.join(quiet, f"bench_6as6_r{i}.json"))) for i in (1, 2)]
+    for d in recs:
+        assert not d["build"]["dirty"] and d["build"]["git"] == "b79b204" and d["meta"]["reps"] >= 11
+        assert d["build"]["source"] == "cpp/bench_6as6.cpp" and d["host"]["cpu"] == "Apple M1"
+        assert len(d["results"]) == 60 and all(r["deterministic"] for r in d["results"])
+    assert all(v["spread"] <= 1.05 for v in S.spread(recs).values())
+    for d in recs:
+        stereo = [r for r in d["results"] if r["variant"] == "P1_0.45mA" and r["instances"] == 2 and r["block"] == 64]
+        assert len(stereo) == 6
+        assert all(r["block_pct_p99"] < 100 for r in stereo if r["quality"] == "standard")
+        assert all(r["block_pct_p50"] > 100 for r in stereo if r["quality"] == "hq")
+    other = json.load(open(os.path.join(quiet, "bench_6as6_pr163_e3d1b93.json")))   # #163's kernels, context only
+    assert not other["build"]["dirty"] and other["build"]["git"] == "e3d1b93"

@@ -1,6 +1,88 @@
-# M1 timing of the shipping stages, and the v0.1 default Quality (#143, 27 Nov 2026)
+# M1 timing of the shipping stages, and the v0.1 default Quality (#143)
 
-**Not a clean timing, so #143's clean-M1 requirement is still open.** This Mac was shared with other work for the whole measurement. Another agent job was running
+The #143 figures are the **quiet-window run of 1 Dec 2026** (first section). The 27 Nov runs below it were taken on a
+loaded Mac; they are kept as they were measured, for the record and for the cycle-based estimate that they checked.
+
+## Quiet-window run, 1 Dec 2026 (the #143 figures)
+
+**Near-quiet, not idle.** Michael authorised closing every unneeded app for this run (decision
+`map-162-quiet-m1-window-close-apps`).
+- **Left running:** Grok Bot, as instructed; its GPU and renderer used 10–40 % of a core. Also an unsaved Ableton Live
+  12 window (~3–4 %), not quit for fear of losing work, and Granola, which ignored two quit requests (< 1 %).
+- **System daemons:** `suggestd` often 70 % and more, WindowServer 30–40 %, `maild` ~16 %.
+- **1-minute load:** 2.6–3.9 on 8 cores during the #143 runs, and up to 3.9 / 4.7 for the #163 run, whose second half
+  overlapped PR #161's review work.
+
+Against the 27 Nov runs, the timing thread was on a CPU 98–99 % of the wall time, and at least 98.8 % of its cycles
+(median pass) ran on P-cores. The two runs agree to within 1.00–1.04× on every configuration.
+- The P-cores held 3.06–3.09 GHz, about 3 % under the 3.15–3.17 GHz of the idle 13 Nov record. Several cores were
+  busy, and on this machine the P-cluster clock falls when more of its cores are active.
+- By `cpp/m1_spread.py`'s strict clean test, 0 of the 60 configurations pass. All 120 rows fail on the clock alone
+  (< 3.1 GHz), and 6 of them also on worst-pass P-core residency (0.91–0.95). The threshold was set on the idle
+  record before this run and is not moved to fit it.
+- Read these as **the best M1 timing this machine gives with only the owner's essential apps running**: possibly a
+  few % above a fully idle M1, never below it.
+
+**Method.**
+- Harness: `python3 -m cpp.bench --core 6as6 --flags=-O3 --seconds 2 --reps 11`, the #20 harness unchanged. One
+  warm-up and 11 timed round-robin passes of 2 s at 48 kHz, with the determinism check.
+- Build: Apple clang 17, `-O3`, from this PR's commit b79b204 (`build.dirty` false).
+- Machine: Apple M1 MacBook Air (MacBookAir10,1), macOS 15.6.1, AC power, Low Power Mode off, no thermal warning.
+- Two full runs: r1 14:04–14:17 UTC and r2 14:44–14:56 UTC, with the #163 run and the #161 switch run in between.
+- Records: `quiet_20261201/bench_6as6_r{1,2}.json`. `python -m cpp.m1_spread cpp/m1_timing/quiet_20261201/bench_6as6_r*.json`
+  prints every row.
+- The 12AX7 core was not re-run in this window (see "12AX7").
+
+**6AS6, the shipping kernels (libm), default setting P1 0.45 mA, 48 kHz, block 64.** The 64-sample callback period
+is 1.333 ms. `pct_core` is the median pass in % of one core at real time. Block p50 / p99 are one block's time in %
+of that period, over all blocks of all passes. Ranges are the two runs, at 0.5 / 2 / 8 V peak:
+
+| quality | channels | pct_core r1 / r2 | block p50 | block p99 |
+|---|---|---|---|---|
+| Standard 8× | stereo (x2) | 55.7 / 55.4, 60.2 / 60.9, 67.5 / 68.3 | 52.8–68.4 % | 75.1–91.3 % |
+| HQ 16× | stereo (x2) | 108.8 / 108.7, 111.0 / 111.2, 119.2 / 118.7 | 105.6–114.5 % | 136.8–164.6 % |
+| Standard 8× | mono (x1, the plugin's mono) | 27.9 / 28.2, 30.2 / 29.9, 33.7 / 33.3 | | |
+| HQ 16× | mono (x1) | 54.2 / 54.9, 55.6 / 55.5, 59.4 / 60.0 | | |
+
+- **Standard stereo fits inside the callback at p50 and p99** (55–68 % of a core, p99 ≤ 91 %).
+- **HQ stereo overruns the callback at the median** (106–114 %) and at p99 (137–165 %). So in stereo the stage
+  cannot keep up with real time on this M1.
+- **Mono HQ fits** (54–60 %).
+- Block 512 reads within −2 / +1 % of block 64. `block_pct_max` reaches thousands of % on some rows, which is preemption,
+  not the stage's own cost.
+- **Not timed:** Live itself, and 44.1 kHz. At 44.1 kHz it would be about 0.92× these figures (an inference).
+- **The 27 Nov estimate held.** The cycle-based estimate from the loaded runs ("est. quiet" below) read 3–4 % above
+  these measurements: 58–70 % for Standard stereo against 55.5–67.9 %, and 113–123 % for HQ stereo against
+  108.7–118.9 %. It erred high, as stated.
+
+**12AX7.** It was not re-run in this window. Its clean M1 figure is the idle 13 Nov record
+(`cpp/bench_apple_m1_simd_math.json`): load 1.7, 116 of 126 rows clean, 3.15–3.17 GHz. The plugin's `StereoStage`
+(libm) there costs 19.5–23.7 % of a core at Standard and 37.9–41.7 % at HQ, at 0.5–8 V, block 64.
+- Today's 12AX7 core executes 0.995–1.007× that record's instructions per sample (27 Nov runs below), so the record
+  still describes it, to within that.
+- The plugin's 12AX7 mono runs the same `StereoStage`, with one signal on both lanes.
+
+**Context from other PRs, same window, not this PR's code.**
+- **#163 / #135 (commit e3d1b93, `quiet_20261201/bench_6as6_pr163_e3d1b93.json`, one run).** This is the same
+  harness with the opt-in kernels. At 8 V, stereo, block 64, today's libm x2 in that run reads 66.4 % at Standard
+  and 118.9 % at HQ.
+  - **v2**, the two-lane kernel with vector fast maths, recommended in #163 (libm stays the default there), costs
+    0.51× / 0.50× of that: **33.9 % at Standard** (p50 34.0 %, p99 48.6 %) and **59.6 % at HQ** (p50 58.1 %,
+    p99 84.6 %).
+  - At 0.5–8 V, HQ v2 reads 54.1–59.6 % (p99 75.0–93.8 %), so **it no longer overruns at p50 or p99.**
+  - Its second half overlapped PR #161's review work, with load up to 3.9 / 4.7.
+- **#161's one-voice switch (head 1331c05, `quiet_20261201/switch_cpu_pr161_1331c05.txt`, `map_switch_cpu`).**
+  48 kHz, stereo, block 64, 30 ms per switch.
+  - At **Standard**, the switching median is **51–64 % of the 1.333 ms period**, with 0–3 of 630 blocks over on
+    CPU time. Before the switch it reads 52 %. The old dual-voice crossfade read 165–208 %.
+  - At **HQ** the switch still overruns (102–130 %, 381–605 of 630 blocks over), because the HQ stereo stage alone is
+    already over the period with libm x2.
+- Neither is part of this PR. Michael is holding #135 and #163 until this timing task is done
+  (`map-135-163-hold-until-timing`).
+
+## Earlier loaded runs, 27 Nov 2026 (kept as measured)
+
+**Not a clean timing.** (Superseded for #143 by the quiet-window run above.) This Mac was shared with other work for the whole measurement. Another agent job was running
 at the same time, for #115 according to the dispatcher. The load average was 5–19 on 8 cores (4 P + 4 E), and at the
 start one interactive app alone used about 1.5 cores. The P-cores ran at 2.0–2.4 GHz, against
 3.15–3.17 GHz in the quiet 13 Nov record. The thread was on a CPU for 86–98 % of the wall time, and 2–25 % of its
@@ -8,7 +90,7 @@ cycles (median pass) ran on E-cores. By the test in `cpp/m1_spread.py` ("clean")
 clean**, and the three run medians of a configuration spread by 1.07–1.41×. The wall-time figures below therefore
 overstate what the stages cost on a quiet M1, and are reported as measured. They are not presented as clean.
 
-## Method
+### Method
 - **Harness:** the #20 benchmark unchanged (`cpp/BENCHMARK.md`): `python -m cpp.bench`, `-O3`, Apple clang 17,
   48 kHz, the 2 s Karplus–Strong guitar phrase, one warm-up and 11 timed round-robin passes per run, the determinism
   check, `QOS_CLASS_USER_INTERACTIVE`, AC power, Low Power Mode off, no thermal warning recorded.
@@ -45,7 +127,7 @@ overstate what the stages cost on a quiet M1, and are reported as measured. They
     - Read it as the closest figure to a quiet M1 that these runs give, likely a few % high. It is not a
       substitute for a clean timing.
 
-## Results (block 64; block 512 is within −2 / +2.4 % on est. quiet)
+### Results (block 64; block 512 is within −2 / +2.4 % on est. quiet)
 | stage | quality | channels (plugin path) | peak | measured % core, median of 3 run medians (range) | best pass % | est. quiet % |
 |---|---|---|---|---|---|---|
 | 12AX7 | eco 4× | scalar reference (1 `Stage`) | 0.5 V | 10 (10–11) | 8 | 7 |
@@ -137,32 +219,32 @@ default setting come from PR #146's C++ sweep on the shipping core (k140, grid c
   fails there by −72.4 / −76.7 dB at 48 kHz (2 / 8 V, 23,299 Hz input) and −70.7 / −73.8 dB at 44.1 kHz
   (21,799 Hz). #146 did not run Standard 8× above 20 kHz. That mechanism is #147, out of #143's scope.
 
-**What it buys: about half the CPU of HQ.** These figures are % of one M1 core at 48 kHz, one instance, from the
-tables above. They come from the same loaded runs: load average 5–19, another agent job (#115) running concurrently,
-no run clean. The est. quiet figure is an estimate from counted cycles, likely a few % high, with its bias bounded
-on the 12AX7 only. The measured figure is the median of the three run medians, with their range, on the loaded Mac:
+**What it buys: about half the CPU of HQ, and real time in stereo on an M1.** These are the quiet-window figures
+(1 Dec 2026, above): % of one M1 core at 48 kHz, one instance, block 64, at 0.5–8 V, over two runs that agree to
+within 1.00–1.04×. Load was 2.6–3.9 on 8 cores, with Grok Bot, an Ableton window and system daemons left running, and
+the P-cores at 3.06–3.09 GHz. Block p50 / p99 are in % of the 1.333 ms callback period.
 
-| 6AS6, P1 0.45 mA | stereo, est. quiet | stereo, measured (range of 3 runs) | mono, est. quiet |
+| 6AS6, P1 0.45 mA | stereo pct_core | stereo block p50 / p99 | mono pct_core |
 |---|---|---|---|
-| **Standard 8× (the default)** | 58–70 % | 94–111 % (76–116 %) | 29–35 % |
-| HQ 16× | 113–123 % | 182–192 % (149–209 %) | 56–62 % |
+| **Standard 8× (the default)** | 55–68 % | 53–68 % / 75–91 % | 28–34 % |
+| HQ 16× | 109–119 % | 106–115 % / 137–165 % | 54–60 % |
 
-- **Standard costs 0.50–0.58× HQ** in cycles. That ratio is the most robust figure here: it holds in every run.
-- **HQ stereo is likely over one core at 48 kHz** on this evidence. A clean M1 run and a test in Live would
-  confirm it; neither has been done, so a dropout in Live is an inference.
-- **Standard stereo is estimated under one core on a quiet M1 (58–70 %),** but no quiet run confirms it. On this
-  loaded Mac its median reached 94–111 %, so on a machine this busy it did not keep up either, at 2 and 8 V.
-- Ranges are over 0.5 / 2 / 8 V peak, block 64.
+- **Standard stereo stays inside the callback at p50 and p99. HQ stereo overruns it at the median**, so HQ cannot
+  run a stereo track in real time on this M1. That is inferred from the stage timing: Live itself was not timed.
+- The 27 Nov loaded runs read higher (Standard stereo 94–111 % measured, 58–70 % estimated). Their cycle estimate
+  erred 3–4 % high, as it said it would.
+- #135's opt-in v2 kernel, held with #163 until this timing is done, would bring HQ stereo to 54–60 % (p99 ≤ 94 %)
+  and Standard to 28–34 % (above).
 
-**Revisit when** a clean M1 timing exists (still open), or when #135 brings 6AS6 HQ stereo clearly under one core.
-On the estimate that needs a cut of about 20 % for zero headroom, and about 40 % for ~70 % of a core. Or revisit when an eco or ADAA setting meets the criterion at
-Standard's cost (#113 / #136). Changing the default is one line, `kQualityDefault`, plus the engine test's
-expectation.
+**Revisit when** #135's kernel (or other CPU work) lands and HQ stereo sits clearly under one core. Or revisit when
+an eco or ADAA setting meets the criterion at Standard's cost (#113 / #136). Changing the default is one line,
+`kQualityDefault`, plus the engine test's expectation.
 
 ## Not covered
-- **A clean timing, which #143 requires.** This Mac was never quiet during the work. A 2-configuration probe at
-  11:50 UTC still ran at 2.39 GHz, and an interactive app was using about 1.5 cores. It is not committed. The
-  est. quiet figures stand in, with their bias stated above; they are not a clean timing.
+- **A fully idle M1.** The 1 Dec quiet window is near-quiet: owner-essential apps and system daemons stayed up, and
+  the clock was ~3 % under idle (above). The 27 Nov probe (11:50 UTC, 2.39 GHz) is not committed.
+- **The 12AX7 in the quiet window.** Its clean figure is the idle 13 Nov record, on a core that has changed by under
+  1 % in instructions since.
 - The plugin's 12AX7 mono workload (`StereoStage`, one signal on both lanes): the s2 row is its expected upper bound.
 - The plugin inside Live, 44.1 kHz, and other block sizes (Live's are 128–2048). Blocks 64 and 512 agree to within −2 / +2.4 %.
 - Machines other than this M1.

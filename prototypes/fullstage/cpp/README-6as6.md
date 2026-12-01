@@ -338,13 +338,16 @@ kernel would have to carry the per-lane Newton and restart contract. The one cha
 `softplus` and `sigmoid` share their `exp(-|x|)` (~4 % fewer instructions). Fast maths, a lazier Jacobian and a
 two-lane kernel are #135.
 
-**M1, repeated (#143, 27 Nov 2026; `cpp/m1_timing/README.md`).** Three runs of the default setting and T 0.5 mA. The
-Mac was loaded again (load average 5–19, another agent job for #115 running, P-cores at 2.0–2.4 GHz). None of the
-runs is clean, so the figures are given with their spread and an estimate from the counted cycles at the quiet clock.
-Estimated: Standard 8× stereo is 58–70 % of one core and HQ 16× stereo 113–123 %, so **HQ stereo is likely over one
-M1 core**. Mono HQ reads 56–62 %. Standard costs 0.50–0.58× HQ in cycles. A clean M1 timing is still open. The v0.1
-default is Standard (Michael, 27 Nov 2026), which misses the #113 criterion at 8 V by 18.7 / 12.7 dB (48 / 44.1 kHz,
-inputs below 20 kHz).
+**M1, quiet window (#143, 1 Dec 2026; `cpp/m1_timing/README.md`).** Two full runs of this harness (`-O3`, 11 × 2 s
+passes), agreeing to within 1.00–1.04×. Conditions were near-quiet, not idle: owner-essential apps and system daemons
+stayed up, load was 2.6–3.9 on 8 cores, and the P-cores ran at 3.06–3.09 GHz.
+- At 0.5–8 V, block 64, stereo Standard 8× takes 55–68 % of one core (block p99 75–91 % of the callback).
+- **Stereo HQ 16× takes 109–119 % and overruns the callback at the median** (p50 106–115 %).
+- Mono HQ takes 54–60 %.
+- The earlier loaded runs (27 Nov) read higher, and are kept in that file.
+
+The v0.1 default is Standard (Michael, 27 Nov 2026). It misses the #113 criterion at 8 V by 18.7 / 12.7 dB
+(48 / 44.1 kHz, inputs below 20 kHz).
 
 ## Limitations
 

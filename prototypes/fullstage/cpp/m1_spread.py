@@ -42,18 +42,20 @@ QUIET_GHZ = 3.16    # cpp/bench_apple_m1_simd_math.json: median ghz_on_cpu 3.165
 
 
 def mode(r):
-    """x1 / x2 (mono instances), s2 / v2 (12AX7 StereoStage, #21 / #67)."""
-    return {"stereo_simd": "s2", "stereo_simd_vecmath": "v2"}.get(r.get("path"), f"x{r['instances']}")
+    """x1 / x2 (mono instances), s2 / v2 (a two-lane StereoStage: #21 / #67 for the 12AX7, #135 for the 6AS6)."""
+    return {"stereo_simd": "s2", "stereo_simd_per_lane": "s2", "stereo_simd_vecmath": "v2"}.get(
+        r.get("path"), f"x{r['instances']}")
 
 
 def key(r):
-    """A configuration: quality and its oversampling factor, setting (6AS6 variant / 12AX7 maths), mode, peak, block."""
-    return (r["quality"], r["os"], r.get("variant") or r.get("math", ""), mode(r), r["level_v"], r["block"])
+    """A configuration: quality and its oversampling factor, setting (6AS6 variant), maths (libm / fast; the 6AS6
+    records before #135 have none), mode, peak, block."""
+    return (r["quality"], r["os"], r.get("variant", ""), r.get("math", ""), mode(r), r["level_v"], r["block"])
 
 
 def label(k):
-    q, _, var, m, v, b = k
-    return f"{q} {var} {m} {v:g} V b{b}"
+    q, _, var, math, m, v, b = k
+    return " ".join(x for x in (q, var, math, m, f"{v:g} V", f"b{b}") if x)
 
 
 def pct(ns):

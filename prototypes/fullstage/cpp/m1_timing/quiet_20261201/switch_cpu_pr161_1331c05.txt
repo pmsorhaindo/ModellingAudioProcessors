@@ -1,0 +1,12 @@
+======= map_switch_cpu --quality 1 --block 64 ======
+map_switch_cpu: 48 kHz, block 64 (period 1.333 ms), quality 1, stereo, default thread
+Drive 1, bias ramp off: CPU ms median / p95 / max: before 0.689 / 0.729 / 0.817 (52 % of the period; over 0/150), switching 0.686 / 0.751 / 0.974 (51 %; over 0/630); wall over: before 0/150, switching 0/630
+Drive 1, bias ramp on: CPU ms median / p95 / max: before 0.695 / 0.756 / 0.813 (52 % of the period; over 0/150), switching 0.836 / 0.932 / 2.307 (63 %; over 3/630); wall over: before 0/150, switching 9/630
+Drive 8, bias ramp off: CPU ms median / p95 / max: before 0.697 / 0.754 / 0.838 (52 % of the period; over 0/150), switching 0.699 / 0.798 / 0.938 (52 %; over 0/630); wall over: before 0/150, switching 0/630
+Drive 8, bias ramp on: CPU ms median / p95 / max: before 0.696 / 0.746 / 0.827 (52 % of the period; over 0/150), switching 0.857 / 0.946 / 1.215 (64 %; over 0/630); wall over: before 0/150, switching 1/630
+======= map_switch_cpu --quality 2 --block 64 ======
+map_switch_cpu: 48 kHz, block 64 (period 1.333 ms), quality 2, stereo, default thread
+Drive 1, bias ramp off: CPU ms median / p95 / max: before 1.407 / 1.556 / 1.734 (106 % of the period; over 150/150), switching 1.362 / 1.474 / 1.646 (102 %; over 381/630); wall over: before 150/150, switching 381/630
+Drive 1, bias ramp on: CPU ms median / p95 / max: before 1.385 / 1.498 / 1.545 (104 % of the period; over 150/150), switching 1.668 / 1.828 / 2.899 (125 %; over 559/630); wall over: before 150/150, switching 560/630
+Drive 8, bias ramp off: CPU ms median / p95 / max: before 1.437 / 1.570 / 1.925 (108 % of the period; over 150/150), switching 1.406 / 1.555 / 1.858 (105 %; over 605/630); wall over: before 150/150, switching 605/630
+Drive 8, bias ramp on: CPU ms median / p95 / max: before 1.423 / 1.593 / 2.754 (107 % of the period; over 150/150), switching 1.739 / 1.888 / 2.287 (130 %; over 600/630); wall over: before 150/150, switching 599/630

@@ -146,25 +146,32 @@ plugin reported the stage's own latency, so its latency grows by that pad.
 27 Nov 2026, and it knowingly trades the #113 inaudibility criterion for CPU.
 - At that setting Standard misses the criterion at 8 V drive: by 18.7 dB at 48 kHz and 12.7 dB at 44.1 kHz. At 2 V
   it passes by ≥ 52 dB.
-- HQ meets it (+41.7 / +40.8 dB) and stays selectable, but its stereo is likely over one Apple M1 core.
+- HQ meets it (+41.7 / +40.8 dB) and stays selectable, but its stereo overruns real time on an Apple M1.
 - These margins are PR #146's sweep on the shipping core, for inputs below 20 kHz. Between 20 kHz and Nyquist, HQ
   fails by up to 76.7 dB, and Standard was not measured there (#147).
 
-**These are not clean timings; #143's clean M1 timing is still open.** Figures are % of one M1 core at 48 kHz,
-one instance. They are estimated from counted cycles at the quiet clock, likely a few % high, with the bias bounded
-on the 12AX7 only, because the Mac was loaded: load average 5–19, another agent job (#115) running, no run clean.
-In brackets is the measured median of three runs on that loaded Mac. Standard costs 0.50–0.58× HQ in cycles, the
-firmest figure here. Live itself was not timed. The full record, with the spread, is
-`prototypes/fullstage/cpp/m1_timing/README.md`.
+**M1 CPU (quiet-window run, 1 Dec 2026).** These are % of one core at 48 kHz, one instance, block 64, at
+0.5–8 V peak. Block p50 / p99 are in % of the 1.333 ms callback.
+- Harness: the #20 harness (`python3 -m cpp.bench --core 6as6 --flags=-O3 --seconds 2 --reps 11`), two runs that
+  agree to within 1.00–1.04×.
+- Conditions: near-quiet, not idle. Unneeded apps were closed, while Grok Bot, an Ableton window and system daemons
+  stayed up. Load was 2.6–3.9 on 8 cores, and the P-cores ran at 3.06–3.09 GHz against ~3.16 idle.
+- The 12AX7 row is the idle 13 Nov record of the same harness (load 1.7). Its core has changed by under 1 % in
+  instructions since then.
 
 | path | Standard, stereo | HQ, stereo | HQ, mono |
 |---|---|---|---|
-| 12AX7 | 20–25 % (30–37 %) | 39–44 % (56–66 %) | not timed (≤ HQ stereo, inferred) |
-| 6AS6 | **58–70 % (94–111 %)** | **113–123 % (182–192 %)** | 56–62 % (88–100 %) |
+| 12AX7 (`StereoStage`, libm) | 19.5–23.7 % | 37.9–41.7 % | not timed apart (≤ HQ stereo, inferred) |
+| 6AS6 (two mono stages, libm) | **55–68 %** (p50 53–68 %, p99 75–91 %) | **109–119 %** (p50 106–115 %, p99 137–165 %) | 54–60 % |
+
+So 6AS6 Standard stereo stays inside the callback, and HQ stereo overruns it at the median. Live itself was not
+timed. #135's opt-in two-lane vector kernel, held with #163 until this timing is done, measured 0.50–0.52× of these
+in the same window: HQ stereo 54–60 %. The full record, with method, load, spread and the earlier loaded runs, is
+`prototypes/fullstage/cpp/m1_timing/README.md`.
 
 The 12AX7 path's mono runs the same `StereoStage` with one signal on both lanes, so it was not timed apart.
 `kQualityDefault` and `kValveDefault` (`src/map_params.h`) hold the default, and the engine test checks it. Revisit
-it when a clean M1 timing exists, or when #135 brings 6AS6 HQ stereo clearly under one core.
+it when #135's kernel (or other CPU work) brings 6AS6 HQ stereo clearly under one core.
 
 ## Valve paths (#114)
 
@@ -262,7 +269,7 @@ the host of anything. The AU tail time and VST 3 `getTailSamples()` follow the r
 - 6AS6 Bias and Mode changes are a 5 ms fade out / in around a rebuilt stage, not smoothed; a switch of path or mode
   is not click-free beyond those fades, and the paths differ in level. Both are #115 (and #22 for levels).
 - The 6AS6 path costs about 2.6× the 12AX7's instructions per sample and has no stereo SIMD kernel (README-6as6.md,
-  "CPU"); HQ stereo is likely over one Apple M1 core (113–123 %, estimated on a loaded Mac), and the default is Standard ([Default Quality and CPU](#default-quality-and-cpu-143)).
+  "CPU"); HQ stereo overruns one Apple M1 core (109–119 %, quiet-window run), and the default is Standard ([Default Quality and CPU](#default-quality-and-cpu-143)).
 - On the 6AS6 path a mono instance runs the left stage only; a host that changes from mono to stereo without
   re-activating would get a stale right stage until the next reset.
 - Sample rates other than 48 kHz are untested against the reference (#74). The plugin prepares at whatever rate the
