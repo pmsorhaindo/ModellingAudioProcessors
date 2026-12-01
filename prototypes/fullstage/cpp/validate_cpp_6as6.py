@@ -298,6 +298,35 @@ def main(workers=1, write=True, fir=PARITY_FIR, math="libm", stereo=False, lanes
     return out, bad
 
 
+def rescore(workers=1, fir=PARITY_FIR, math="libm", stereo=False, lanes="vector"):
+    """#167: re-run the C++ core (no ngspice) and rewrite the committed record's burst_crit (and `worst` and `failed`,
+    which follow from it) after the shift moved to analysis.burst_shift. The record stores no C++ burst trajectory, so
+    the bursts are re-run: every other deviation of every row, and its passed / status, must reproduce the committed
+    record exactly, else ValueError and nothing is written. Returns {row: (burst_crit before, after)}."""
+    name = os.path.join(HERE, results_name(fir, math, stereo, lanes))   # the record main() writes for the setting
+    raw = open(name).read()
+    rec = json.loads(raw)
+    with ProcessPoolExecutor(workers, initializer=_init, initargs=(exe(), fir, math, stereo, lanes)) as ex:
+        rows = list(ex.map(one, jobs()))
+    norm = lambda x: json.loads(json.dumps(x, default=float))  # noqa: E731 -- the record's JSON form
+    key = lambda r: (r["model"], r["mode"], r["bias_ma"], r["quality"])  # noqa: E731
+    old = {key(r): r for r in rec["rows"]}
+    if set(old) != {key(r) for r in rows}:
+        raise ValueError(f"{name}: not the committed settings")
+    rep = {}
+    for r in rows:
+        o, d = old[key(r)], norm(r["deviation"])
+        if {k: v for k, v in d.items() if k != "burst_crit"} != {k: v for k, v in o["deviation"].items()
+                                                                 if k != "burst_crit"}:
+            raise ValueError(f"{name}: {key(r)} does not reproduce ({o['deviation']} vs {d})")
+        rep["/".join(map(str, key(r)))] = (o["deviation"]["burst_crit"], d["burst_crit"])
+        o["deviation"]["burst_crit"] = d["burst_crit"]
+        o["failed"] = norm(r["failed"])
+    rec["worst"]["burst_crit"] = max(r["deviation"]["burst_crit"] for r in rec["rows"])
+    open(name, "w").write(json.dumps(rec, indent=1, default=float) + ("\n" if raw.endswith("\n") else ""))
+    return rep
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--workers", type=int, default=os.cpu_count())
@@ -306,7 +335,12 @@ if __name__ == "__main__":
     ap.add_argument("--math", choices=("libm", "fast"), default="libm", help="#135: the valve law's maths")
     ap.add_argument("--stereo", action="store_true", help="#135: run the two-lane kernel")
     ap.add_argument("--lanes", choices=("vector", "per_lane"), default="vector", help="#135: its lane maths (fast)")
+    ap.add_argument("--rescore", action="store_true",
+                    help="#167: re-run the C++ bursts and rewrite only the committed record's burst_crit (rescore)")
     a = ap.parse_args()
+    if a.rescore:
+        print(json.dumps(rescore(a.workers, a.fir, a.math, a.stereo, a.lanes), indent=1, default=float))
+        sys.exit(0)
     _, bad = main(a.workers, fir=a.fir, math=a.math, stereo=a.stereo, lanes=a.lanes)
     failed = [(r["model"], r["mode"], r["bias_ma"], r["quality"], r["failed"]) for r in bad]
     sys.exit(f"C++ core deviates from the Python results: {failed}" if bad else 0)

@@ -130,6 +130,58 @@ def tail_tau(burst, window=None):
     return -1.0 / slope
 
 
+# The burst shift metric (#167), shared like the tail tau above (dk/validate.burst_compare's min_rel, against CRIT's
+# burst_min_rel; spice6as6/run_refs.convergence_burst's shift_rel).
+#
+# burst shift = traj_vgk - rest_vgk at SHIFT_T = 29.0 ms: the cycle-mean grid bias over the window [28.5, 29.5) ms, the
+#               last trajectory sample whose window lies wholly inside the 10-30 ms burst with half a window (0.5 ms) to
+#               spare. It is signed (no min or max is taken) and read off the stored trajectory, so every committed
+#               record and reference has it. It is the bias shift the burst has built up when it ends, where the
+#               recovery (the tail tau, from TAU_T0 = 31 ms, the mirror image after the burst) starts from.
+#
+# What it replaces: min_vgk - rest_vgk (spice/run_refs.burst_metrics), the minimum of the full-rate cycle mean over
+# 10.5-119 ms. In every committed reference that minimum is the 30.0 ms sample, whose window [29.5, 30.5) is half burst
+# and half silence, so it holds the burst's last half-cycle: 1.6 to 14 times the bias shift (-2.84 V in the 12AX7 dz
+# reference, where the bias has shifted by -1.75 V; -0.213 V in 6AS6 P1 0.1 mA, shifted by -0.061 V; in T 0.6 mA,
+# -1.10 V where the shift is +58 mV). It is kept, informational, as the straddle shift (straddle_shift below), and
+# traj_rel is still scaled by it: changing the trajectory criterion is #169.
+#
+# Why 29.0 ms and not the other full-window candidates (evidence in dk/RESULTS.md, "Burst shift metric (#167)"):
+#   - 29.5 ms, window [29.0, 30.0), is wholly inside the burst in the ideal signal, but DK sees Vgk after its
+#     interpolator, which spreads the burst's end over the neighbouring fraction of a millisecond (the same ringing that
+#     put the tail's start at 31 ms, not 30.5 ms). Over the compared 6AS6 records with a stored trajectory (the
+#     dk6as6/validate rescore files), the DK shift agrees with ngspice's to 7.3e-5 relative at 29.0 ms at 48 kHz
+#     (7.8e-4 at 44.1 kHz), but only to 4.9e-3 at 29.5 ms (6.2e-3 at 44.1 kHz, over CRIT's 0.5 %): the difference is the
+#     edge, not the bias.
+#   - The minimum (or largest |v|) over every full window inside or outside the burst depends on the sign and shape of
+#     the shift: in the 6AS6 without grid current the in-burst shift is nearly flat (it varies by 0.3 % over 11-29 ms
+#     in P1 and P2, 2.9 % in T) and its extreme is the 10.5 ms window, the burst's onset, which the interpolator smears
+#     in the same way; in T 0.6 mA the in-burst shift is positive (+58 mV) and the minimum is the -1 mV coupling-cap
+#     tail after it.
+#   Where the shift builds up during the burst (the 12AX7's bypass cap; grid blocking), the 29.0 ms value is within
+#   0.17 % (12AX7) to 1.2 % (grid blocking) of the 29.5 ms one: the same bias, without the edge.
+# Known limit (#171): at 44.1 kHz-family rates the DK record's cycle_mean window is a rounded period (n = round(fs/f0)),
+# so some of the burst's fundamental leaks into every trajectory sample, alternating with the sample's phase. It is
+# part of those rates' larger shift errors (largest: 0.38 % at 4x, 44.1 kHz, against 0.043 % at 28.5 ms).
+SHIFT_T = 29e-3
+
+
+def burst_shift(burst, t=SHIFT_T):
+    """The burst shift (V) of a burst record (see above): its cycle-mean Vgk minus rest at SHIFT_T, off the stored
+    trajectory. Raises if the trajectory has no sample at t."""
+    tt = np.array(burst["traj_t"])
+    i = int(np.argmin(np.abs(tt - t)))
+    if abs(tt[i] - t) > 1e-9:
+        raise ValueError(f"burst record has no trajectory sample at {t * 1e3:g} ms")
+    return float(burst["traj_vgk"][i] - burst["rest_vgk"])
+
+
+def straddle_shift(burst):
+    """Informational (#167): min_vgk - rest_vgk, the shift every record stored and compared before #167. In every
+    committed reference it falls on the 30.0 ms sample, which straddles the burst's end (see above)."""
+    return float(burst["min_vgk"] - burst["rest_vgk"])
+
+
 def cross_tau(burst, t0=TAU_T0):
     """Informational: the time from t0 for |v| to fall to 1/e of its t0 value on the full-window trajectory (no
     padding), quantised to its 0.5 ms grid; NaN ("unobserved") if it does not within the trace."""

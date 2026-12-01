@@ -68,12 +68,13 @@ table.
 | operating point vs ngspice | 2.15e-9 rel | 2.15e-9 rel | 2.15e-9 rel |
 | small signal, worst 20 Hz–20 kHz (0.1 dB; #38 chain) | 0.0133 dB at 20 kHz | 0.0520 dB at 20 kHz | 0.0538 dB at 20 kHz |
 | H2–H5 worst tested deviation (0.1 dB, ref > −90 dBc) | 0.00023 dB (H5, 2 V) | 0.00076 dB (H5, 2 V) | 0.0165 dB (H5, 2 V) |
-| 4 V burst: shift / τ / trajectory (0.5 % / 1 % / 0.5 %) | 0.031 % / 0.0004 % / 0.0035 % | 0.031 % / 0.0012 % / 0.0034 % | 0.0091 % / 0.0107 % / 0.0078 % |
+| 4 V burst: shift / τ / trajectory (0.5 % / 1 % / 0.5 %) | 0.00004 % / 0.0004 % / 0.0035 % | 0.00023 % / 0.0012 % / 0.0034 % | 0.025 % / 0.0107 % / 0.0078 % |
 | Newton iterations, 8 V sine: mean / max | 2.18 / 3 | 2.45 / 4 | 2.55 / 5 |
 | non-converged samples | 0 | 0 | 0 |
 | **all criteria** | **pass** | **pass** | **pass** |
 
-Recovery τ is the tail τ (#124, `fullstage/dk/RESULTS.md`, "Burst recovery metric"; rescored from the committed
+The shift is the 29.0 ms full-window shift (#167, `fullstage/dk/RESULTS.md`, "Burst shift metric"; before #167, the
+30.0 ms straddle read 0.031 / 0.031 / 0.0091 %). Recovery τ is the tail τ (#124, `fullstage/dk/RESULTS.md`, "Burst recovery metric"; rescored from the committed
 records): 12.6886 / 12.6887 / 12.6872 ms (hq / standard / eco) in both stages, against ngspice's 12.6885 ms. The
 padded crossing it replaced read 12.755 ms against 12.750 ms (0.041 %) in every setting. `test_e2e_and_aliasing.py` also runs the #38
 multitone end-to-end check (through `process()` and both resamplers) on the WDF in every setting: within 0.1 dB of

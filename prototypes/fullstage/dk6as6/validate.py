@@ -4,12 +4,13 @@
                 isolates METHOD error. The pass criteria are dk/validate.CRIT, unchanged, tested against this only.
   There is no (i): no independent 6AS6 SPICE model in this repo's sources.
 Same measurements as dk/validate.py (op point, small signal 20 Hz-20 kHz over the whole resampler chain, H2-H5 of 1 kHz
-sines at spice/run_refs.AMPS, the 4 V tone-burst bias shift and recovery). The shift and trajectory criteria are
-unchanged. Recovery (#124): CRIT's burst_tau_rel (1 %) compares the tail tau, the decay constant of the post-burst
-recovery fitted on full-window cycle-mean samples only (analysis.tail_tau, shared with the 12AX7 stage through
-dk/validate.burst_compare; the padded crossing tau the records store read the zero-padded end of the trace and started
-on a sample straddling the burst's end). Without grid current that tail is the
-~0.07 % coupling-cap tail; with it, grid blocking. `python -m dk6as6.validate --rescore` re-evaluates every committed
+sines at spice/run_refs.AMPS, the 4 V tone-burst bias shift and recovery). The shift (#167) is the cycle-mean Vgk minus
+rest at 29.0 ms (analysis.burst_shift; before #167, min - rest, the 30.0 ms sample straddling the burst's end); the
+trajectory criterion is unchanged (#169). Recovery (#124): CRIT's burst_tau_rel (1 %) compares the tail tau, the
+decay constant of the post-burst recovery fitted on full-window cycle-mean samples only (analysis.tail_tau, shared with
+the 12AX7 stage through dk/validate.burst_compare; the padded crossing tau the records store read the zero-padded end
+of the trace and started on a sample straddling the burst's end). Without grid current that tail is the ~0.07 %
+coupling-cap tail; with it, grid blocking. `python -m dk6as6.validate --rescore` re-evaluates every committed
 results[_grid][_<mode>].json burst comparison from the stored trajectories (no simulation).
 run(model="r51") checks the DK stage with the #51 parameters against reference_r51_0.45mA.json the same way (for
 dk6as6/compare_fits.py; informational).
@@ -254,9 +255,9 @@ def rescore():
     """Re-evaluate the burst comparison (burst_compare, #124) of every committed 6AS6 run: results[_grid][_<mode>].json
     and RESCORE_EXTRA, from its stored DK burst record and its reference's (the 4 V reference of its model, bias and
     mode; for an 8 V burst record, run_refs.burst_ref_file's), and rewrite the files. Returns {file: {path: (status
-    before, after, tau_rel before, after)}}. Records without a stored DK trajectory (adaa_results.json,
-    grid_adaa_results.json, fit_comparison.json) cannot be rescored; their references' tail windows are all 31-118 ms,
-    so their tail taus are unchanged."""
+    before, after, tau_rel before, after)}}. Records without a stored DK trajectory cannot be rescored here: the ADAA
+    research records are re-rendered and rescored by dk6as6/adaa_validate --rescore and grid_adaa_validate --rescore
+    (#167), and fit_comparison.json is #170."""
     out = {}
     for fn in rescore_files():
         raw = open(fn).read()

@@ -371,7 +371,8 @@ def test_case_lock_survives_its_file_being_deleted(tmp_path):
 
 # Stand-in ngspice for spice/run_refs.py: writes parseable traces into every wrdata target of the netlist (cwd spice/),
 # including the sines its 'main' writes through `foreach A ...` / `set fn = ..._{$A}.txt`; exits $FAKE_STATUS on
-# the analysis named $FAKE_FAIL (else 0), after writing.
+# the analysis named $FAKE_FAIL (else 0), after writing; writes nothing, and exits 0, for a netlist whose path holds
+# $FAKE_SKIP.
 FAKE_NGSPICE = """#!{python}
 import os, sys
 import numpy as np
@@ -389,13 +390,16 @@ for ln in open(sys.argv[2]):
         targets += [(tok[3].replace("{{$A}}", a), 3) for a in amps]
     elif tok[:1] == ["wrdata"] and "$" not in tok[1]:
         targets.append((tok[1], len(tok) - 2))
+if os.environ.get("FAKE_SKIP") and os.environ["FAKE_SKIP"] in sys.argv[2]:
+    targets = []
 for p, nv in targets:
-    if p.endswith("_op.txt"):
+    b = os.path.basename(p)     # classify by file name: the run directory's random id can hold "_ac" (PR #172)
+    if b.endswith("_op.txt"):
         d = pairs(np.zeros(1), [float(os.environ["FAKE_VA"])] + [1.0] * (nv - 1))
-    elif "_ac" in p:
-        f = np.logspace(0, 5, 11) if p.endswith("_ac.txt") else np.array([float(p.rsplit("_", 1)[1][:-4])])
+    elif "_ac" in b:
+        f = np.logspace(0, 5, 11) if b.endswith("_ac.txt") else np.array([float(b.rsplit("_", 1)[1][:-4])])
         d = np.column_stack([f, np.full_like(f, 20.0), f, np.zeros_like(f)])
-    elif "_sine_" in p:
+    elif "_sine_" in b:
         t = np.arange(0.3, 0.5, 1e-5)
         d = pairs(t, [np.sin(2 * np.pi * 1000 * t), 0 * t, 0 * t])
     else:
@@ -503,3 +507,25 @@ def test_12ax7_clean_removes_the_pre_130_flat_layout(fake12):
     assert sorted(os.path.basename(p) for p in removed) == ["dz_op.txt", "koren_ac.txt", "koren_burst.txt",
                                                             "koren_op.txt", "koren_sine_8.txt"]
     assert R.analyse_published("koren", out, write=False)["op"]["va"] == 150.0
+
+
+def test_convergence_burst_reads_only_traces_its_own_runs_wrote(fake12, tmp_path, monkeypatch):
+    """PR #172 review: spice/run_refs.convergence_burst (the 12AX7 TIGHT check) runs each burst in a fresh directory.
+    After a successful report, a rerun whose TIGHT-tolerance ngspice exits 0 without writing its trace raises, and the
+    report stays as it was (it is written only once every run has succeeded)."""
+    monkeypatch.setenv("FAKE_VA", "150")
+    out = str(tmp_path / "tight")
+    ref = tmp_path / "reference_dz.json"
+    ref.write_text(json.dumps(dict(generator=dict(ngspice="ngspice-41"),
+                                   burst=R.burst_run("dz", R.SOLVER, out, "seed"))))
+    report = tmp_path / "convergence_dz_burst.json"
+    monkeypatch.setattr(R, "ref_file", lambda model: str(ref))
+    monkeypatch.setattr(R, "CONVERGENCE_FILE", str(report))
+    rec = R.convergence_burst(out=out)
+    assert set(rec["runs"]) == {"committed", *R.TIGHT} and all(r["vs_reference"]["min_rel"] == 0.0
+                                                               for r in rec["runs"].values())
+    before = report.read_bytes()
+    monkeypatch.setenv("FAKE_SKIP", "dz_tol_")                 # exit 0, no trace, for the TIGHT tolerance run only
+    with pytest.raises(RuntimeError, match="trace missing"):
+        R.convergence_burst(out=out)
+    assert report.read_bytes() == before

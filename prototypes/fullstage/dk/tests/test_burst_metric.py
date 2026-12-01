@@ -1,6 +1,7 @@
-"""The shared burst recovery-time metric (#124): analysis.tail_tau and dk/validate.burst_compare, used by the 12AX7
-and 6AS6 stages, the WDF stage, the C++ parity checks and the ngspice convergence checks. Defined and documented in
-analysis.py. These tests need no simulation: synthetic records and the committed records / references.
+"""The shared burst metrics: the recovery time (#124, analysis.tail_tau) and the shift (#167, analysis.burst_shift),
+through dk/validate.burst_compare, used by the 12AX7 and 6AS6 stages, the WDF stage, the C++ parity checks and the
+ngspice convergence checks. Defined and documented in analysis.py. These tests need no simulation: synthetic records
+and the committed records / references.
 Run from prototypes/fullstage:  python -m pytest -q dk/tests/test_burst_metric.py
 """
 import json
@@ -258,3 +259,190 @@ def test_rescore_convergence_refuses_a_different_trace(tmp_path, monkeypatch):
     before, after = R6.rescore_convergence("dual", 0.45, "P1", "elsewhere")
     assert np.isnan(before["tau_rel"]) and after["tau_rel"] == 0.0
     assert json.loads(fn.read_text())["burst"]["tau_rel"] == 0.0
+
+
+def test_rescore_convergence_reads_a_pre_167_record(tmp_path, monkeypatch):
+    """#167: a committed convergence record written before #167 holds the straddle shift as shift_rel. The rescore
+    checks the trace against that, writes the #167 shift_rel and keeps the old one as straddle_shift_rel, and a second
+    rescore of the rewritten record checks against straddle_shift_rel."""
+    from spice6as6 import run_refs as R6
+    ref = load("spice6as6/reference_dual_0.45mA.json")["burst"]
+    trace = load("dk6as6/results.json")["0.45"]["standard"]["burst"]     # stands in for the TIGHT trace
+    new = R6.convergence_burst(trace, ref)
+    assert new["shift_rel"] != new["straddle_shift_rel"]
+    old = {k: v for k, v in new.items() if k != "straddle_shift_rel"} | dict(shift_rel=new["straddle_shift_rel"])
+    fn = tmp_path / "convergence.json"
+    monkeypatch.setattr(R6, "convergence_file", lambda *a: str(fn))
+    monkeypatch.setattr(R6, "write_json", lambda path, d: open(path, "w").write(json.dumps(d)))
+    monkeypatch.setattr(R6, "burst_from_dir", lambda *a: trace)
+    fn.write_text(json.dumps(dict(burst=dict(old, shift_rel=new["shift_rel"]))))     # not the record's straddle
+    with pytest.raises(ValueError):
+        R6.rescore_convergence("dual", 0.45, "P1", "elsewhere")
+    fn.write_text(json.dumps(dict(burst=old)))
+    assert _same(R6.rescore_convergence("dual", 0.45, "P1", "elsewhere")[1], new)     # NaN padded_tau_rel
+    assert _same(json.loads(fn.read_text())["burst"], new)
+    assert _same(R6.rescore_convergence("dual", 0.45, "P1", "elsewhere")[1], new)
+
+
+# --- the burst shift (#167) -------------------------------------------------------------------------------------------
+
+def inburst(shift, tail=1.1e-4, half_cycle=-0.15):
+    """A record shaped like a 6AS6 burst: a flat in-burst shift, a single-signed tail, and a 30.0 ms sample (window
+    half burst, half silence) holding the burst's last half-cycle."""
+    def v(t):
+        out = np.where(t >= 0.0305, tail * np.exp(-(t - 0.0305) / 0.09), np.where(t >= 0.0105, shift, 0.0))
+        return np.where(np.isclose(t, 0.030), half_cycle, out)
+    return record(v)
+
+
+def test_burst_shift_is_the_29ms_full_window_sample():
+    """The shift is the cycle-mean Vgk minus rest at 29.0 ms. The straddling 30.0 ms sample, and the 29.5 / 30.5 ms
+    samples whose windows the interpolator's smearing of the burst's end reaches, do not move it."""
+    r = inburst(-0.0607)
+    assert A.burst_shift(r) == pytest.approx(-0.0607, abs=1e-15)
+    assert A.straddle_shift(r) == pytest.approx(-0.15, abs=1e-15)     # what min_vgk - rest reads
+    p = dict(r, traj_vgk=list(r["traj_vgk"]))
+    for ms in (29.5, 30.0, 30.5):
+        p["traj_vgk"][int(round(ms / 0.5))] += 0.3
+    assert A.burst_shift(p) == A.burst_shift(r)
+    with pytest.raises(ValueError):
+        A.burst_shift(dict(r, traj_t=(TG + 0.25e-3).tolist()))        # no sample at 29.0 ms
+
+
+def test_burst_compare_tests_the_shift_not_the_straddling_sample():
+    """min_rel (CRIT burst_min_rel) compares the burst shifts: a DK record whose last half-cycle differs but whose bias
+    matches passes it; one whose bias is 1 % off fails it, though its 30.0 ms sample matches. The pre-#167 number is
+    kept as straddle_min_rel; traj_rel keeps its pre-#167 scale (#169)."""
+    ref = inburst(-0.0607)
+    b = V.burst_compare(inburst(-0.0607, half_cycle=-0.16), ref)
+    assert b["min_rel"] == 0.0 and b["straddle_min_rel"] == pytest.approx(1 / 15, rel=1e-9)
+    assert b["shift_v"] == dict(dk=A.burst_shift(ref), ref=A.burst_shift(ref))
+    b = V.burst_compare(inburst(-0.0607 * 1.01), ref)
+    assert b["min_rel"] == pytest.approx(0.01, rel=1e-6) and b["straddle_min_rel"] == 0.0 and not V.burst_ok(b)
+    rms = np.sqrt(np.mean((np.array(inburst(-0.0607 * 1.01)["traj_vgk"]) - np.array(ref["traj_vgk"])) ** 2))
+    assert b["traj_rel"] == pytest.approx(rms / 0.15, rel=1e-12)
+
+
+def test_burst_shift_is_signed():
+    """T 0.6 mA's in-burst shift is positive (+58 mV) and its tail negative: a minimum over the trajectory would read
+    the -1 mV tail. The shift is the signed 29.0 ms value, and a 0.2 % error is a 0.2 % error."""
+    ref = inburst(+0.0577, tail=-1.0e-3)
+    assert A.burst_shift(ref) == pytest.approx(0.0577, abs=1e-15)
+    assert V.burst_compare(inburst(0.0577 * 1.002, tail=-1.0e-3), ref)["min_rel"] == pytest.approx(0.002, rel=1e-6)
+
+
+def test_every_committed_reference_minimum_straddles_the_burst_end():
+    """The evidence for #167, from the committed references: min_vgk falls on the 30.0 ms sample in every one (koren:
+    30.001 ms, its own grid) and is 1.5-20 times the 29.0 ms shift in size (opposite in sign in T 0.6 mA)."""
+    import glob
+    fns = sorted(glob.glob(os.path.join(ROOT, "spice", "reference_*.json"))
+                 + glob.glob(os.path.join(ROOT, "spice6as6", "reference_*.json")))
+    assert len(fns) == 52
+    for fn in fns:
+        b = json.load(open(fn))["burst"]
+        assert b["t_min"] == pytest.approx(0.030, abs=1.5e-6), fn
+        assert 1.5 < abs(A.straddle_shift(b) / A.burst_shift(b)) < 20, fn
+
+
+def test_committed_comparisons_pass_the_shift():
+    """Every committed comparison that is compared (not spice_exp_capped) passes CRIT's shift with the #167 shift, with
+    at least 6x margin; the 12AX7 against (ii) and every 6AS6 one at 48 kHz with over 50x."""
+    from dk6as6 import validate as V6
+    worst = {}
+    for fn in V.RESCORE_FILES:
+        for r in V._runs(load(fn)):
+            worst["12ax7"] = max(worst.get("12ax7", 0.0), r["vs"]["dz"]["burst"]["min_rel"])
+    for fn in V6.rescore_files():
+        for _, r in V6._runs(json.load(open(fn))):
+            b = r["vs"] if "burst_amp_v" in r else r["vs"][r["model"]]["burst"]
+            if not b.get("spice_exp_capped"):
+                fs = r.get("fs_base", 48000.0)
+                worst[fs] = max(worst.get(fs, 0.0), b["min_rel"])
+    assert set(worst) == {"12ax7", 48000.0, 44100.0}, worst
+    assert worst["12ax7"] < V.CRIT["burst_min_rel"] / 6 and worst[44100.0] < V.CRIT["burst_min_rel"] / 6, worst
+    assert worst[48000.0] < V.CRIT["burst_min_rel"] / 50, worst
+
+
+def test_grid_tables_report_the_burst_shift():
+    """dk6as6/grid._burst_row (the grid DC tables in dk6as6/RESULTS.md): shift_v is the #167 shift, the straddling
+    value is kept as straddle_shift_v."""
+    from dk6as6 import grid as GR
+    ref = load("spice6as6/reference_dualg_T_0.45mA.json")["burst"]
+    row = GR._burst_row(ref)
+    assert row["shift_v"] == A.burst_shift(ref) and row["straddle_shift_v"] == A.straddle_shift(ref)
+
+
+def test_adaa_rescore_rewrites_only_reproduced_burst_comparisons(tmp_path):
+    """dk6as6/adaa_validate.rescore_file (#167, the ADAA research records, which store no trajectory): a row is
+    rewritten only if its re-render reproduces every other field, every pass flag but the burst's, and its pre-#167
+    shift; the status follows the committed flags and the new burst flag; nothing else in the file changes; otherwise
+    ValueError and nothing is written. A rescored file rescores to itself (PR #172 review)."""
+    from dk6as6 import adaa_validate as AV
+    rows = [dict(config="os2", model="dual", mode="P1", bias=0.1, passed=dict(op=True, burst=True), status="passed",
+                 burst=dict(min_rel=6e-4, traj_rel=6e-5, tau_rel=2e-5)),
+            dict(config="os2", model="dual", mode="P1", bias=0.25, status="excluded")]
+    text = ('{\n  "provenance": {"x": 1},\n  "validation": [\n    ' + ",\n    ".join(json.dumps(r) for r in rows)
+            + '\n  ]\n}\n')
+    fn = tmp_path / "adaa.json"
+    fn.write_text(text)
+
+    def good(r, min_rel=2e-5, burst_ok=True):
+        passed = dict(r["passed"], burst=burst_ok)
+        return dict(r, burst=dict(min_rel=min_rel, traj_rel=6e-5, tau_rel=2e-5, straddle_min_rel=6e-4), passed=passed,
+                    status="passed" if all(passed.values()) else "failed")
+
+    for bad in (lambda r: dict(good(r), op_rel=1.0),
+                lambda r: dict(good(r), passed=dict(op=False, burst=True), status="failed"),    # an unrelated flag
+                lambda r: dict(good(r), burst=dict(good(r)["burst"], straddle_min_rel=6.1e-4)),
+                lambda r: dict(good(r), burst=dict(good(r)["burst"], traj_rel=7e-5))):
+        with pytest.raises(ValueError):
+            AV.rescore_file(fn, bad)
+        assert fn.read_text() == text
+    assert AV.rescore_file(fn, good) == [("os2 dual P1 0.1", 6e-4, 2e-5, True, True)]
+    after = fn.read_text()
+    assert after == text.replace(json.dumps(rows[0]["burst"]), json.dumps(good(rows[0])["burst"]))
+    assert AV.rescore_file(fn, good) == [("os2 dual P1 0.1", 2e-5, 2e-5, True, True)]        # a second rescore
+    assert fn.read_text() == after
+    AV.rescore_file(fn, lambda r: good(r, min_rel=0.006, burst_ok=False))                     # the burst decides
+    row = json.loads(fn.read_text())["validation"][0]
+    assert row["passed"] == dict(op=True, burst=False) and row["status"] == "failed"
+
+
+def test_committed_records_without_trajectories_are_rescored():
+    """#167: the ADAA research records (no stored trajectory) were re-rendered and rescored (adaa_validate /
+    grid_adaa_validate --rescore), and the TIGHT convergence records rescored from their traces: each burst comparison
+    carries the pre-#167 shift beside the #167 one, and every compared one passes CRIT's shift."""
+    from spice6as6 import run_refs as R6
+    n = 0
+    for fn in ("dk6as6/adaa_results.json", "dk6as6/grid_adaa_results.json"):
+        for r in load(fn)["validation"]:
+            if "burst" in r:
+                assert set(r["burst"]) == {"min_rel", "traj_rel", "tau_rel", "straddle_min_rel"}, (fn, r["config"])
+                if r["passed"]["burst"] is not None:
+                    assert r["burst"]["min_rel"] < V.CRIT["burst_min_rel"], (fn, r["config"], r["burst"])
+                n += 1
+    assert n == 352 + 144
+    for m, o in load("dk6as6/fit_comparison.json")["models"].items():     # rescored with its shipped FIR (PR #172)
+        b = o["vs_own_reference"]["burst"]
+        assert b["min_rel"] < V.CRIT["burst_min_rel"] and "straddle_min_rel" in b and b["tau_tested"], (m, b)
+    for mode, bias in (("P1", 0.1), ("P1", 0.25), ("P1", 0.45), ("P1", 0.6), ("T", 0.45)):
+        b = json.load(open(R6.convergence_file("dual", bias, mode)))["burst"]
+        assert b["shift_rel"] < 1e-5 and b["straddle_shift_rel"] < 1e-5, (mode, bias, b)
+
+
+def test_12ax7_tight_convergence_record_is_current():
+    """#167 (PR #172, rerun authorised by Michael): spice/convergence_dz_burst.json, the dz burst at the committed
+    SOLVER and at the three TIGHT variants of spice/RESULTS.md v3. Every comparison is what burst_compare gives today
+    from the stored burst record; the committed-SOLVER run (toolchain check) is within TOOLCHAIN_TOL of the reference;
+    the TIGHT runs move every burst criterion by far less than CRIT (the reference is converged)."""
+    from spice import run_refs as R
+    rec = json.load(open(R.CONVERGENCE_FILE))
+    ref = V.ref("dz")["burst"]
+    assert set(rec["runs"]) == {"committed", *R.TIGHT}
+    for name, r in rec["runs"].items():
+        assert r["solver"] == (R.SOLVER if name == "committed" else R.TIGHT[name]), name
+        assert _same(json.loads(json.dumps(V.burst_compare(r["burst"], ref), default=float)), r["vs_reference"]), name
+        b = r["vs_reference"]
+        limit = R.TOOLCHAIN_TOL if name == "committed" else 1e-6
+        assert all(b[k] < limit for k in ("min_rel", "straddle_min_rel", "tau_rel", "traj_rel")), (name, b)
+        assert b["tau_tested"], name

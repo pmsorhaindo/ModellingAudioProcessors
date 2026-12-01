@@ -90,15 +90,37 @@
     "ac_maxdev_db_chain": 0.0008543068146344979,
     "harm_maxdev_db_tested": 0.0019999249754931725,
     "burst": {
-     "min_rel": 0.0005557496344054114,
-     "tau_rel": NaN,
+     "min_rel": 1.602092772157171e-05,
+     "shift_v": {
+      "dk": -0.08383562149454438,
+      "ref": -0.08383696464049528
+     },
+     "straddle_min_rel": 0.0005557496344054114,
      "traj_rel": 6.194651121140455e-05,
-     "tau_tested": false,
+     "tau_tested": true,
+     "tau_rel": 6.91964962686864e-05,
+     "tail_tau_s": {
+      "dk": 0.10010198357354357,
+      "ref": 0.10010891075941339
+     },
+     "tail_window_s": [
+      0.031,
+      0.11800000000000001
+     ],
+     "cross_tau_s": {
+      "dk": NaN,
+      "ref": NaN
+     },
+     "cross_tau_rel": null,
+     "padded_tau_s": {
+      "dk": 0.06688802083333334,
+      "ref": NaN
+     },
+     "padded_tau_rel": null,
      "t_min_diff_ms": 0.0,
      "ref": {
       "rest": -4.442707799999999,
-      "min": -4.698831593849652,
-      "tau": NaN
+      "min": -4.698831593849652
      }
     }
    }
@@ -187,15 +209,37 @@
     "ac_maxdev_db_chain": 0.0008523928514598822,
     "harm_maxdev_db_tested": 0.002969775229246352,
     "burst": {
-     "min_rel": 0.0005571583871351038,
-     "tau_rel": NaN,
+     "min_rel": 1.6335289634850092e-05,
+     "shift_v": {
+      "dk": -0.0833090075882339,
+      "ref": -0.08331036848723272
+     },
+     "straddle_min_rel": 0.0005571583871351038,
      "traj_rel": 6.20986335777664e-05,
-     "tau_tested": false,
+     "tau_tested": true,
+     "tau_rel": 2.733020405765174e-06,
+     "tail_tau_s": {
+      "dk": 0.09983838628392366,
+      "ref": 0.0998381134243224
+     },
+     "tail_window_s": [
+      0.031,
+      0.11800000000000001
+     ],
+     "cross_tau_s": {
+      "dk": NaN,
+      "ref": NaN
+     },
+     "cross_tau_rel": null,
+     "padded_tau_s": {
+      "dk": 0.06624739583333333,
+      "ref": NaN
+     },
+     "padded_tau_rel": null,
      "t_min_diff_ms": 0.0,
      "ref": {
       "rest": -4.44280156,
-      "min": -4.699884354979943,
-      "tau": NaN
+      "min": -4.699884354979943
      }
     }
    }

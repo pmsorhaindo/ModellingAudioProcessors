@@ -305,7 +305,8 @@ def burst_thd_tables(res=None, biases=None):
     if res is None:
         res = {s: _results(m) for s, m in models}
     biases = R.BOUND_BIASES["T"] if biases is None else biases
-    lines = ["| T, bias | shape | rest | shift | at 30 / 35 / 50 / 118.5 ms | tail τ | vs ngspice (std / hq) |",
+    lines = ["| T, bias | shape | rest | shift at 29 ms | at 30 / 35 / 50 / 118.5 ms | tail τ "
+             "| vs ngspice (std / hq) |",
              "|---|---|---|---|---|---|---|"]
     for b in biases:
         for s, m in models:

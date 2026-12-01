@@ -115,8 +115,8 @@ def burst8_tables(path=BURST8_JSON):
     L = []
     for fs, d in rec["results"].items():
         L += [f"**{int(fs) / 1000:g} kHz, {rec['burst_amp_v']:g} V burst**", "",
-              "| T, bias | shape | rest | shift | at 30 / 35 / 50 / 118.5 ms | tail τ | residual at 35 / 118.5 ms, mV "
-              "| vs ngspice (std / hq) |", "|---|---|---|---|---|---|---|---|"]
+              "| T, bias | shape | rest | shift at 29 ms | at 30 / 35 / 50 / 118.5 ms | tail τ "
+              "| residual at 35 / 118.5 ms, mV | vs ngspice (std / hq) |", "|---|---|---|---|---|---|---|---|"]
         for b in BIASES:
             for s in MODELS:
                 rb = d.get(s, {}).get(f"{b:g}")

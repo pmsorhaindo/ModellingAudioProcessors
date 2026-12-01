@@ -92,7 +92,8 @@
   }
  },
  "burst": {
-  "shift_rel": 1.2705122116596357e-06,
+  "shift_rel": 4.361818966014397e-07,
+  "straddle_shift_rel": 1.2705122116596357e-06,
   "tau_rel": 2.2724194659318186e-07,
   "padded_tau_rel": NaN,
   "traj_rel": 1.349028471068969e-07

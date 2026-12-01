@@ -18,8 +18,18 @@ reference (ii), ngspice running the same valve law. The bias control (#110) is i
 > aliasing gate from 19957 Hz up; with k140 it reads −162.9 dBc there (gate −118.3). The sweeps of the aliasing sections
 > below (`aliasing*.json`, `lpf_aliasing.json`, `aliasing_quality.json`, `results_4x.json`, `resampler_study.json`)
 > are the shipped-FIR records of #110–#113: the helpers that reproduce them name that design, and they are not re-run.
+> So is `fit_comparison.json` (#102; found in #167, where only its burst comparisons were rescored, with that FIR; #170).
 > The CI guard measures k140 ("Limits, baselines and the CI guard" below). Details:
 > [cpp/README-6as6.md](../cpp/README-6as6.md), "Resampler" and "Antialiasing".
+
+> **#167: the burst shift criterion compares the full-window shift at 29.0 ms** (`analysis.burst_shift`; CRIT
+> unchanged). Before, it compared `min_vgk − rest`, which falls on the 30.0 ms sample in every reference, a window
+> straddling the burst's end (1.6–14× the bias shift). Every committed record with a trajectory, the TIGHT checks and
+> the ADAA research records, the C++ parity records and `fit_comparison.json` are rescored, and no status changed. The burst shift values quoted in the sections below
+> are the records' at the time they were written, i.e. the straddle shift, except where marked #167: the P1 table
+> under "Results vs criteria", the TIGHT tables, the #131 bound tables and the #154 grid-ADAA table. Current values and
+> before / after: [dk/RESULTS.md](../dk/RESULTS.md), "Burst shift metric (#167)". The records keep the old number as
+> `straddle_min_rel`.
 
 > **#112: the default stage now models g1 grid current** (an unvalidated, borrowed Dempwolf–Zölzer law with a
 > `grid_hardness` control; "Grid current (#112)" at the end). Every result above "Grid current (#112)" is the stage at
@@ -206,7 +216,7 @@ There is no reference (i): this repo's sources have no independent 6AS6 SPICE mo
 | small signal 20 Hz–20 kHz, stage alone (< 0.1 dB) | 0.000005 dB | 0.000001 dB | 0.00005 dB | 0.00001 dB | 0.00007 dB | 0.00002 dB | 0.00008 dB | 0.00002 dB | 0.00030 dB |
 | small signal, whole chain incl. resampler (< 0.1 dB) | 0.00081 dB | 0.00109 dB | 0.00084 dB | 0.00110 dB | 0.00085 dB | 0.00110 dB | 0.00085 dB | 0.00110 dB | 0.00080 dB |
 | H2–H5 worst tested dev, ref > −90 dBc (< 0.1 dB) | 0.00214 dB (H4, 2 V; 10 tested) | 0.00213 dB | 0.00069 dB (H4, 2 V; 9 tested) | 0.00068 dB | 0.00297 dB (H4, 2 V; 10 tested) | 0.00298 dB | 0.00350 dB (H4, 2 V; 10 tested) | 0.00351 dB | 0.00292 dB |
-| burst shift / trajectory (< 0.5 % / 0.5 %) | 0.058 % / 0.0065 % | 0.058 % / 0.0065 % | 0.056 % / 0.0063 % | 0.057 % / 0.0063 % | 0.056 % / 0.0062 % | 0.056 % / 0.0062 % | 0.055 % / 0.0062 % | 0.055 % / 0.0062 % | 0.057 % / 0.0062 % |
+| burst shift (#167: at 29.0 ms) / trajectory (< 0.5 % / 0.5 %) | 0.0018 % / 0.0065 % | 0.0018 % / 0.0065 % | 0.0017 % / 0.0063 % | 0.0017 % / 0.0063 % | 0.0017 % / 0.0062 % | 0.0017 % / 0.0062 % | 0.0016 % / 0.0062 % | 0.0017 % / 0.0062 % | 0.0016 % / 0.0062 % |
 | Newton: non-converged samples (sines + burst) | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 | Newton iterations mean / max (8 V sine) | 2.48 / 3 | 2.00 / 3 | 2.64 / 3 | 2.00 / 3 | 2.68 / 3 | 2.00 / 3 | 2.68 / 3 | 2.00 / 3 | 2.85 / 4 |
 | CPU, pure Python, s per s (informational) | 10.7–13.2 | 19.8–21.9 | 9.7–11.2 | 19.5–19.7 | 9.7–11.4 | 19.3–19.6 | 9.7–11.4 | 19.2–19.4 | 4.8–5.9 |
@@ -269,7 +279,7 @@ and compared with the committed JSONs; ngspice 41, as the references. This is th
 | AC 1 Hz–100 kHz, max | 0 dB | 0 dB | 0 dB | 0 dB |
 | H2–H5 with reference above −90 dBc, max | 1.1e-3 dB (H4, 2 V, −82.2 dBc) | 5.5e-4 dB (H4, 2 V, −79.2 dBc) | 7.6e-4 dB (H4, 2 V, −74.5 dBc) | 2.5e-4 dB (H4, 2 V, −67.7 dBc) |
 | H2–H5 at −90 to −120 dBc, max | 0.044 dB (H4, 0.5 V, −118.9 dBc) | 0.0083 dB (H5, 2 V, −98.0 dBc) | 0.080 dB (H4, 0.5 V, −111.4 dBc) | 0.069 dB (H4, 0.5 V, −104.1 dBc) |
-| burst shift / trajectory, relative | 1.6e-6 / 2.0e-7 | 1.3e-6 / 1.3e-7 | 1.2e-6 / 1.7e-7 | 9.4e-7 / 1.4e-7 |
+| burst shift (#167) / trajectory, relative | 7.6e-7 / 2.0e-7 | 4.4e-7 / 1.3e-7 | 2.9e-7 / 1.7e-7 | 2.3e-7 / 1.4e-7 |
 | burst recovery: tail τ, relative (#124) | 4.7e-07 | 2.3e-07 | 1.9e-08 | 2.2e-07 |
 
 Below −120 dBc the references are at their numerical floor (up to 5.5 dB: H5 at 0.05 V, 0.1 mA, −156.1 dBc), which is why
@@ -1060,7 +1070,7 @@ Partial; completing it is #125. Started for T and P2 at 0.25 and 0.45 mA only (`
 | op point, AC | **not run** (below) | 0 / 0 dB | 0 / 0 dB | 0 / 1e-8 dB |
 | H2–H5 with reference above −90 dBc, max | — | 8.2e-3 dB (H4, 2 V, −80.0 dBc) | 3.5e-3 dB (H5, 2 V, −68.5 dBc) | 3.2e-3 dB (H3, 0.05 V, −85.6 dBc) |
 | H4 at 0.5 V (P2's largest DK deviation) | — | — | 1.3e-3 dB | 8.0e-4 dB |
-| burst shift / trajectory | — | 1.4e-7 / 1.0e-7 | **not run** (below) | **not run** |
+| burst shift (#167) / trajectory | — | 3.4e-6 / 1.0e-7 | **not run** (below) | **not run** |
 | burst recovery: tail τ (#124) | — | 4.3e-08 | **not run** | **not run** |
 
 - **T 0.25 mA:** ngspice's TIGHT transient aborts at its first step ("Timestep too small", node in1, at 2.5 ns), the
@@ -1940,56 +1950,57 @@ to 0.0000 dB (4 decimals) and the same worst product, with Rk equal to 1e-13. No
 
 ### Burst, blocking and recovery at 8 V, 48 and 44.1 kHz (PR #151 review; DK standard / hq against each shape's own 8 V ngspice reference)
 #128's burst is 4 V (below); the issue asks for these checks at 8 V, and the stimulus matters (the review:
-RSD-2 at 0.35 mA, 44.1 kHz, shifts by −0.68 V at 4 V and −1.44 V at 8 V). So each shape has an 8 V burst reference
+RSD-2 at 0.35 mA, 44.1 kHz, shifts by −0.68 V at 4 V and −1.44 V at 8 V; those are the pre-#167 straddle values, the
+29.0 ms shift is −0.049 V and −0.225 V). So each shape has an 8 V burst reference
 at T 0.1–0.5 mA: `python spice6as6/run_refs.py --burst8 <model>/T:<bias>` → `reference_<model>_T_<bias>mA_burst8V.json`
 (`run_refs.run_burst`). These are the same netlist, Rk, ngspice 41 and `SOLVER` as the main references, with only the
 burst amplitude changed (1 kHz, 10–30 ms, 120 ms), plus the op point, which matches the main reference to 1e-9. The DK
 side is `validate.burst(amp=8)` and `validate.burst_compare` / `burst_ok`, unchanged (`dk/validate.CRIT`: shift 0.5 %,
 trajectory 0.5 %, tail τ 1 %), with the op point against the reference: `python -m dk6as6.grid_bounds_burst --burst8`
 → `results_grid_bounds_T_burst8V.json`. **Every case passes every criterion at both rates, standard and hq**:
-shift ≤ 0.14 %, trajectory ≤ 0.11 %, tail τ ≤ 0.44 % of the reference's (largest over every case; 0.45 % before #124's fit window). EHX-1's 0.35 mA 8 V reference took 3 h 54 min (a
+shift ≤ 0.065 % (#167; ≤ 0.14 % as the straddle shift), trajectory ≤ 0.11 %, tail τ ≤ 0.44 % of the reference's (largest over every case; 0.45 % before #124's fit window). EHX-1's 0.35 mA 8 V reference took 3 h 54 min (a
 first attempt hit `run_refs.NGSPICE_TIMEOUT_S`, 4 h, and was re-run with `NGSPICE_TIMEOUT_S=36000`; the other 14 took
 15–17 min, all 15 started together).
 
 **48 kHz, 8 V burst**
 
-| T, bias | shape | rest | shift | at 30 / 35 / 50 / 118.5 ms | tail τ | residual at 35 / 118.5 ms, mV | vs ngspice (std / hq) |
+| T, bias | shape | rest | shift at 29 ms | at 30 / 35 / 50 / 118.5 ms | tail τ | residual at 35 / 118.5 ms, mV | vs ngspice (std / hq) |
 |---|---|---|---|---|---|---|---|
-| 0.1 mA | RSD-1 | -8.0168 | -0.680 | -8.697 / -8.016 / -8.016 / -8.016 | 116.1 ms | 1.03 / 0.50 | passed / passed |
-| 0.1 mA | RSD-2 | -8.0168 | -0.680 | -8.697 / -8.016 / -8.016 / -8.016 | 116.1 ms | 1.03 / 0.50 | passed / passed |
-| 0.1 mA | EHX-1 | -8.0168 | -0.680 | -8.697 / -8.016 / -8.016 / -8.016 | 116.1 ms | 1.03 / 0.50 | passed / passed |
-| 0.25 mA | RSD-1 | -5.3748 | -1.128 | -6.503 / -5.372 / -5.372 / -5.373 | 115.4 ms | 2.75 / 1.34 | passed / passed |
-| 0.25 mA | RSD-2 | -5.3748 | -1.128 | -6.503 / -5.372 / -5.372 / -5.373 | 115.4 ms | 2.75 / 1.34 | passed / passed |
-| 0.25 mA | EHX-1 | -5.3748 | -1.128 | -6.503 / -5.372 / -5.372 / -5.373 | 115.4 ms | 2.75 / 1.34 | passed / passed |
-| 0.35 mA | RSD-1 | -3.9416 | -1.449 | -5.390 / -3.947 / -3.947 / -3.944 | 107.3 ms | -5.81 / -2.67 | passed / passed |
-| 0.35 mA | RSD-2 | -3.9416 | -1.443 | -5.384 / -3.942 / -3.942 / -3.942 | 69.6 ms | -0.25 / -0.07 | passed / passed |
-| 0.35 mA | EHX-1 | -3.9416 | -1.447 | -5.389 / -3.946 / -3.945 / -3.944 | 106.6 ms | -4.41 / -2.02 | passed / passed |
-| 0.45 mA | RSD-1 | -2.6527 | -2.665 | -5.318 / -3.452 / -3.346 / -3.017 | 106.3 ms | -799.17 / -364.37 | passed / passed |
-| 0.45 mA | RSD-2 | -2.6527 | -2.644 | -5.297 / -3.433 / -3.330 / -3.009 | 106.3 ms | -780.67 / -356.01 | passed / passed |
-| 0.45 mA | EHX-1 | -2.6527 | -2.668 | -5.320 / -3.454 / -3.348 / -3.018 | 106.3 ms | -801.09 / -365.24 | passed / passed |
-| 0.5 mA | RSD-1 | -2.0543 | -3.446 | -5.500 / -3.413 / -3.230 / -2.666 | 104.6 ms | -1358.66 / -611.56 | passed / passed |
-| 0.5 mA | RSD-2 | -2.0543 | -3.425 | -5.479 / -3.394 / -3.214 / -2.658 | 104.6 ms | -1340.15 / -603.32 | passed / passed |
-| 0.5 mA | EHX-1 | -2.0543 | -3.450 | -5.504 / -3.416 / -3.233 / -2.667 | 104.6 ms | -1361.90 / -613.00 | passed / passed |
+| 0.1 mA | RSD-1 | -8.0168 | -0.140 | -8.697 / -8.016 / -8.016 / -8.016 | 116.1 ms | 1.03 / 0.50 | passed / passed |
+| 0.1 mA | RSD-2 | -8.0168 | -0.140 | -8.697 / -8.016 / -8.016 / -8.016 | 116.1 ms | 1.03 / 0.50 | passed / passed |
+| 0.1 mA | EHX-1 | -8.0168 | -0.140 | -8.697 / -8.016 / -8.016 / -8.016 | 116.1 ms | 1.03 / 0.50 | passed / passed |
+| 0.25 mA | RSD-1 | -5.3748 | -0.184 | -6.503 / -5.372 / -5.372 / -5.373 | 115.4 ms | 2.75 / 1.34 | passed / passed |
+| 0.25 mA | RSD-2 | -5.3748 | -0.184 | -6.503 / -5.372 / -5.372 / -5.373 | 115.4 ms | 2.75 / 1.34 | passed / passed |
+| 0.25 mA | EHX-1 | -5.3748 | -0.184 | -6.503 / -5.372 / -5.372 / -5.373 | 115.4 ms | 2.75 / 1.34 | passed / passed |
+| 0.35 mA | RSD-1 | -3.9416 | -0.232 | -5.390 / -3.947 / -3.947 / -3.944 | 107.3 ms | -5.81 / -2.67 | passed / passed |
+| 0.35 mA | RSD-2 | -3.9416 | -0.225 | -5.384 / -3.942 / -3.942 / -3.942 | 69.6 ms | -0.25 / -0.07 | passed / passed |
+| 0.35 mA | EHX-1 | -3.9416 | -0.230 | -5.389 / -3.946 / -3.945 / -3.944 | 106.6 ms | -4.41 / -2.02 | passed / passed |
+| 0.45 mA | RSD-1 | -2.6527 | -1.316 | -5.318 / -3.452 / -3.346 / -3.017 | 106.3 ms | -799.17 / -364.37 | passed / passed |
+| 0.45 mA | RSD-2 | -2.6527 | -1.291 | -5.297 / -3.433 / -3.330 / -3.009 | 106.3 ms | -780.67 / -356.01 | passed / passed |
+| 0.45 mA | EHX-1 | -2.6527 | -1.318 | -5.320 / -3.454 / -3.348 / -3.018 | 106.3 ms | -801.09 / -365.24 | passed / passed |
+| 0.5 mA | RSD-1 | -2.0543 | -2.036 | -5.500 / -3.413 / -3.230 / -2.666 | 104.6 ms | -1358.66 / -611.56 | passed / passed |
+| 0.5 mA | RSD-2 | -2.0543 | -2.011 | -5.479 / -3.394 / -3.214 / -2.658 | 104.6 ms | -1340.15 / -603.32 | passed / passed |
+| 0.5 mA | EHX-1 | -2.0543 | -2.039 | -5.504 / -3.416 / -3.233 / -2.667 | 104.6 ms | -1361.90 / -613.00 | passed / passed |
 
 **44.1 kHz, 8 V burst**
 
-| T, bias | shape | rest | shift | at 30 / 35 / 50 / 118.5 ms | tail τ | residual at 35 / 118.5 ms, mV | vs ngspice (std / hq) |
+| T, bias | shape | rest | shift at 29 ms | at 30 / 35 / 50 / 118.5 ms | tail τ | residual at 35 / 118.5 ms, mV | vs ngspice (std / hq) |
 |---|---|---|---|---|---|---|---|
-| 0.1 mA | RSD-1 | -8.0168 | -0.679 | -8.696 / -8.016 / -8.016 / -8.016 | 116.1 ms | 1.03 / 0.50 | passed / passed |
-| 0.1 mA | RSD-2 | -8.0168 | -0.679 | -8.696 / -8.016 / -8.016 / -8.016 | 116.1 ms | 1.03 / 0.50 | passed / passed |
-| 0.1 mA | EHX-1 | -8.0168 | -0.679 | -8.696 / -8.016 / -8.016 / -8.016 | 116.1 ms | 1.03 / 0.50 | passed / passed |
-| 0.25 mA | RSD-1 | -5.3748 | -1.128 | -6.502 / -5.372 / -5.372 / -5.373 | 115.4 ms | 2.75 / 1.34 | passed / passed |
-| 0.25 mA | RSD-2 | -5.3748 | -1.128 | -6.502 / -5.372 / -5.372 / -5.373 | 115.4 ms | 2.75 / 1.34 | passed / passed |
-| 0.25 mA | EHX-1 | -5.3748 | -1.128 | -6.502 / -5.372 / -5.372 / -5.373 | 115.4 ms | 2.75 / 1.34 | passed / passed |
-| 0.35 mA | RSD-1 | -3.9416 | -1.448 | -5.390 / -3.947 / -3.947 / -3.944 | 107.3 ms | -5.81 / -2.67 | passed / passed |
-| 0.35 mA | RSD-2 | -3.9416 | -1.442 | -5.383 / -3.942 / -3.942 / -3.942 | 69.6 ms | -0.25 / -0.07 | passed / passed |
-| 0.35 mA | EHX-1 | -3.9416 | -1.446 | -5.388 / -3.946 / -3.945 / -3.944 | 106.6 ms | -4.41 / -2.02 | passed / passed |
-| 0.45 mA | RSD-1 | -2.6527 | -2.664 | -5.317 / -3.452 / -3.346 / -3.017 | 106.3 ms | -799.16 / -364.37 | passed / passed |
-| 0.45 mA | RSD-2 | -2.6527 | -2.643 | -5.296 / -3.433 / -3.330 / -3.009 | 106.3 ms | -780.67 / -356.00 | passed / passed |
-| 0.45 mA | EHX-1 | -2.6527 | -2.666 | -5.319 / -3.454 / -3.348 / -3.018 | 106.3 ms | -801.08 / -365.24 | passed / passed |
-| 0.5 mA | RSD-1 | -2.0543 | -3.444 | -5.499 / -3.413 / -3.230 / -2.666 | 104.6 ms | -1358.65 / -611.55 | passed / passed |
-| 0.5 mA | RSD-2 | -2.0543 | -3.424 | -5.478 / -3.394 / -3.214 / -2.658 | 104.6 ms | -1340.13 / -603.31 | passed / passed |
-| 0.5 mA | EHX-1 | -2.0543 | -3.448 | -5.502 / -3.416 / -3.233 / -2.667 | 104.6 ms | -1361.88 / -612.99 | passed / passed |
+| 0.1 mA | RSD-1 | -8.0168 | -0.140 | -8.696 / -8.016 / -8.016 / -8.016 | 116.1 ms | 1.03 / 0.50 | passed / passed |
+| 0.1 mA | RSD-2 | -8.0168 | -0.140 | -8.696 / -8.016 / -8.016 / -8.016 | 116.1 ms | 1.03 / 0.50 | passed / passed |
+| 0.1 mA | EHX-1 | -8.0168 | -0.140 | -8.696 / -8.016 / -8.016 / -8.016 | 116.1 ms | 1.03 / 0.50 | passed / passed |
+| 0.25 mA | RSD-1 | -5.3748 | -0.184 | -6.502 / -5.372 / -5.372 / -5.373 | 115.4 ms | 2.75 / 1.34 | passed / passed |
+| 0.25 mA | RSD-2 | -5.3748 | -0.184 | -6.502 / -5.372 / -5.372 / -5.373 | 115.4 ms | 2.75 / 1.34 | passed / passed |
+| 0.25 mA | EHX-1 | -5.3748 | -0.184 | -6.502 / -5.372 / -5.372 / -5.373 | 115.4 ms | 2.75 / 1.34 | passed / passed |
+| 0.35 mA | RSD-1 | -3.9416 | -0.232 | -5.390 / -3.947 / -3.947 / -3.944 | 107.3 ms | -5.81 / -2.67 | passed / passed |
+| 0.35 mA | RSD-2 | -3.9416 | -0.225 | -5.383 / -3.942 / -3.942 / -3.942 | 69.6 ms | -0.25 / -0.07 | passed / passed |
+| 0.35 mA | EHX-1 | -3.9416 | -0.230 | -5.388 / -3.946 / -3.945 / -3.944 | 106.6 ms | -4.41 / -2.02 | passed / passed |
+| 0.45 mA | RSD-1 | -2.6527 | -1.316 | -5.317 / -3.452 / -3.346 / -3.017 | 106.3 ms | -799.16 / -364.37 | passed / passed |
+| 0.45 mA | RSD-2 | -2.6527 | -1.291 | -5.296 / -3.433 / -3.330 / -3.009 | 106.3 ms | -780.67 / -356.00 | passed / passed |
+| 0.45 mA | EHX-1 | -2.6527 | -1.318 | -5.319 / -3.454 / -3.348 / -3.018 | 106.3 ms | -801.08 / -365.24 | passed / passed |
+| 0.5 mA | RSD-1 | -2.0543 | -2.035 | -5.499 / -3.413 / -3.230 / -2.666 | 104.6 ms | -1358.65 / -611.55 | passed / passed |
+| 0.5 mA | RSD-2 | -2.0543 | -2.011 | -5.478 / -3.394 / -3.214 / -2.658 | 104.6 ms | -1340.13 / -603.31 | passed / passed |
+| 0.5 mA | EHX-1 | -2.0543 | -2.039 | -5.502 / -3.416 / -3.233 / -2.667 | 104.6 ms | -1361.88 / -612.99 | passed / passed |
 
 **What moves at 8 V.**
 - **0.1–0.25 mA:** no blocking (Vgk 1.0–2.8 mV *above* rest at 35 ms, the coupling-cap tail), identical across shapes.
@@ -2016,26 +2027,26 @@ for its burst (the others 10–30 min; inside `run_refs.NGSPICE_TIMEOUT_S`, 4 h)
 
 **48 kHz** (`python -m dk6as6.grid_bounds tables`, burst part):
 
-| T, bias | shape | rest | shift | at 30 / 35 / 50 / 118.5 ms | tail τ | vs ngspice (std / hq) |
+| T, bias | shape | rest | shift at 29 ms | at 30 / 35 / 50 / 118.5 ms | tail τ | vs ngspice (std / hq) |
 |---|---|---|---|---|---|---|
-| 0.1 mA | RSD-1 | -8.0168 | -0.311 | -8.328 / -8.016 / -8.017 / -8.017 | 112.9 ms | passed / passed |
-| 0.1 mA | RSD-2 | -8.0168 | -0.311 | -8.328 / -8.016 / -8.017 / -8.017 | 112.9 ms | passed / passed |
-| 0.1 mA | EHX-1 | -8.0168 | -0.311 | -8.328 / -8.016 / -8.017 / -8.017 | 112.9 ms | passed / passed |
-| 0.25 mA | RSD-1 | -5.3748 | -0.529 | -5.904 / -5.374 / -5.374 / -5.374 | 113.9 ms | passed / passed |
-| 0.25 mA | RSD-2 | -5.3748 | -0.529 | -5.904 / -5.374 / -5.374 / -5.374 | 113.9 ms | passed / passed |
-| 0.25 mA | EHX-1 | -5.3748 | -0.529 | -5.904 / -5.374 / -5.374 / -5.374 | 113.9 ms | passed / passed |
-| 0.35 mA | RSD-1 | -3.9416 | -0.682 | -4.624 / -3.940 / -3.941 / -3.941 | 111.9 ms | passed / passed |
-| 0.35 mA | RSD-2 | -3.9416 | -0.682 | -4.624 / -3.940 / -3.941 / -3.941 | 111.9 ms | passed / passed |
-| 0.35 mA | EHX-1 | -3.9416 | -0.682 | -4.624 / -3.940 / -3.941 / -3.941 | 111.9 ms | passed / passed |
-| 0.45 mA | RSD-1 | -2.6527 | -0.854 | -3.507 / -2.662 / -2.661 / -2.657 | 107.1 ms | passed / passed |
-| 0.45 mA | RSD-2 | -2.6527 | -0.848 | -3.500 / -2.655 / -2.655 / -2.654 | 106.3 ms | passed / passed |
-| 0.45 mA | EHX-1 | -2.6527 | -0.853 | -3.505 / -2.660 / -2.659 / -2.656 | 107.0 ms | passed / passed |
-| 0.5 mA | RSD-1 | -2.0543 | -1.183 | -3.238 / -2.292 / -2.260 / -2.162 | 105.8 ms | passed / passed |
-| 0.5 mA | RSD-2 | -2.0543 | -1.162 | -3.217 / -2.272 / -2.243 / -2.153 | 105.9 ms | passed / passed |
-| 0.5 mA | EHX-1 | -2.0543 | -1.182 | -3.236 / -2.290 / -2.259 / -2.161 | 105.8 ms | passed / passed |
-| 0.6 mA | RSD-1 | -0.9488 | -2.188 | -3.137 / -1.969 / -1.830 / -1.401 | 102.5 ms | passed / passed |
-| 0.6 mA | RSD-2 | -0.9488 | -2.165 | -3.114 / -1.948 / -1.811 / -1.391 | 102.6 ms | passed / passed |
-| 0.6 mA | EHX-1 | -0.9488 | -2.189 | -3.138 / -1.970 / -1.831 / -1.401 | 102.5 ms | passed / passed |
+| 0.1 mA | RSD-1 | -8.0168 | -0.032 | -8.328 / -8.016 / -8.017 / -8.017 | 112.9 ms | passed / passed |
+| 0.1 mA | RSD-2 | -8.0168 | -0.032 | -8.328 / -8.016 / -8.017 / -8.017 | 112.9 ms | passed / passed |
+| 0.1 mA | EHX-1 | -8.0168 | -0.032 | -8.328 / -8.016 / -8.017 / -8.017 | 112.9 ms | passed / passed |
+| 0.25 mA | RSD-1 | -5.3748 | -0.042 | -5.904 / -5.374 / -5.374 / -5.374 | 113.9 ms | passed / passed |
+| 0.25 mA | RSD-2 | -5.3748 | -0.042 | -5.904 / -5.374 / -5.374 / -5.374 | 113.9 ms | passed / passed |
+| 0.25 mA | EHX-1 | -5.3748 | -0.042 | -5.904 / -5.374 / -5.374 / -5.374 | 113.9 ms | passed / passed |
+| 0.35 mA | RSD-1 | -3.9416 | -0.049 | -4.624 / -3.940 / -3.941 / -3.941 | 111.9 ms | passed / passed |
+| 0.35 mA | RSD-2 | -3.9416 | -0.049 | -4.624 / -3.940 / -3.941 / -3.941 | 111.9 ms | passed / passed |
+| 0.35 mA | EHX-1 | -3.9416 | -0.049 | -4.624 / -3.940 / -3.941 / -3.941 | 111.9 ms | passed / passed |
+| 0.45 mA | RSD-1 | -2.6527 | -0.074 | -3.507 / -2.662 / -2.661 / -2.657 | 107.1 ms | passed / passed |
+| 0.45 mA | RSD-2 | -2.6527 | -0.066 | -3.500 / -2.655 / -2.655 / -2.654 | 106.3 ms | passed / passed |
+| 0.45 mA | EHX-1 | -2.6527 | -0.072 | -3.505 / -2.660 / -2.659 / -2.656 | 107.0 ms | passed / passed |
+| 0.5 mA | RSD-1 | -2.0543 | -0.382 | -3.238 / -2.292 / -2.260 / -2.162 | 105.8 ms | passed / passed |
+| 0.5 mA | RSD-2 | -2.0543 | -0.356 | -3.217 / -2.272 / -2.243 / -2.153 | 105.9 ms | passed / passed |
+| 0.5 mA | EHX-1 | -2.0543 | -0.379 | -3.236 / -2.290 / -2.259 / -2.161 | 105.8 ms | passed / passed |
+| 0.6 mA | RSD-1 | -0.9488 | -1.379 | -3.137 / -1.969 / -1.830 / -1.401 | 102.5 ms | passed / passed |
+| 0.6 mA | RSD-2 | -0.9488 | -1.351 | -3.114 / -1.948 / -1.811 / -1.391 | 102.6 ms | passed / passed |
+| 0.6 mA | EHX-1 | -0.9488 | -1.380 | -3.138 / -1.970 / -1.831 / -1.401 | 102.5 ms | passed / passed |
 
 | T, bias | residual blocking (Vgk - rest), mV, at 35 ms: RSD-1 / RSD-2 / EHX-1 | at 118.5 ms |
 |---|---|---|
@@ -2068,26 +2079,27 @@ for its burst (the others 10–30 min; inside `run_refs.NGSPICE_TIMEOUT_S`, 4 h)
 | 0.6 mA | EHX-1 | 0.1212 % (H2 -58.3, H3 -110.6, H4 -145.6) | 1.142 % (H2 -38.8, H3 -76.8, H4 -71.3) | 4.139 % (H2 -48.3, H3 -29.8, H4 -33.0) | 19.39 % (H2 -16.8, H3 -18.7, H4 -26.1) |
 
 **44.1 kHz** (`python -m dk6as6.grid_bounds_burst --tables`): the same as 48 kHz to the digits shown, except the
-30 ms trajectory point and the shift (by ≤ 1 mV), and the RSD-2 tail τ at 0.45 mA (106.4 against 106.3 ms). Rest,
+30 ms trajectory point and the RSD-2 tail τ at 0.45 mA (106.4 against 106.3 ms). (Before #167 the shift column, then
+the 30.0 ms straddle, also differed, by ≤ 0.63 mV; the 29.0 ms shift agrees to 0.07 mV.) Rest,
 residual blocking and THD agree to the digits shown, apart from a few harmonics below −150 dBc (0.1 dB):
 
-| T, bias | shape | rest | shift | at 30 / 35 / 50 / 118.5 ms | tail τ | vs ngspice (std / hq) |
+| T, bias | shape | rest | shift at 29 ms | at 30 / 35 / 50 / 118.5 ms | tail τ | vs ngspice (std / hq) |
 |---|---|---|---|---|---|---|
-| 0.1 mA | RSD-1 | -8.0168 | -0.311 | -8.328 / -8.016 / -8.017 / -8.017 | 112.9 ms | passed / passed |
-| 0.1 mA | RSD-2 | -8.0168 | -0.311 | -8.328 / -8.016 / -8.017 / -8.017 | 112.9 ms | passed / passed |
-| 0.1 mA | EHX-1 | -8.0168 | -0.311 | -8.328 / -8.016 / -8.017 / -8.017 | 112.9 ms | passed / passed |
-| 0.25 mA | RSD-1 | -5.3748 | -0.528 | -5.903 / -5.374 / -5.374 / -5.374 | 113.9 ms | passed / passed |
-| 0.25 mA | RSD-2 | -5.3748 | -0.528 | -5.903 / -5.374 / -5.374 / -5.374 | 113.9 ms | passed / passed |
-| 0.25 mA | EHX-1 | -5.3748 | -0.528 | -5.903 / -5.374 / -5.374 / -5.374 | 113.9 ms | passed / passed |
-| 0.35 mA | RSD-1 | -3.9416 | -0.682 | -4.623 / -3.940 / -3.941 / -3.941 | 111.9 ms | passed / passed |
-| 0.35 mA | RSD-2 | -3.9416 | -0.682 | -4.623 / -3.940 / -3.941 / -3.941 | 111.9 ms | passed / passed |
-| 0.35 mA | EHX-1 | -3.9416 | -0.682 | -4.623 / -3.940 / -3.941 / -3.941 | 111.9 ms | passed / passed |
-| 0.45 mA | RSD-1 | -2.6527 | -0.854 | -3.506 / -2.662 / -2.661 / -2.657 | 107.1 ms | passed / passed |
-| 0.45 mA | RSD-2 | -2.6527 | -0.847 | -3.500 / -2.655 / -2.655 / -2.654 | 106.4 ms | passed / passed |
-| 0.45 mA | EHX-1 | -2.6527 | -0.852 | -3.505 / -2.660 / -2.659 / -2.656 | 107.0 ms | passed / passed |
-| 0.5 mA | RSD-1 | -2.0543 | -1.183 | -3.237 / -2.292 / -2.260 / -2.162 | 105.8 ms | passed / passed |
-| 0.5 mA | RSD-2 | -2.0543 | -1.162 | -3.216 / -2.272 / -2.243 / -2.153 | 105.9 ms | passed / passed |
-| 0.5 mA | EHX-1 | -2.0543 | -1.181 | -3.235 / -2.290 / -2.259 / -2.161 | 105.8 ms | passed / passed |
+| 0.1 mA | RSD-1 | -8.0168 | -0.032 | -8.328 / -8.016 / -8.017 / -8.017 | 112.9 ms | passed / passed |
+| 0.1 mA | RSD-2 | -8.0168 | -0.032 | -8.328 / -8.016 / -8.017 / -8.017 | 112.9 ms | passed / passed |
+| 0.1 mA | EHX-1 | -8.0168 | -0.032 | -8.328 / -8.016 / -8.017 / -8.017 | 112.9 ms | passed / passed |
+| 0.25 mA | RSD-1 | -5.3748 | -0.042 | -5.903 / -5.374 / -5.374 / -5.374 | 113.9 ms | passed / passed |
+| 0.25 mA | RSD-2 | -5.3748 | -0.042 | -5.903 / -5.374 / -5.374 / -5.374 | 113.9 ms | passed / passed |
+| 0.25 mA | EHX-1 | -5.3748 | -0.042 | -5.903 / -5.374 / -5.374 / -5.374 | 113.9 ms | passed / passed |
+| 0.35 mA | RSD-1 | -3.9416 | -0.049 | -4.623 / -3.940 / -3.941 / -3.941 | 111.9 ms | passed / passed |
+| 0.35 mA | RSD-2 | -3.9416 | -0.049 | -4.623 / -3.940 / -3.941 / -3.941 | 111.9 ms | passed / passed |
+| 0.35 mA | EHX-1 | -3.9416 | -0.049 | -4.623 / -3.940 / -3.941 / -3.941 | 111.9 ms | passed / passed |
+| 0.45 mA | RSD-1 | -2.6527 | -0.074 | -3.506 / -2.662 / -2.661 / -2.657 | 107.1 ms | passed / passed |
+| 0.45 mA | RSD-2 | -2.6527 | -0.066 | -3.500 / -2.655 / -2.655 / -2.654 | 106.4 ms | passed / passed |
+| 0.45 mA | EHX-1 | -2.6527 | -0.072 | -3.505 / -2.660 / -2.659 / -2.656 | 107.0 ms | passed / passed |
+| 0.5 mA | RSD-1 | -2.0543 | -0.382 | -3.237 / -2.292 / -2.260 / -2.162 | 105.8 ms | passed / passed |
+| 0.5 mA | RSD-2 | -2.0543 | -0.356 | -3.216 / -2.272 / -2.243 / -2.153 | 105.9 ms | passed / passed |
+| 0.5 mA | EHX-1 | -2.0543 | -0.379 | -3.235 / -2.290 / -2.259 / -2.161 | 105.8 ms | passed / passed |
 
 **What moves (4 V burst, THD).**
 - **0.1–0.35 mA: the 4 V burst does not block.** After the burst Vgk sits 0.35–1.24 mV *above* rest at 35 ms: the
@@ -2765,19 +2777,23 @@ The chain AC tolerance and the H2–H5 tolerance are each 0.1 dB.
 ADAA2 + 4× exceeds the harmonic limit at T 0.35 mA at both sample
 rates. All other configurations pass these comparisons. Burst
 columns give the maximum relative shift, trajectory and tail errors
-across the two sample rates.
+across the two sample rates. The shift is #167's (29.0 ms; rescored
+from re-renders that reproduce every other field). Before #167 it read
+0.163% / 0.137% / 0.138% at 4× / 8× / 16×. The 4× maximum (44.1 kHz,
+T 0.35 mA) is mostly the 44.1 kHz cycle-mean leak of #171: it reads
+0.043% at 28.5 ms.
 
 | Configuration | Largest AC chain error (dB), 44.1 / 48 | Largest H2–H5 error (dB), 44.1 / 48 | T 0.5 mA THD (%), 44.1 / 48 | Largest burst errors | Settings passing |
 |---|---:|---:|---:|---:|---:|
-| OS only 4× | 0.0012 / 0.0010 | 0.0032 / 0.0037 | 13.25097 / 13.25096 | 0.163% / 0.032% / 0.018% | 16/16 |
-| ADAA1 + 4× | 0.0012 / 0.0010 | 0.0720 / 0.0624 | 13.25296 / 13.25273 | 0.163% / 0.032% / 0.018% | 16/16 |
-| ADAA2 + 4× | 0.0012 / 0.0010 | 0.2135 / 0.1840 | 13.25720 / 13.25639 | 0.163% / 0.032% / 0.018% | 14/16 |
-| OS only 8× | 0.0003 / 0.0002 | 0.0032 / 0.0037 | 13.25098 / 13.25097 | 0.137% / 0.237% / 0.018% | 16/16 |
-| ADAA1 + 8× | 0.0003 / 0.0002 | 0.0238 / 0.0209 | 13.25177 / 13.25168 | 0.137% / 0.237% / 0.018% | 16/16 |
-| ADAA2 + 8× | 0.0003 / 0.0002 | 0.0654 / 0.0569 | 13.25311 / 13.25285 | 0.137% / 0.237% / 0.018% | 16/16 |
-| OS only 16× | 0.0001 / 0.0001 | 0.0032 / 0.0037 | 13.25098 / 13.25097 | 0.138% / 0.049% / 0.018% | 16/16 |
-| ADAA1 + 16× | 0.0001 / 0.0001 | 0.0089 / 0.0080 | 13.25132 / 13.25128 | 0.138% / 0.049% / 0.018% | 16/16 |
-| ADAA2 + 16× | 0.0001 / 0.0001 | 0.0222 / 0.0195 | 13.25181 / 13.25171 | 0.138% / 0.049% / 0.018% | 16/16 |
+| OS only 4× | 0.0012 / 0.0010 | 0.0032 / 0.0037 | 13.25097 / 13.25096 | 0.376% / 0.032% / 0.018% | 16/16 |
+| ADAA1 + 4× | 0.0012 / 0.0010 | 0.0720 / 0.0624 | 13.25296 / 13.25273 | 0.376% / 0.032% / 0.018% | 16/16 |
+| ADAA2 + 4× | 0.0012 / 0.0010 | 0.2135 / 0.1840 | 13.25720 / 13.25639 | 0.376% / 0.032% / 0.018% | 14/16 |
+| OS only 8× | 0.0003 / 0.0002 | 0.0032 / 0.0037 | 13.25098 / 13.25097 | 0.067% / 0.237% / 0.018% | 16/16 |
+| ADAA1 + 8× | 0.0003 / 0.0002 | 0.0238 / 0.0209 | 13.25177 / 13.25168 | 0.067% / 0.237% / 0.018% | 16/16 |
+| ADAA2 + 8× | 0.0003 / 0.0002 | 0.0654 / 0.0569 | 13.25311 / 13.25285 | 0.073% / 0.237% / 0.018% | 16/16 |
+| OS only 16× | 0.0001 / 0.0001 | 0.0032 / 0.0037 | 13.25098 / 13.25097 | 0.078% / 0.049% / 0.018% | 16/16 |
+| ADAA1 + 16× | 0.0001 / 0.0001 | 0.0089 / 0.0080 | 13.25132 / 13.25128 | 0.078% / 0.049% / 0.018% | 16/16 |
+| ADAA2 + 16× | 0.0001 / 0.0001 | 0.0222 / 0.0195 | 13.25181 / 13.25171 | 0.078% / 0.049% / 0.018% | 16/16 |
 
 ### CPU versus ordinary oversampling
 

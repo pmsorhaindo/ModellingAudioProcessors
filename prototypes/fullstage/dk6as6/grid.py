@@ -9,8 +9,9 @@ the borrowed law (its effect); nothing here validates the law against a valve.
              T-like (50, 50, 50 V): the DK law (pentode.currents_grid) against ngspice's .dc of the dualg subckt
              (spice6as6/models/6as6_dualg.inc), which should agree to ngspice's own arithmetic.
   "burst"    the 4 V 1 kHz burst per mode / bias, with (dualg) and without (dual) grid current, DK (standard) and
-             ngspice: rest Vgk, the shift (min - rest), the grid DC (cycle-mean Vgk) at the burst's end (30 ms) and at
-             35 / 50 / 119 ms, CRIT's recovery tau and the tail-fit tau (31-118 ms); read from results[_grid][_T].json
+             ngspice: rest Vgk, the shift (analysis.burst_shift, #167: at 29.0 ms; the pre-#167 min - rest as
+             straddle_shift_v), the cycle-mean Vgk at 30 ms (straddling the burst's end) and the grid DC at
+             35 / 50 / 118.5 ms, the padded crossing tau and the tail tau (#124); read from results[_grid][_T].json
              and the references, so no extra simulation.
   "thd"      THD and H2-H5 vs drive at spice/run_refs.AMPS with and without grid current (DK standard and ngspice),
              from the same files.
@@ -36,7 +37,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
-from analysis import harmonics, thd  # noqa: E402 -- after the sys.path setup
+from analysis import harmonics, thd, burst_shift, straddle_shift  # noqa: E402 -- after the sys.path setup
 from dk.validate import aligned  # noqa: E402 -- after the sys.path setup
 from spice.run_refs import AMPS  # noqa: E402 -- after the sys.path setup
 from dk6as6 import pentode  # noqa: E402 -- after the sys.path setup
@@ -209,10 +210,12 @@ def envelope(workers=None):
 # --- burst and THD tables from the committed validation and references -------------------------------------------
 
 def _burst_row(b):
-    """Grid DC (cycle-mean Vgk) read-outs and the decay constants of one burst_metrics dict."""
+    """Grid DC (cycle-mean Vgk) read-outs and the decay constants of one burst_metrics dict. shift_v is the burst shift
+    (#167, analysis.burst_shift: at 29.0 ms); straddle_shift_v (at t_min_ms, 30.0 ms in every reference) is what
+    shift_v was before #167, for information."""
     t, v = np.array(b["traj_t"]), np.array(b["traj_vgk"])
-    row = dict(rest_vgk=b["rest_vgk"], shift_v=b["min_vgk"] - b["rest_vgk"], t_min_ms=1e3 * b["t_min"],
-               recovery_tau_s=b["recovery_tau_s"])
+    row = dict(rest_vgk=b["rest_vgk"], shift_v=burst_shift(b), straddle_shift_v=straddle_shift(b),
+               t_min_ms=1e3 * b["t_min"], recovery_tau_s=b["recovery_tau_s"])
     for ms in TRAJ_MS:
         row[f"vgk_{ms:g}ms"] = float(np.interp(ms * 1e-3, t, v))
     row["tail_tau_s"] = V.tail_tau(b)
