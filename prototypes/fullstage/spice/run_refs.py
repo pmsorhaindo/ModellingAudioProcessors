@@ -29,6 +29,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -234,19 +235,25 @@ TIGHT = {"tol": dict(SOLVER, **TIGHT_TOL), "step": dict(SOLVER, **TIGHT_STEP),
 CONVERGENCE_FILE = os.path.join(HERE, "convergence_dz_burst.json")
 
 
-def burst_run(model, solver, out):
-    """burst_metrics of a burst-only ngspice run of `model` with `solver`, traces in spice/<out>/ (scratch, not
-    published: a convergence study, never a reference). Raises if ngspice fails."""
+def burst_run(model, solver, out, name="burst"):
+    """burst_metrics of a burst-only ngspice run of `model` with `solver`, traces in a fresh directory
+    spice/<out>/<model>_<name>_<random>/ (scratch, not published: a convergence study, never a reference), so the run
+    can only read a trace it wrote itself (PR #172 review: a fixed directory let an ngspice exit 0 without a trace read
+    an earlier run's). Raises if ngspice fails or writes no trace."""
     o = os.path.join(HERE, out)
     os.makedirs(o, exist_ok=True)
     spiceinit()
-    fn = os.path.join(o, f"{model}_burst.cir")
-    open(fn, "w").write(netlist(model, "burst", out=out, solver=solver))
+    d = tempfile.mkdtemp(prefix=f"{model}_{name}_", dir=o)
+    rel = d if os.path.isabs(out) else os.path.relpath(d, HERE)      # wrdata paths are relative to spice/
+    fn = os.path.join(d, f"{model}_burst.cir")
+    open(fn, "w").write(netlist(model, "burst", out=rel, solver=solver))
     r = subprocess.run([NGSPICE, "-b", fn], cwd=HERE, capture_output=True, text=True)
-    open(os.path.join(o, f"{model}_burst_log.txt"), "w").write(r.stdout + r.stderr)
-    if r.returncode != 0:
-        raise RuntimeError(f"ngspice failed on the burst ({model}), see {o}/{model}_burst_log.txt")
-    t, v = load_wrdata(os.path.join(o, f"{model}_burst.txt"), 4)
+    open(os.path.join(d, f"{model}_burst_log.txt"), "w").write(r.stdout + r.stderr)
+    trace = os.path.join(d, f"{model}_burst.txt")
+    if r.returncode != 0 or not os.path.exists(trace):
+        raise RuntimeError(f"ngspice failed on the burst ({model}, {name}: exit {r.returncode}, trace "
+                           f"{'written' if os.path.exists(trace) else 'missing'}), see {d}/{model}_burst_log.txt")
+    t, v = load_wrdata(trace, 4)
     tu, g = resample_uniform(t, v[:, 0], 1e6, 0.0, BURST["t_stop"])
     _, k = resample_uniform(t, v[:, 1], 1e6, 0.0, BURST["t_stop"])
     return burst_metrics(tu, g - k)
@@ -261,16 +268,18 @@ def convergence_burst(model="dz", out="out_tight", variants=TIGHT):
     the pre-#167 straddle shift and padded crossing). The committed-SOLVER run is the toolchain check: a different
     build of the same ngspice need not be bit-identical, but every burst criterion must agree within TOOLCHAIN_TOL
     (else RuntimeError and nothing is written); it is recorded as "committed", the floor of the TIGHT figures. Writes
-    CONVERGENCE_FILE, with each run's whole burst record."""
+    CONVERGENCE_FILE, with each run's whole burst record, only once every run has succeeded (a failed run raises and
+    leaves the previous record as it was)."""
     from dk.validate import burst_compare        # here: dk.validate imports this module
     ref = json.load(open(ref_file(model)))
     keys = ("min_rel", "straddle_min_rel", "tau_rel", "traj_rel")
     rec = dict(model=model, script="spice/run_refs.py --convergence-burst", ngspice=ngspice_version(),
                reference_ngspice=ref["generator"]["ngspice"], toolchain_tol=TOOLCHAIN_TOL, runs={})
     for name, solver in dict(committed=SOLVER, **variants).items():
-        b = burst_run(model, solver, f"{out}/{model}_{name}")
+        b = burst_run(model, solver, out, name)
         c = burst_compare(b, ref["burst"])
-        if name == "committed" and not all(c[k] < TOOLCHAIN_TOL for k in keys):
+        if name == "committed" and not all(c[k] < TOOLCHAIN_TOL for k in keys if c[k] is not None):   # None: the
+            # reference has no recovery time, so there is none to compare (burst_compare's tau_untested)
             raise RuntimeError(f"{NGSPICE} at the committed SOLVER does not reproduce reference_{model}.json's burst "
                                f"within {TOOLCHAIN_TOL:g}: {({k: c[k] for k in keys})}")
         rec["runs"][name] = dict(solver=solver, vs_reference=c, burst=b)

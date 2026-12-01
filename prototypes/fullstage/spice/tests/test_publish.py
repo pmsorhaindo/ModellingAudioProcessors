@@ -371,7 +371,8 @@ def test_case_lock_survives_its_file_being_deleted(tmp_path):
 
 # Stand-in ngspice for spice/run_refs.py: writes parseable traces into every wrdata target of the netlist (cwd spice/),
 # including the sines its 'main' writes through `foreach A ...` / `set fn = ..._{$A}.txt`; exits $FAKE_STATUS on
-# the analysis named $FAKE_FAIL (else 0), after writing.
+# the analysis named $FAKE_FAIL (else 0), after writing; writes nothing, and exits 0, for a netlist whose path holds
+# $FAKE_SKIP.
 FAKE_NGSPICE = """#!{python}
 import os, sys
 import numpy as np
@@ -389,6 +390,8 @@ for ln in open(sys.argv[2]):
         targets += [(tok[3].replace("{{$A}}", a), 3) for a in amps]
     elif tok[:1] == ["wrdata"] and "$" not in tok[1]:
         targets.append((tok[1], len(tok) - 2))
+if os.environ.get("FAKE_SKIP") and os.environ["FAKE_SKIP"] in sys.argv[2]:
+    targets = []
 for p, nv in targets:
     b = os.path.basename(p)     # classify by file name: the run directory's random id can hold "_ac" (PR #172)
     if b.endswith("_op.txt"):
@@ -504,3 +507,25 @@ def test_12ax7_clean_removes_the_pre_130_flat_layout(fake12):
     assert sorted(os.path.basename(p) for p in removed) == ["dz_op.txt", "koren_ac.txt", "koren_burst.txt",
                                                             "koren_op.txt", "koren_sine_8.txt"]
     assert R.analyse_published("koren", out, write=False)["op"]["va"] == 150.0
+
+
+def test_convergence_burst_reads_only_traces_its_own_runs_wrote(fake12, tmp_path, monkeypatch):
+    """PR #172 review: spice/run_refs.convergence_burst (the 12AX7 TIGHT check) runs each burst in a fresh directory.
+    After a successful report, a rerun whose TIGHT-tolerance ngspice exits 0 without writing its trace raises, and the
+    report stays as it was (it is written only once every run has succeeded)."""
+    monkeypatch.setenv("FAKE_VA", "150")
+    out = str(tmp_path / "tight")
+    ref = tmp_path / "reference_dz.json"
+    ref.write_text(json.dumps(dict(generator=dict(ngspice="ngspice-41"),
+                                   burst=R.burst_run("dz", R.SOLVER, out, "seed"))))
+    report = tmp_path / "convergence_dz_burst.json"
+    monkeypatch.setattr(R, "ref_file", lambda model: str(ref))
+    monkeypatch.setattr(R, "CONVERGENCE_FILE", str(report))
+    rec = R.convergence_burst(out=out)
+    assert set(rec["runs"]) == {"committed", *R.TIGHT} and all(r["vs_reference"]["min_rel"] == 0.0
+                                                               for r in rec["runs"].values())
+    before = report.read_bytes()
+    monkeypatch.setenv("FAKE_SKIP", "dz_tol_")                 # exit 0, no trace, for the TIGHT tolerance run only
+    with pytest.raises(RuntimeError, match="trace missing"):
+        R.convergence_burst(out=out)
+    assert report.read_bytes() == before
