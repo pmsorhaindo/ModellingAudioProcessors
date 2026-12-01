@@ -57,7 +57,8 @@ source and confidence.
 ```bash
 cd prototypes/fullstage
 bash spice/models/fetch_models.sh                  # Koren model (not redistributed)
-ln -s /path/to/ngspice-env .ngenv                  # or set NGSPICE=/path/to/ngspice
+bash spice/build_ngspice.sh                        # Apple Silicon: native ngspice 41 (#126); elsewhere
+                                                   # ln -s /path/to/ngspice-env .ngenv, or set NGSPICE
 python spice/run_refs.py                           # regenerates spice/reference_{koren,dz}.json (~2 min)
 python spice/run_refs.py --write-netlist           # rewrites the GENERATED spice/stage_12ax7.cir (no ngspice)
 python -m dk.validate                              # -> dk/results.json (~6 min on 8 cores; all settings + aliasing sweep)
