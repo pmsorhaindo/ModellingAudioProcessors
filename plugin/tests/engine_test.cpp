@@ -22,6 +22,8 @@
  */
 #include "../tests/null_common.h"
 
+#include <cfloat>
+
 #include <atomic>
 #include <chrono>
 #include <mutex>
@@ -489,6 +491,34 @@ int main() {
         e.prepare(s.fs);
         run_engine(e, L, R, pL, pR, 2);
         check(all_finite(pL, pR), std::string(valve_name(valve)) + ": NaN / inf input -> finite output");
+    }
+
+    // 5b. a finite input far outside any signal (FLT_MAX, the host type's largest) during a 6AS6 mode switch whose bridge
+    // has an accepted gain (PR #161 review, round 4: the left output went non-finite at sample 2330; holding P1 stayed
+    // finite). Both channels a 0.125 FS 220 Hz sine, Drive 8, Output 4, P1 -> T at sample 2048, L[2248] = FLT_MAX.
+    for (bool sw : {true, false}) {
+        const std::size_t n = 9600;
+        std::vector<float> L(n), R(n), pL(n), pR(n);
+        for (std::size_t i = 0; i < n; ++i) L[i] = R[i] = float(0.125 * std::sin(2.0 * dkcore::PI * 220.0 * double(i) / 48000.0));
+        L[2248] = FLT_MAX;
+        Settings s;
+        s.valve = mapvs::k6AS6;
+        s.drive = 8.0;
+        s.output = 4.0;
+        s.bias6 = 0.45;
+        s.mode6 = mapvs::kP1;
+        set_all(e, s);
+        e.set_bypass(false);
+        e.prepare(48000.0);
+        for (std::size_t pos = 0; pos < n; pos += 64) {
+            if (sw && pos == 2048) e.set_mode6(mapvs::kT);
+            const float* in[2] = {L.data() + pos, R.data() + pos};
+            float* out[2] = {pL.data() + pos, pR.data() + pos};
+            process_armed(e, in, out, 2, 64);
+        }
+        check(all_finite(pL, pR) && (!sw || e.active_mode6() == mapvs::kT),
+              std::string("6AS6: FLT_MAX as one input sample ") + (sw ? "during a P1 -> T switch's bridge" : "with P1 held") +
+                  ", Drive 8, Output 4: output finite on both channels");
     }
 
     // 6. NaN / inf and out-of-range parameter values

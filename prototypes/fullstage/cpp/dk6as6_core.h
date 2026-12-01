@@ -1772,7 +1772,7 @@ public:
         b_left_ = 0;
         want_ = seen_mode_ = start.mode;
         failed_ = false;
-        retired_nonconv_ = switches_ = switch_failures_ = 0;
+        retired_nonconv_ = switches_ = switch_failures_ = nonfinite_ = 0;
         prepared_ = true;
         clear_switch();
         return Status::ok;
@@ -1843,27 +1843,34 @@ public:
             voice_.process_line(in + off, y_, len, bp, b_start);
             for (std::size_t i = 0; i < len; ++i) {
                 const double xd = ring_[(pos_ + std::uint32_t(i) - std::uint32_t(lat_)) & mask], y = y_[i];
+                double o = y;
                 switch (phase_) {
                 case Phase::idle:                       // the bridge's gain, tracked: leaky least squares of y on xd
                     sxy_ = ls_a_ * sxy_ + y * xd;
                     sxx_ = ls_a_ * sxx_ + xd * xd;
                     syy_ = ls_a_ * syy_ + y * y;
-                    out[off + i] = y;
+                    // a finite input far outside any signal (e.g. the largest double) overflows the sums, and leaky
+                    // sums never recover from inf / NaN: start the fit again (review round 4)
+                    if (!(std::isfinite(sxy_) && std::isfinite(sxx_) && std::isfinite(syy_))) sxy_ = sxx_ = syy_ = 0.0;
                     break;
                 case Phase::fade_out: {
                     const double w = double(out_len_ - left_ + int(i) + 1) / double(out_len_);
-                    out[off + i] = (1.0 - w) * y + w * g_ * xd;
+                    o = (1.0 - w) * y + w * g_ * xd;
                     break;
                 }
                 case Phase::bridge:
-                    out[off + i] = g_ * xd;
+                    o = g_ * xd;
                     break;
                 case Phase::fade_in: {
                     const double w = double(in_len_ - left_ + int(i) + 1) / double(in_len_);
-                    out[off + i] = (1.0 - w) * g_ * xd + w * y;
+                    o = (1.0 - w) * g_ * xd + w * y;
                     break;
                 }
                 }
+                // the bridge multiplies the input outside the voice's own output check: a finite input far outside
+                // any signal can overflow it. Written as 0 and counted, as the voice does (review round 4).
+                if (!std::isfinite(o)) { o = 0.0; ++nonfinite_; }
+                out[off + i] = o;
             }
             pos_ = (pos_ + std::uint32_t(len)) & mask;
             if (phase_ != Phase::idle) {
@@ -1895,6 +1902,8 @@ public:
     int fade_in_samples() const { return in_len_; }
     std::uint64_t switches() const { return switches_; }
     std::uint64_t switch_failures() const { return switch_failures_; }
+    // output samples the bridge mix overflowed (a finite input far outside any signal): written as 0; since prepare()
+    std::uint64_t bridge_nonfinite_outputs() const { return nonfinite_; }
     // non-converged samples since reset() (the voice's count is kept when it is re-installed at a new mode)
     std::uint64_t nonconverged() const { return retired_nonconv_ + voice_.stats().nonconverged; }
 
@@ -1975,7 +1984,7 @@ private:
     int b_left_ = 0;
     Mode want_ = Mode::P1, seen_mode_ = Mode::P1;
     bool failed_ = false;                           // the last install of want_ failed: not retried until it changes
-    std::uint64_t retired_nonconv_ = 0, switches_ = 0, switch_failures_ = 0;
+    std::uint64_t retired_nonconv_ = 0, switches_ = 0, switch_failures_ = 0, nonfinite_ = 0;
     double drive_ = 1.0, ls_a_ = 0.0, sxy_ = 0.0, sxx_ = 0.0, syy_ = 0.0;   // the bridge's drive and fit sums
     double g_ = 0.0, r2_ = 0.0, rms_ = 0.0, fit_g_ = 0.0;                  // ... and the fit frozen at the switch
     double out_gain_ = 1.0;                                                // the voice's output gain (the cap's scale)

@@ -332,6 +332,18 @@ the hooks, now goes through the live path for every 6AS6 mode and bias change.
 
 - NaN / inf audio during a switch and a ramp gives finite output: the voice replaces non-finite input samples by 0 and
   recovers a non-finite state, as `Stage` does, and the bridge's delay line stores a non-finite driven input as 0.
+- A finite input far outside any signal (PR #161 review, round 4). The case: the largest double in the core, or
+  FLT_MAX through the plugin at Drive 8 and Output 4.
+  - During a bridge with an accepted gain, the bridge's product overflowed to a non-finite output, though the held
+    mode stayed finite. The bridge mix is now checked like the voice's own output: a non-finite sample is written as
+    0 and counted (`bridge_nonfinite_outputs`).
+  - While idle, the sample overflowed the fit's leaky sums, which never recover from inf / NaN, so every later bridge
+    was silent. The sums now restart from 0 when they go non-finite: the next switch fitted −9.73 again.
+  - The engine's conversion to the host's float is range-checked too. A value outside float's range is written as 0,
+    as the cores do for their own float output, because an out-of-range double → float conversion is undefined.
+  - Regressions: `test_live_6as6` (the largest double at sample 2248, during the bridge, and at 500, while idle;
+    P1 → T at 2048) and `engine_test` 5b (the reviewer's stereo case). Every output is finite. Against the round-3
+    core, both core cases fail.
 - `set_bias()` ignores NaN / inf. A finite out-of-range bias is clamped to the union of the ranges, then to each
   mode's.
 - `set_mode()` ignores values outside P1 / T / P2. The engine also clamps every target before passing it on.

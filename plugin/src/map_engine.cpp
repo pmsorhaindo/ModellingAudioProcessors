@@ -1,6 +1,7 @@
 /* map_engine.cpp -- see map_engine.h for the thread rules. */
 #include "map_engine.h"
 
+#include <cfloat>
 #include <chrono>
 #include <cmath>
 
@@ -346,17 +347,21 @@ void Engine::process_chunk(const float* const* in, float* const* out, int nch, i
     float* outL = out[0] + off;
     float* outR = nch > 1 ? out[1] + off : nullptr;
     const bool plain = sw_ == Switch::idle && !bypass_.moving() && bypass_.cur == 0.0;
+    // to the host's float: a value outside float's range (or not finite) is written as 0, as the cores do for their own
+    // float output; an out-of-range double -> float conversion is undefined (PR #161 review, round 4: the 6AS6 bridge
+    // times a finite FLT_MAX input sample, then Drive and Output, overflowed float)
+    auto to_float = [](double v) { return std::fabs(v) <= double(FLT_MAX) ? float(v) : 0.0f; };
     if (plain) {
         for (int i = 0; i < n; ++i) {
-            outL[i] = float(bufL_[i]);
-            if (outR) outR[i] = float(bufR_[i]);
+            outL[i] = to_float(bufL_[i]);
+            if (outR) outR[i] = to_float(bufR_[i]);
         }
     } else {
         for (int i = 0; i < n; ++i) {
             const double b = bypass_.next(), e = sw_env_.next();
             const std::uint32_t r = (ring_pos_ + std::uint32_t(i) - std::uint32_t(dry_delay_)) & mask;
-            outL[i] = float(((1.0 - b) * bufL_[i] + b * ring_[0][r]) * e);
-            if (outR) outR[i] = float(((1.0 - b) * bufR_[i] + b * ring_[1][r]) * e);
+            outL[i] = to_float(((1.0 - b) * bufL_[i] + b * ring_[0][r]) * e);
+            if (outR) outR[i] = to_float(((1.0 - b) * bufR_[i] + b * ring_[1][r]) * e);
         }
     }
     ring_pos_ = (ring_pos_ + std::uint32_t(n)) & mask;

@@ -24,13 +24,15 @@
  *      3, 220 Hz and 20 Hz): the switched output stays within the held modes' peak and step;
  *   5. filter switches: worst step against the ideal crossfade at the internal rate, beside the hard switch;
  *   6. block-size invariance (16 / 64 / 512, bit for bit) with bias, mode and filter all moving;
- *   7. NaN / inf audio and out-of-range targets during a switch and a ramp;
+ *   7. NaN / inf audio and out-of-range targets during a switch and a ramp; the largest double as an input sample
+ *      during an accepted bridge and while idle (review round 4);
  *   8. no allocation in process(), throughout; informal timings.
  * Worst step = max_n |r[n] - r[n-1]|, r = y - y_ref, at the base rate, in volts at the stage output.
  * Build: c++ -std=c++17 -O2 -Wall -Wextra -pedantic -pthread -o test_live_6as6 cpp/test_live_6as6.cpp */
 #include "dk6as6_core.h"
 
 #include <algorithm>
+#include <cfloat>
 #include <chrono>
 #include <cstdio>
 #include <functional>
@@ -556,6 +558,30 @@ static void test_nonfinite(const Bench& b) {
               "valid targets reached (mode %.0f, bias %.3g mA)", double(int(live->mode())), live->bias()));
 }
 
+/* A finite input far outside any signal (the largest double) while a bridge with an accepted gain runs (PR #161
+ * review, round 4: the bridge multiplied it to inf at sample 2327; the held mode stays finite), and while idle, where it
+ * overflows the fit's leaky sums. The output must stay finite, the bridge's gain be a real one (so the case exercises
+ * it), and after the idle hit the fit must recover for the next switch. */
+static void test_extreme_finite_input(const Bench& b) {
+    struct C { std::size_t at; const char* where; };
+    for (const C& c : {C{2248, "during the bridge"}, C{500, "while idle (the fit's sums)"}}) {
+        Vec x = sine(1.0, 220.0, 9600);
+        x[c.at] = DBL_MAX;
+        auto live = make_live(b, Mode::P1, 0.45);
+        const Vec y = run(*live, x, 64, [&](std::size_t i) { if (i == 2048) live->set_mode(Mode::T); });
+        auto held = make_live(b, Mode::P1, 0.45);
+        const Vec yh = run(*held, x, 64);
+        bool fin = true, fin_h = true;
+        for (double v : y) fin = fin && std::isfinite(v);
+        for (double v : yh) fin_h = fin_h && std::isfinite(v);
+        const double g = live->bridge_gain();
+        check(fin && fin_h && std::fabs(g) > 1.0 && live->mode() == Mode::T,
+              std::string("the largest double as one input sample ") + c.where +
+                  fmt(", P1 -> T at 2048: output finite (held P1 finite too); bridge gain %.3g; %.0f bridge samples ", g,
+                      double(live->bridge_nonfinite_outputs())) + "written as 0");
+    }
+}
+
 // ---- 8. timings (informal) ------------------------------------------------------------------------------------
 static void timings(const Bench& b) {
     using clk = std::chrono::steady_clock;
@@ -617,7 +643,7 @@ int main(int argc, char** argv) {
         test_mode_switches(b, hq);
         test_bridge_quiet_fade_in(b);
         test_filter_switches(b);
-        if (q.os == 8) { test_block_sizes(b); test_nonfinite(b); }
+        if (q.os == 8) { test_block_sizes(b); test_nonfinite(b); test_extreme_finite_input(b); }
         if (options) option_sweep(b);
         timings(b);
     }
