@@ -13,8 +13,10 @@ netlist, written by --write-netlist for reading or running by hand and marked GE
 spice/tests/test_netlists.py parses the generated netlists and fails if they diverge from VALUES or SOLVER.
 
 Solver settings are the SOLVER constant below (tight, #5); each reference JSON records them, the ngspice
-version and the analysis parameters under "generator". The ngspice binary is $NGSPICE, default
-<prototypes/fullstage>/.ngenv/bin/ngspice (the conda-forge ngspice=41 env from spice/README.md).
+version and the analysis parameters under "generator". The ngspice binary is $NGSPICE, default the native arm64
+ngspice 41 on Apple Silicon (spice/build_ngspice.sh, #126), else <prototypes/fullstage>/.ngenv/bin/ngspice (the
+conda-forge ngspice=41 env); see spice/ngspice.py and spice/README.md. Every call has a wall-clock limit,
+$NGSPICE_TIMEOUT_S (default 4 h).
 Usage: python spice/run_refs.py [koren] [dz]      (both if none given; ~2 min each, run in parallel)
        python spice/run_refs.py --write-netlist   (rewrites spice/stage_12ax7.cir only; no ngspice needed)
        python spice/run_refs.py --analyse-only [koren] [dz]   (re-analyse the published runs in out/; no ngspice)
@@ -27,7 +29,6 @@ JSON is replaced atomically. See spice/publish.py (fcntl.flock locks: POSIX only
 """
 import json
 import os
-import subprocess
 import sys
 import tempfile
 import numpy as np
@@ -36,9 +37,11 @@ sys.path.insert(0, os.path.dirname(HERE))
 from analysis import load_wrdata, resample_uniform, harmonics, thd, db_rel, cycle_mean, recovery_tau  # noqa: E402 -- after the sys.path setup
 from dk.circuit import VALUES  # noqa: E402 -- after the sys.path setup
 from spice import publish as P  # noqa: E402 -- after the sys.path setup
+from spice import ngspice as N  # noqa: E402 -- after the sys.path setup
 from spice.publish import GENERATOR, write_json, Superseded  # noqa: E402,F401 -- after the sys.path setup; re-exported
 
-NGSPICE = os.environ.get("NGSPICE", os.path.join(HERE, "..", ".ngenv", "bin", "ngspice"))
+NGSPICE = N.path()      # $NGSPICE, else native arm64 on Apple Silicon, else .ngenv (spice/ngspice.py, #126)
+NGSPICE_TIMEOUT_S = N.TIMEOUT_S
 MODELS = {"koren": (".include models/12ax7_koren.lib", "12AX7"),
           "dz": (".include models_dz/dz_12ax7.inc", "DZ12AX7")}
 ANALYSES = ["main", "burst"]
@@ -140,10 +143,14 @@ def write_netlist(fn=NETLIST_FILE):
     return fn
 
 
+def ngspice(args, timeout=None):
+    """(returncode, stdout + stderr) of `ngspice args` in spice/, killed past `timeout` s (NGSPICE_TIMEOUT_S) with
+    TimeoutError (spice/ngspice.call(), as spice6as6/run_refs.ngspice)."""
+    return N.call(NGSPICE, args, HERE, NGSPICE_TIMEOUT_S if timeout is None else timeout)
+
+
 def ngspice_version():
-    r = subprocess.run([NGSPICE, "--version"], capture_output=True, text=True)
-    return next((ln.strip("* ").split(":")[0].strip() for ln in r.stdout.splitlines() if "ngspice-" in ln),
-                r.stdout.strip())
+    return N.version(NGSPICE)
 
 
 def run(model, solver=SOLVER, out="out", write=True):
@@ -160,9 +167,9 @@ def run(model, solver=SOLVER, out="out", write=True):
         for name in ANALYSES:
             fn = os.path.join(HERE, f"_gen_{out.replace('/', '_')}_{model}_{st.rid}_{name}.cir")   # unique per run
             with P.netlist(fn, netlist(model, name, out=stage, solver=solver)):   # held while ngspice runs
-                r = subprocess.run([NGSPICE, "-b", fn], cwd=HERE, capture_output=True, text=True)
-            open(os.path.join(o, f"{model}_{name}_log.txt"), "w").write(r.stdout + r.stderr)
-            if r.returncode != 0:
+                code, log = ngspice(["-b", fn])
+            open(os.path.join(o, f"{model}_{name}_log.txt"), "w").write(log)
+            if code != 0:
                 raise RuntimeError(f"ngspice failed on {name} ({model}), see {o}/{model}_{name}_log.txt")
         gen = dict(script="spice/run_refs.py", ngspice=ngspice_version(), solver=solver, sine=SINE, burst=BURST,
                    ac=dict(AC_GRID, edges_hz=AC_EDGES_HZ), spiceinit=init, run_id=st.rid)
@@ -247,11 +254,11 @@ def burst_run(model, solver, out, name="burst"):
     rel = d if os.path.isabs(out) else os.path.relpath(d, HERE)      # wrdata paths are relative to spice/
     fn = os.path.join(d, f"{model}_burst.cir")
     open(fn, "w").write(netlist(model, "burst", out=rel, solver=solver))
-    r = subprocess.run([NGSPICE, "-b", fn], cwd=HERE, capture_output=True, text=True)
-    open(os.path.join(d, f"{model}_burst_log.txt"), "w").write(r.stdout + r.stderr)
+    code, log = ngspice(["-b", fn])                  # #126: bounded by NGSPICE_TIMEOUT_S
+    open(os.path.join(d, f"{model}_burst_log.txt"), "w").write(log)
     trace = os.path.join(d, f"{model}_burst.txt")
-    if r.returncode != 0 or not os.path.exists(trace):
-        raise RuntimeError(f"ngspice failed on the burst ({model}, {name}: exit {r.returncode}, trace "
+    if code != 0 or not os.path.exists(trace):
+        raise RuntimeError(f"ngspice failed on the burst ({model}, {name}: exit {code}, trace "
                            f"{'written' if os.path.exists(trace) else 'missing'}), see {d}/{model}_burst_log.txt")
     t, v = load_wrdata(trace, 4)
     tu, g = resample_uniform(t, v[:, 0], 1e6, 0.0, BURST["t_stop"])

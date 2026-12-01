@@ -84,7 +84,7 @@ variants' bursts were rerun:
 
 ```sh
 cd prototypes/fullstage
-NGSPICE=<ngspice-41> python spice/run_refs.py --convergence-burst
+python spice/run_refs.py --convergence-burst      # Apple Silicon: the native arm64 ngspice 41 (#126); else $NGSPICE
 ```
 
 That command (`run_refs.convergence_burst`) runs the dz burst netlist only, never the main analyses, so the op point,
@@ -95,10 +95,11 @@ into `spice/out_tight/` (scratch, git-ignored). It compares each run with the co
 relative. The whole result is `spice/convergence_dz_burst.json`, including each run's full burst record, so a later
 metric change can be rescored without ngspice.
 
-- **Toolchain:** an arm64 ngspice-41 build. It is not bit-identical with the build the reference was made with
-  (`spice/README.md`: conda-forge ngspice=41). Its committed-`SOLVER` run, kept as the "committed" row of the record,
-  agrees with the reference within 4.1e-12 in every burst criterion (2.4e-11 V in the trajectory). That is over 500×
-  below the smallest figure above (2.3e-9). The command refuses to write unless that floor is under 1e-10 (`TOOLCHAIN_TOL`).
+- **Toolchain:** the native arm64 ngspice 41 that #126 builds (`spice/build_ngspice.sh`) and makes the default on
+  Apple Silicon. The reference was made with the conda-forge osx-64 build, so the two are not bit-identical. The
+  committed-`SOLVER` run is kept as the "committed" row of the record. It agrees with the reference within 4.1e-12 in
+  every burst criterion (2.4e-11 V in the trajectory), over 500× below the smallest figure above (2.3e-9). That matches
+  #126's own comparison of this build with `reference_dz.json` (`spice/README.md`: 9.8e-13 / 2.1e-12 / 1.6e-12). The command refuses to write unless that floor is under 1e-10 (`TOOLCHAIN_TOL`).
 - **Same runs as November:** their straddle shifts (2.7e-7 / 1.2e-7 / 2.8e-7), padded τ (0 / 0 / 0) and trajectories
   (9.2e-8 / 2.4e-8 / 7.3e-8) reproduce the pre-#167 column to every digit shown.
 - **So the reference is converged in the burst** to ≤ 3.1e-7 in the shift, ≤ 7.9e-9 in the recovery and ≤ 9.2e-8 in
