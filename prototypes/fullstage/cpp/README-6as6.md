@@ -340,7 +340,8 @@ two-lane kernel are #135.
 
 **M1, quiet window (#143, 1 Dec 2026; `cpp/m1_timing/README.md`).** Two full runs of this harness (`-O3`, 11 × 2 s
 passes), agreeing to within 1.00–1.04×. Conditions were near-quiet, not idle: owner-essential apps and system daemons
-stayed up, load was 2.6–3.9 on 8 cores, and the P-cores ran at 3.06–3.09 GHz.
+stayed up, load was 2.6–3.9 on 8 cores, and the P-cores ran at 3.06–3.09 GHz. Michael accepted these as #143's
+timing for now (1 Dec 2026); a clean idle rerun can come later.
 - At 0.5–8 V, 48 kHz, block 64, stereo Standard 8× takes 55–68 % of one core. Its block p50 / p99 are 53–68 % /
   75–91 % of the callback; its slowest blocks exceed it, which this user-priority harness cannot separate from
   preemption.

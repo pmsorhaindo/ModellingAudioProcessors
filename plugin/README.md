@@ -167,8 +167,11 @@ plugin reported the stage's own latency, so its latency grows by that pad.
 
 So 6AS6 Standard stereo stays inside the 64-sample callback at the block p50 and p99, though its slowest blocks
 exceed it. The harness runs at user priority and cannot separate those blocks from preemption. HQ stereo overruns
-the callback at the median. All of this is at 48 kHz, under the measured conditions. Live itself was not timed. #135's opt-in two-lane vector kernel, held with #163 until this timing is done, measured 0.50–0.52× of these
-in the same window: HQ stereo 54–60 %. The full record, with method, load, spread and the earlier loaded runs, is
+the callback at the median. All of this is at 48 kHz, under the measured conditions. Live itself was not timed. Michael accepted these near-quiet figures as #143's M1 timing on 1 Dec 2026, "for now";
+a clean idle rerun can come later. They time `dk6as6::Stage`. The plugin now runs #161's `LiveStage`, whose own
+timing in the same window agrees: 52 % / 104–108 % of the callback at Standard / HQ. #135's opt-in two-lane vector
+kernel, merged in #163 but not used by the plugin (libm stays the default), measured 0.50–0.52× of these in the
+same window: HQ stereo 54–60 %. The full record, with method, load, spread and the earlier loaded runs, is
 `prototypes/fullstage/cpp/m1_timing/README.md`.
 
 The 12AX7 path's mono runs the same `StereoStage` with one signal on both lanes, so it was not timed apart.

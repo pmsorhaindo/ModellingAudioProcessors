@@ -22,8 +22,14 @@ Against the 27 Nov runs, the timing thread was on a CPU 98–99 % of the wall ti
   record before this run and is not moved to fit it.
 - Read these as **the best M1 timing this machine gives with only the owner's essential apps running**. No idle
   6AS6 run exists to compare with, so how far they are from a fully idle M1 is not measured.
-- Whether these near-quiet runs stand as #143's clean timing is Michael's call, because they miss the clean test as
-  written. The PR asks him.
+- **Accepted for now.** Michael accepted these near-quiet runs as #143's M1 timing on 1 Dec 2026, "for now"
+  (`map-162-accept-near-quiet-timing`), knowing they miss the clean test as written: P-cores at 3.06–3.09 GHz
+  against the 3.1 GHz criterion, load 2.6–3.9. A clean idle rerun can come later and would replace them.
+- **What was timed, and what ships now.** These runs time `dk6as6::Stage`, the shipping stage at b79b204. Since #161
+  merged, the plugin runs `dk6as6::LiveStage` per channel instead, which adds live bias and mode, still with libm.
+  #161's own timing of that engine in the same window, before a switch, agrees with these figures: 52 % of the
+  callback at Standard and 104–108 % at HQ (block 64, CPU-time median, `map_switch_cpu`). The
+  `LiveStage` was not run through this harness.
 
 **Method.**
 - Harness: `python3 -m cpp.bench --core 6as6 --flags=-O3 --seconds 2 --reps 11`, the #20 harness unchanged. One
@@ -83,8 +89,8 @@ of that period, over all blocks of all passes. Ranges are the two runs, at 0.5 /
     CPU time. Before the switch it reads 52 %. The old dual-voice crossfade read 165–208 %.
   - At **HQ** the switch still overruns (102–130 %, 381–605 of 630 blocks over), because the HQ stereo stage alone is
     already over the period with libm x2.
-- Neither is part of this PR. Michael is holding #135 and #163 until this timing task is done
-  (`map-135-163-hold-until-timing`).
+- Neither is part of this PR. #163 has since merged as part of #135, which stays open. Its kernels are opt-in, and
+  the core's default maths is still libm. #161 has also merged, and the plugin now runs its `LiveStage`.
 
 ## Earlier loaded runs, 27 Nov 2026 (kept as measured)
 
@@ -241,8 +247,8 @@ the P-cores at 3.06–3.09 GHz. Block p50 / p99 are in % of the 1.333 ms callbac
   does not keep up in stereo. Live itself was not timed.
 - The 27 Nov loaded runs read higher (Standard stereo 94–111 % measured, 58–70 % estimated). Their cycle estimate
   erred 3–4 % high, as it said it would.
-- #135's opt-in v2 kernel, held with #163 until this timing is done, would bring HQ stereo to 54–60 % (p99 ≤ 94 %)
-  and Standard to 28–34 % (above).
+- #135's opt-in v2 kernel, merged in #163 but not used by the plugin (libm stays the default), measured HQ stereo at
+  54–60 % (p99 ≤ 94 %) and Standard at 28–34 % in the same window (above).
 
 **Revisit when** #135's kernel (or other CPU work) lands and HQ stereo sits clearly under one core. Or revisit when
 an eco or ADAA setting meets the criterion at Standard's cost (#113 / #136). Changing the default is one line,
