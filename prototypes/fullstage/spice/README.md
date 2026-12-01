@@ -84,4 +84,46 @@ python run_refs.py --analyse-only [koren] [dz]   # re-analyse out/ (no ngspice)
 python run_refs.py --clean
 ```
 
+## Native arm64 ngspice (#126)
+Built with `build_ngspice.sh` on an M1 (Apple clang 17, macOS 15): `ngspice-41`, `Mach-O 64-bit executable arm64`.
+The committed references were made with the conda-forge osx-64 ngspice 41 under Rosetta. Each was regenerated with
+the native build into a scratch directory (`run(..., write=False)`, same netlists, `SOLVER` and `.spiceinit`; one
+ngspice at a time) and compared with the committed JSON. The generator records are identical (`ngspice-41`, solver,
+analyses, Rk). The results are not bit for bit the same, but they differ far less than the references' own TIGHT
+convergence error (`dk6as6/RESULTS.md`, `RESULTS.md` v3). So the native build reproduces them within tolerance.
+
+| reference | numbers identical | op point, AC | H2–H5 above −90 dBc | −90 to −120 dBc | below −120 dBc | burst shift / tail τ / trajectory, relative |
+|---|---|---|---|---|---|---|
+| 6AS6 P1 0.1 mA | 759 / 1039 | identical | 2.9e-6 dB | 9.4e-5 dB | 0.042 dB | 6.1e-10 / 3.1e-7 / 1.4e-8 |
+| 6AS6 P1 0.25 mA | 760 / 1039 | identical | 1.6e-7 dB | 9.5e-6 dB | 0.018 dB | 3.4e-9 / 7.3e-8 / 7.5e-8 |
+| 6AS6 P1 0.45 mA | 760 / 1039 | identical | 3.6e-7 dB | 5.4e-6 dB | 0.013 dB | 1.3e-9 / 2.3e-7 / 2.4e-8 |
+| 6AS6 P1 0.6 mA | 773 / 1039 | identical | 1.3e-7 dB | 1.5e-5 dB | 0.050 dB | 1.7e-10 / 6.4e-8 / 3.5e-10 |
+| 12AX7 dz | 770 / 1036 | identical | 1.8e-9 dB | 1.6e-7 dB | 0.0032 dB | 9.8e-13 / 2.1e-12 / 1.6e-12 |
+| 12AX7 koren | 757 / 1036 | identical | 1.1e-6 dB | 1.6e-7 dB | 0.0046 dB | 2.5e-11 / 1.4e-12 / 7.1e-11 |
+| *TIGHT convergence, for scale (6AS6 P1, worst bias)* | | 0 | 1.1e-3 dB | 0.080 dB | up to 5.5 dB | 1.6e-6 / 4.7e-7 / 2.0e-7 |
+
+Max differences, native − committed (absolute for dB, relative otherwise). The burst columns are
+`spice6as6/run_refs.convergence_burst`. THD moves by ≤ 1.1e-6 relative. The largest relative change of any number is
+H5's amplitude at 0.05 V (0.58 % at 0.6 mA), a harmonic at −156 to −182 dBc, below the floor the tests use. Every
+difference is in the transient results. The op point and the AC response are bit-identical, so the remaining
+differences are consistent with libm's `exp`, `pow` and `log` rounding differently on arm64 and x86_64 and the
+difference accumulating over a transient; we did not trace them further. FMA contraction is not the cause: the build
+turns it off.
+
+**Run times**, wall clock with ngspice niced, on an M1 (8 cores) that other jobs loaded to 4–11. They are not a
+like-for-like comparison with the Rosetta runs:
+
+| case | main (.op, .ac, 4 sines) | 4 V burst |
+|---|---|---|
+| 6AS6 P1 0.1 / 0.25 / 0.45 mA | 16.2 / 14.5 / 17.1 min | 46 s / 45 s / 3.6 min |
+| 6AS6 P1 0.6 mA | 38.4 min | 2 h 14 min (~2 h under Rosetta: the silent-start chatter of `dk6as6/RESULTS.md`) |
+| 12AX7 dz / koren (main + burst) | 87 s / 70 s | |
+
+**Timeout.** It stays one default for every analysis, `NGSPICE_TIMEOUT_S` = 4 h. Per-analysis caps were considered
+(#126). The P1 0.6 mA burst needs 2 h 14 min, the longest call so far took 3 h 52 min (an 8 V burst), and TIGHT
+convergence runs (#125) take about twice the reference's time. So any cap that covers the bursts is close to 4 h,
+and a lower main-only cap would save time only on a hang, which the native build has not shown. Set
+`NGSPICE_TIMEOUT_S` per run when a shorter limit is wanted (`dk6as6/grid.py` passes 600 s for its short `.op`
+runs).
+
 Results: see `RESULTS.md`.
