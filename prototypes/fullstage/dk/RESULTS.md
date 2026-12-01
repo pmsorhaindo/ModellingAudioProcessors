@@ -33,7 +33,8 @@ offset-tone sweep against each setting's limit (#6, "Aliasing" below).
 Operating point identical in all three (2×10⁻⁹ relative). Standard is bit-identical to the pre-#17 stage. Eco
 has the least margin on the #5 harmonic limit (0.0165 dB at H5, 2 V, vs 0.1 dB); its harmonics carry the 4× and
 pre-warp error that standard and hq do not. With `filt="iir"` every setting also passes every criterion above
-(small signal 0.0129 / 0.0518 / 0.0537 dB, H2–H5 worst 0.00013 / 0.00053 / 0.0167 dB, burst shift ≤ 0.031 %,
+(small signal 0.0129 / 0.0518 / 0.0537 dB, H2–H5 worst 0.00013 / 0.00053 / 0.0167 dB, burst shift ≤ 0.025 % (#167;
+≤ 0.031 % as the pre-#167 straddle shift),
 τ ≤ 0.082 %, trajectory ≤ 0.011 %). Its aliasing at 8 V matches the FIR's within 0.02 dB from 5 kHz up, including
 the worst tone. Its resampler floor is higher (it shows at 2 V and at low tones), and since #6 it has its own limits.
 In the pure-Python prototype CPU scales with the internal rate (the per-sample loop dominates: hq 1.9×, eco 0.53× of
@@ -282,14 +283,15 @@ at tight ngspice tolerances (reltol 1e-6, 0.5 µs step; `spice/RESULTS.md`, v3).
 |---|---|---|---|---|
 | operating point, each of Va/Vk/Ia/Vgk | 1 % | 0.1 % | 2.1×10⁻⁹ (Vk) | 5×10⁵ |
 | H2–H5 at 0.05/0.5/2/8 V, where ref > floor | 1 dB, floor −100 dBc | 0.1 dB, floor −90 dBc | 0.00076 dB (H5, 2 V) | 130× |
-| burst Vgk shift | 5 % | 0.5 % | 0.031 % | 16× |
+| burst Vgk shift (the 29.0 ms full-window shift since #167) | 5 % | 0.5 % | 0.00023 % (0.031 % as the straddle shift) | 2100× |
 | burst recovery τ (tail τ since #124) | 10 % | 1 % | 0.0012 % (0.041 % as the padded crossing) | 850× |
-| burst trajectory RMS / shift | 5 % | 0.5 % | 0.0034 % | 145× |
+| burst trajectory RMS / straddle shift (#169) | 5 % | 0.5 % | 0.0034 % | 145× |
 | small signal 20 Hz–20 kHz (unchanged) | 0.1 dB | 0.1 dB | 0.0520 dB, trapezoidal warping (#38 budget below) | 1.9× |
 
 With `filt="iir"` the worst values are 2.1×10⁻⁹ / 0.00053 dB / 0.030 % / 0.0014 % / 0.0047 %, also passing (recovery τ
 was 0.082 % as the padded crossing; #124, rerun from the DK burst, every setting: 0.0006 / 0.0014 / 0.0105 % at hq /
-standard / eco).
+standard / eco). The shift's 0.030 % is the pre-#167 straddle shift; #167, rerun from the DK burst again: 0.00014 /
+0.00035 / 0.0249 % at hq / standard / eco (tail τ reproduced to every digit above).
 
 ## Against (ii), same valve equations — the test
 
@@ -423,11 +425,148 @@ committed ones exactly, and all five reproduce bit for bit. TIGHT moves the tail
 The shift and trajectory (≤ 1.6e-6) are unchanged. The P2 TIGHT runs never finished their bursts (`burst: null`,
 #125), so there is nothing to rescore.
 
-**Not changed: the shift is a straddling sample too.** `min_vgk` is the minimum of the cycle mean over 10.5–119 ms.
+**Not changed here: the shift is a straddling sample too.** `min_vgk` is the minimum of the cycle mean over 10.5–119 ms.
 In every committed reference (12AX7 and 6AS6) it falls on the 30.0 ms sample, whose window is half burst and half
 silence. It is a fixed, well-defined sample that both sides compute the same way, so the comparison is valid, but it
-reads the waveform's last half-cycle rather than the bias shift alone (12AX7: −2.84 V at 30.0 ms against −0.24 V at
-29.5 ms). That is outside #124 (the recovery time), and it is filed as #167.
+reads the waveform's last half-cycle rather than the bias shift alone (12AX7: −2.84 V at 30.0 ms against −1.76 V at
+29.5 ms; this paragraph first said −0.24 V, which is not what the reference holds). That is outside #124 (the recovery
+time); it was filed as #167 and is fixed there (next section).
+
+## Burst shift metric (#167): the full-window shift at 29.0 ms
+The shift criterion (CRIT's `burst_min_rel`, 0.5 %, unchanged; the comparison's key is still `min_rel`) now compares
+the **burst shift**: the cycle-mean Vgk minus rest at **29.0 ms**, read off the stored 0.5 ms trajectory
+(`analysis.burst_shift`, defined and documented next to `tail_tau`). Its window, [28.5, 29.5) ms, is the last one
+wholly inside the 10–30 ms burst with half a window to spare, the mirror image of the tail τ's 31 ms start. It is the
+bias shift the burst has built up when it ends, where the recovery starts from, and it is signed (no min or max is
+taken). It is shared the same way as the tail τ: `dk/validate.burst_compare` (12AX7, 6AS6 in every mode, WDF, C++
+parity, the ADAA research records) and `spice6as6/run_refs.convergence_burst` (TIGHT ngspice). The grid DC tables
+(`dk6as6/grid._burst_row`) report it as their "shift" too. No reference JSON changes and no ngspice runs: every input
+is in the committed records.
+
+**What it replaces.** `min_vgk − rest_vgk`, the minimum of the full-rate cycle mean over 10.5–119 ms. In all 52
+committed references it is the 30.0 ms sample (Koren: 30.001 ms, its own grid). That window, [29.5, 30.5) ms, is half
+burst and half silence, so it holds the burst's last half-cycle as well as the bias: 1.6 to 14 times the bias shift,
+and in T 0.6 mA (no grid current) the opposite sign. It is kept, informational, as `straddle_min_rel` in every
+comparison (`straddle_shift_rel` in the TIGHT records; `analysis.straddle_shift`; the tables' `straddle_shift_v`).
+
+| reference | straddle (30.0 ms), V | shift (29.0 ms), V |
+|---|---|---|
+| 12AX7 dz | −2.842 | −1.753 |
+| 12AX7 Koren | −2.658 | −1.548 |
+| 6AS6 P1 0.1 mA | −0.2130 | −0.0607 |
+| 6AS6 T 0.45 mA, grid current | −0.8549 | −0.0743 |
+| 6AS6 T 0.6 mA, no grid current (exp cap, not compared) | −1.102 | +0.0577 |
+| 6AS6 T 0.5 mA, grid current, 8 V burst | −3.447 | −2.036 |
+
+**Why 29.0 ms, and not the other full-window candidates.**
+- **29.5 ms** (window [29.0, 30.0)) is wholly inside the burst in the ideal signal. But DK sees Vgk after its
+  interpolator, which spreads the burst's end into the neighbouring fraction of a millisecond. This is the same ringing
+  that put the tail τ's start at 31 ms rather than 30.5 ms. Over every committed 6AS6 record, the DK shift agrees with
+  ngspice's to ≤ 7.3e-5 relative at 29.0 ms at 48 kHz (≤ 7.8e-4 at 44.1 kHz). At 29.5 ms it agrees only to 4.8e-3
+  (6.2e-3 at 44.1 kHz, over CRIT's 0.5 %). In the worst 48 kHz record (grid T 0.35 mA hq), DK − ngspice is 3.3–3.9e-6 V at
+  the in-burst samples from 11 to 29 ms, then 2.4e-4 V at 29.5 ms (2.3e-4 V at 10.5 and 30.5 ms, the burst's other
+  edges). That is the edge, not the bias.
+- **The minimum, or the largest |v|, over every full window inside or outside the burst** depends on the shift's sign
+  and shape. In the 6AS6 without grid current the in-burst shift is nearly flat (it varies by 0.3 % over 11–29 ms in P1
+  and P2, 2.9 % in T), and its extreme is the 10.5 ms window, the burst's onset, which the interpolator smears in the
+  same way. In T 0.6 mA the in-burst shift is positive, and the minimum is the −1 mV coupling-cap tail after it.
+- Where the shift builds up during the burst (the 12AX7's bypass cap; grid blocking), the 29.0 ms value is within
+  0.17 % (12AX7) to 1.2 % (grid blocking) of the 29.5 ms one: the same bias, without the edge.
+
+**Not changed: the trajectory criterion (#169).** `traj_rel` is still the RMS of the whole trajectory's difference
+over |the reference's straddle shift|, bit for bit as before. Its RMS also reads non-full-window samples: the 0.0 ms
+sample (half `np.convolve` zero padding) and the straddling 10.0 and 30.0 ms samples. Together those make up a median
+64 % of the sum of squares, and up to 99.7 % in the 44.1 kHz #131 bound runs. Rescaling it by the #167 shift without
+fixing those samples would fail 12 of those runs (0.53–2.3 %) on the edge samples alone. That change, and its own
+before/after, is #169.
+
+**Rerun (rescored from the committed records, no simulation):** `python -m dk.validate --rescore`,
+`python -m cpp.validate_cpp --rescore`, `python -m dk6as6.validate --rescore`, and
+`python spice6as6/run_refs.py --rescore-convergence DIR case ...` with the TIGHT runs' archived burst traces. The
+convergence rescore now checks the trace against the record's straddle `shift_rel` and `traj_rel`, and all five
+reproduce bit for bit. `filt="iir"` has no committed record, so it was rerun from the DK burst as in #124 (its tail τ
+reproduces #124's to every digit). In every rescored comparison, `straddle_min_rel` equals the committed `min_rel` bit
+for bit, and nothing else changed except `min_rel`, the added fields and two C++ `burst_crit` values.
+`dk/tests/test_burst_metric.py` checks the definition and that every committed comparison is current.
+
+**No pass / fail / not-compared status changed anywhere.** Most shift errors get smaller. The ones that grow, each
+explained below, are 12AX7 eco (and 88.2 kHz hq, by 0.0002 percentage points), 8 of the 336 compared #136 ADAA rows
+and 21 of the 144 #154 grid-ADAA rows. Every compared shift is inside CRIT: the validation records (12AX7, WDF, C++,
+6AS6) by at least 6×, the ADAA research records by at least 1.3×.
+
+12AX7, against (ii) (dz), shift relative error, straddle → #167:
+
+| record | settings | shift rel, straddle → #167 |
+|---|---|---|
+| `dk/results.json`, `results_fastmath.json`, `wdf/results.json` (48 kHz) | hq / standard / eco | 0.0308 / 0.0306 / 0.0091 % → 0.00004 / 0.00023 / 0.0251 % |
+| `filt="iir"`, rerun from the DK burst (48 kHz) | hq / standard / eco | 0.0306 / 0.0303 / 0.0078 % → 0.00014 / 0.00035 / 0.0249 % |
+| `dk/` and `cpp/results_sample_rates.json` | 44.1–192 kHz × 3 | 0.0004–0.0977 % → 0.00004–0.0698 % |
+| `dk/results_issue96_shipped.json` (44.1 kHz, Python and C++) | hq / standard / eco | 0.0628–0.0979 % → 0.0075–0.0697 % |
+| `cpp/results_internal_rate_proposal.json` | 88.2–192 kHz × 3 | 0.0015–0.1256 % → 0.00009–0.0703 % |
+
+- **Eco goes up (48 kHz: 0.0091 → 0.025 %; 96 and 192 kHz and two internal-rate proposals likewise, all ≤ 0.026 %).**
+  Eco's 4× stage has the most method error, and its end-of-burst bias is 0.44 mV
+  deeper than ngspice's (−1.75371 against −1.75327 V). The straddle measure diluted that difference in a half-cycle
+  1.6× larger and partly cancelled it with the half-cycle's own difference. That is a real bias difference the old
+  number hid, and it is still 20× inside CRIT.
+- Koren (i), informational: 6.85–7.05 % → 13.2–13.3 %. Koren's end-of-burst bias shift really is 13 % smaller (−1.548
+  against −1.753 V). The straddle measure halved the difference.
+- C++ / Python: `burst_crit` (the largest difference of the C++ and Python comparisons' min_rel / tau_rel / traj_rel)
+  stays ≤ 7.0e-9 (limit 1e-7); two entries changed (1.8e-12 → 2.3e-12 and 8.6e-11 → 1.1e-10). `burst_v` (rest, min, every trajectory sample) and
+  `burst_t_s` compare the records themselves, and are unchanged.
+
+6AS6, shift relative error, straddle → #167 (cases compared; statuses unchanged):
+
+| record | cases | shift rel, straddle → #167 |
+|---|---|---|
+| `results.json` (P1) | 9 | 0.0556–0.0582 % → 0.0016–0.0018 % |
+| `results_P2.json` | 8 | 0.0566–0.0594 % → 0.0018–0.0022 % |
+| `results_T.json` | 8 (+ 2 not compared*) | 0.0672–0.0700 % → 0.0048–0.0073 % |
+| `results_grid.json` | 6 | 0.0559–0.0582 % → 0.0017–0.0018 % |
+| `results_grid_T.json`, `results_grid_{rsd2,ehx1}_T.json` | 12 + 12 + 12 | 0.0356–0.0695 % → 0.0004–0.0068 % |
+| `results_grid_bounds_T_44100.json` | 30 | 0.108–0.138 % → 0.020–0.078 % |
+| `results_grid_bounds_T_burst8V.json` (8 V) | 60 | 0.039–0.133 % → 0.0004–0.065 % |
+| `results_4x.json` (informational 4×) | 7 | 0.0567–0.0718 % → 0.0015–0.0072 % |
+
+*T 0.6 mA without grid current: ngspice's exp() cap makes the reference a different law, so the burst is not compared
+("inconclusive"), as before. Its shift reads 1.25 % → 731 %: the two laws' in-burst biases differ in sign, which the
+straddling half-cycle hid.
+
+TIGHT ngspice convergence (`spice6as6/convergence_dual_*.json`), shift: P1 0.1 / 0.25 / 0.45 / 0.6 mA 1.6e-6 / 1.3e-6
+/ 1.2e-6 / 9.4e-7 → 7.6e-7 / 4.4e-7 / 2.9e-7 / 2.3e-7; T 0.45 mA 1.4e-7 → 3.4e-6. All are far inside CRIT's 5e-3, so
+the references are converged in the shift as before.
+
+**ADAA research records (#136, #154), re-rendered.** These records store no trajectory. Each of their burst
+comparisons was rescored by re-rendering it with the committed renderer source (`dk6as6/adaa_screen.cpp`,
+`grid_adaa_screen.cpp`, built as their reproduction steps say), through a new `--rescore` path:
+`python -m dk6as6.adaa_validate --lib … --rescore dk6as6/adaa_results.json` and
+`python -m dk6as6.grid_adaa_validate --lib … --rescore dk6as6/grid_adaa_results.json`. A row is rewritten only if the
+re-render reproduces every other field of the committed row exactly and its straddle shift reproduces the committed
+`min_rel`. Otherwise nothing is written. The rows do not record their quadrature node count (`adaa_results.json` holds
+the ADAA configurations at 4 nodes and again at 2), so each row is tried at 4, 2 and 8 nodes, and the rescore keeps
+the count that reproduces it. All 352 + 144 rows reproduce bit for bit; only their `burst` objects change, and no
+status changed.
+- `adaa_results.json` (#136): 336 compared rows. Another 16 are T 0.6 mA without grid current: exp-capped, so not
+  compared. The worst shift goes from 0.131 % to 0.209 % (ADAA1 + 2×, grid T 0.45 mA). It grows in 8 rows, all
+  ADAA1 / ADAA2 + 2× with grid current in T at 48 kHz, the record's lowest oversampling (not analysed further; a
+  research configuration, inside CRIT). ADAA1 + 2×'s 26 burst failures are trajectory failures (≥ 0.52 %) before and after; their shift
+  is ≤ 0.088 %.
+- `grid_adaa_results.json` (#154), 144 rows: 0.053–0.163 % → 0.0003–0.376 %. It grows in 21 rows, all at 4× and
+  44.1 kHz (P1 and T). The largest is at 4× (OS only, ADAA1 and ADAA2), 44.1 kHz, T 0.35 mA: 0.147 % → 0.376 %. That is still inside 0.5 %, and it is mostly #171's 44.1 kHz
+  cycle-mean leak: the same record reads 0.043 % at 28.5 ms. The #154 table in `dk6as6/RESULTS.md` is updated.
+
+**Known limit: the 44.1 kHz cycle-mean leak (#171).** `cycle_mean` averages over `round(fs / 1 kHz)` samples, which
+is not one period at the 44.1 kHz family's internal rates (176.4 / 352.8 / 705.6 kHz). Part of the burst's
+fundamental leaks into those DK trajectories, alternating in sign from one 0.5 ms sample to the next. The references
+(1 MHz) and the 48 kHz family are exact. That is part of why the 44.1 kHz shift errors above are larger than the
+48 kHz ones. It cannot be fixed from the stored trajectories, so it is filed as #171.
+
+**Not rescored.**
+- `dk6as6/fit_comparison.json` (#51 vs #55, informational): it stores no trajectory, and a fresh run moves more than
+  its burst block (its AC deviation, harmonics and tail τ; the burst block predates #124's format). Regenerating it is
+  #170.
+- The 12AX7 TIGHT convergence figures in `spice/RESULTS.md` (burst shift 3e-7 at most) have no committed record or
+  archived trace.
 
 ## Small-signal error budget (#38): the 1.9× headroom is the trapezoidal warping
 `python -m dk.budget [--e2e]` prints the tables below; `dk/tests/test_smallsignal_budget.py` pins them. The deviation
@@ -517,7 +656,8 @@ experiment did not compensate the IIR delay; here the burst time axis is shifted
 - Small signal: DZ stage is ~0.8 dB hotter mid-band (36.19 vs 35.39 dB at 1 kHz).
 - Harmonics: H2 4.0 dB lower at 0.05 V and 3.7 dB lower at 0.5 V; H3 up to 6.2 dB higher at 2 V.
   THD 0.169/1.776/16.70/60.69 % vs Koren 0.269/2.725/13.73/57.75 %.
-- Burst: shift 6.9 % larger, τ 4.2 % shorter (12.76 vs 13.32 ms), trajectory RMS 3.2 % of shift.
+- Burst: shift 13.3 % larger (−1.753 vs −1.548 V at 29.0 ms, #167; 6.9 % as the pre-#167 straddle shift), τ 4.2 % shorter
+  (12.76 vs 13.32 ms), trajectory RMS 3.2 % of the straddle shift.
 So most of any difference from the Koren reference is the valve model, which is why (ii) exists.
 
 ## Newton–Raphson iterations per sample (384 kHz, 8×)

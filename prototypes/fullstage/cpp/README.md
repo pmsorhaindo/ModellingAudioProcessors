@@ -466,16 +466,19 @@ eco 4× + 17.3 kHz pre-warp** at every rate; no core behavior changed.
 The existing DZ ngspice reference, `validate.CRIT`, #70 1e-9 V rest tolerance and 48 kHz `LIMIT_DBC` stay unchanged.
 
 Worst over the three settings at each rate: AC and tested H2–H5 in dB (both limits 0.1); burst shift / τ /
-trajectory error in % (limits 0.5 / 1 / 0.5); rest is the first 100 ms maximum in volts.
+trajectory error in % (limits 0.5 / 1 / 0.5); rest is the first 100 ms maximum in volts. Burst values are the
+committed records rescored: the shift at 29.0 ms (#167) and the tail τ (#124). Before #167 the shift column read
+0.0977 / 0.0308 / 0.0355 / 0.0075 / 0.0272 / 0.0018 %, the 30.0 ms straddle, and before #124 the τ column read
+0.0622 / 0.0408 / 0.0178 / 0.0204 / 0.0067 / 0.0051 %, the padded crossing.
 
 | host kHz | AC chain dB | H2–H5 dB | burst % | rest V | failed aliasing checks |
 |---|---|---|---|---|---|
-| 44.1 | 0.06359 | 0.019561 | 0.0977 / 0.0622 / 0.0168 | 0 | hq 2V, standard 2V, standard 8V, eco 2V |
-| 48 | 0.05380 | 0.016495 | 0.0308 / 0.0408 / 0.0078 | 1.22e-13 | none |
-| 88.2 | 0.01547 | 0.004900 | 0.0355 / 0.0178 / 0.0057 | 0 | none |
-| 96 | 0.01320 | 0.004171 | 0.0075 / 0.0204 / 0.0022 | 1.37e-13 | none |
-| 176.4 | 0.00425 | 0.001357 | 0.0272 / 0.0067 / 0.0032 | 2.29e-13 | none |
-| 192 | 0.00360 | 0.001180 | 0.0018 / 0.0051 / 0.0009 | 0 | none |
+| 44.1 | 0.06359 | 0.019561 | 0.0698 / 0.0129 / 0.0168 | 0 | hq 2V, standard 2V, standard 8V, eco 2V |
+| 48 | 0.05380 | 0.016495 | 0.0251 / 0.0107 / 0.0078 | 1.22e-13 | none |
+| 88.2 | 0.01547 | 0.004900 | 0.0078 / 0.0044 / 0.0057 | 0 | none |
+| 96 | 0.01320 | 0.004171 | 0.0065 / 0.0023 / 0.0022 | 1.37e-13 | none |
+| 176.4 | 0.00425 | 0.001357 | 0.0061 / 0.0007 / 0.0032 | 2.29e-13 | none |
+| 192 | 0.00360 | 0.001180 | 0.0017 / 0.0006 / 0.0009 | 0 | none |
 
 All operating-point, stage/chain small-signal, harmonic, burst and rest criteria pass. The 44.1 kHz aliasing
 failures are recorded, not waived; the multi-rate validator deliberately returns 1. The 48 kHz sweep reproduces
