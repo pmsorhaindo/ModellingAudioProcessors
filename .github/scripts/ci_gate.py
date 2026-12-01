@@ -28,7 +28,8 @@ EXPECTED = [
     "test (valvelab)",
     "test (fullstage)",
     "test (fullstage 6as6 stage)",
-    "test (fullstage 6as6 envelope)",
+    "test (fullstage 6as6 envelope hq)",
+    "test (fullstage 6as6 envelope rest)",
     "test (fullstage 6as6 validation)",
     "test (fullstage 6as6 rest)",
     "test (fullstage cpp 6as6)",
@@ -37,7 +38,8 @@ EXPECTED = [
     "test (wdf)",
     "test (fullstage, macos arm64)",
     "test (fullstage 6as6 stage, macos arm64)",
-    "test (fullstage 6as6 envelope, macos arm64)",
+    "test (fullstage 6as6 envelope hq, macos arm64)",
+    "test (fullstage 6as6 envelope rest, macos arm64)",
     "test (fullstage 6as6 validation, macos arm64)",
     "test (fullstage 6as6 rest, macos arm64)",
     "test (fullstage cpp 6as6, macos arm64)",
@@ -111,6 +113,8 @@ def self_test():
         ("a leg cancelled before a runner", [dict(j, conclusion="cancelled") if j["name"] ==
                                              "aliasing (6as6, 44100 Hz)" else j for j in ok], True, True, False),
         ("a leg missing", [j for j in ok if j["name"] != "aliasing (6as6, 44100 Hz)"], True, True, False),
+        ("ready PR: an envelope leg missing",
+         [j for j in ok if j["name"] != "test (fullstage 6as6 envelope rest, macos arm64)"], True, True, False),
         ("the 48 kHz leg twice for the 44.1 kHz one", [dict(j, name="aliasing (6as6, 48000 Hz)") if j["name"] ==
                                                        "aliasing (6as6, 44100 Hz)" else j for j in ok], True, True, False),
         ("a timeout", [dict(j, conclusion="timed_out") if j["name"] == "test (fullstage 6as6 rest)" else j

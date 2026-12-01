@@ -17,6 +17,11 @@ version and the analysis parameters under "generator". The ngspice binary is $NG
 <prototypes/fullstage>/.ngenv/bin/ngspice (the conda-forge ngspice=41 env from spice/README.md).
 Usage: python spice/run_refs.py [koren] [dz]      (both if none given; ~2 min each, run in parallel)
        python spice/run_refs.py --write-netlist   (rewrites spice/stage_12ax7.cir only; no ngspice needed)
+       python spice/run_refs.py --analyse-only [koren] [dz]   (re-analyse the published runs in out/; no ngspice)
+       python spice/run_refs.py --clean           (remove killed / superseded runs' leftovers from out/, #130)
+Raw output is published as spice6as6/run_refs.py's (#130): one staged, analysed-in-place, immutable run directory per
+run, out/<model>_run_<id>/, named by the pointer out/<model>.current; readers pin the run they read; the reference
+JSON is replaced atomically. See spice/publish.py (fcntl.flock locks: POSIX only, keep out/ on a local disk).
 """
 import json
 import os
@@ -27,6 +32,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 from analysis import load_wrdata, resample_uniform, harmonics, thd, db_rel, cycle_mean, recovery_tau  # noqa: E402 -- after the sys.path setup
 from dk.circuit import VALUES  # noqa: E402 -- after the sys.path setup
+from spice import publish as P  # noqa: E402 -- after the sys.path setup
+from spice.publish import GENERATOR, write_json, Superseded  # noqa: E402,F401 -- after the sys.path setup; re-exported
 
 NGSPICE = os.environ.get("NGSPICE", os.path.join(HERE, "..", ".ngenv", "bin", "ngspice"))
 MODELS = {"koren": (".include models/12ax7_koren.lib", "12AX7"),
@@ -137,21 +144,58 @@ def ngspice_version():
 
 def run(model, solver=SOLVER, out="out", write=True):
     """Simulate `model` with `solver` settings into spice/<out>/ and analyse it; write=True (re)writes
-    the committed reference_<model>.json, write=False is for convergence studies."""
+    the committed reference_<model>.json, write=False is for convergence studies.
+    Published as spice/publish.py (#130): ngspice writes into a staging directory, which is analysed in place (a
+    missing trace fails the run) before it becomes the current run out/<model>_run_<id>/; a failed run publishes
+    nothing and leaves the current run whole. The case of a 12AX7 run is its model name."""
     o = os.path.join(HERE, out)
     os.makedirs(o, exist_ok=True)
     init = spiceinit()
-    for name in ANALYSES:
-        fn = os.path.join(HERE, f"_gen_{out.replace('/', '_')}_{model}_{name}.cir")
-        open(fn, "w").write(netlist(model, name, out=out, solver=solver))
-        r = subprocess.run([NGSPICE, "-b", fn], cwd=HERE, capture_output=True, text=True)
-        open(os.path.join(o, f"{model}_{name}_log.txt"), "w").write(r.stdout + r.stderr)
-        os.remove(fn)
-        if r.returncode != 0:
-            raise RuntimeError(f"ngspice failed on {name} ({model}), see {o}/{model}_{name}_log.txt")
-    gen = dict(script="spice/run_refs.py", ngspice=ngspice_version(), solver=solver, sine=SINE, burst=BURST,
-               ac=dict(AC_GRID, edges_hz=AC_EDGES_HZ), spiceinit=init)
-    return analyse(model, out, gen, write)
+    with P.Staging(o, model) as st:
+        stage = os.path.join(out, st.name)                 # relative to HERE, as `out` (or absolute)
+        for name in ANALYSES:
+            fn = os.path.join(HERE, f"_gen_{out.replace('/', '_')}_{model}_{st.rid}_{name}.cir")   # unique per run
+            with P.netlist(fn, netlist(model, name, out=stage, solver=solver)):   # held while ngspice runs
+                r = subprocess.run([NGSPICE, "-b", fn], cwd=HERE, capture_output=True, text=True)
+            open(os.path.join(o, f"{model}_{name}_log.txt"), "w").write(r.stdout + r.stderr)
+            if r.returncode != 0:
+                raise RuntimeError(f"ngspice failed on {name} ({model}), see {o}/{model}_{name}_log.txt")
+        gen = dict(script="spice/run_refs.py", ngspice=ngspice_version(), solver=solver, sine=SINE, burst=BURST,
+                   ac=dict(AC_GRID, edges_hz=AC_EDGES_HZ), spiceinit=init, run_id=st.rid)
+        write_json(os.path.join(st.path, GENERATOR), gen)
+        res = analyse(model, stage, gen, False)            # every trace present and readable, or raise
+        st.publish()
+    if write:      # only while this run is still current (a run superseded before its write warns, writes nothing)
+        P.write_reference(o, model, st.published, ref_file(model), res)
+    return res
+
+
+def ref_file(model):
+    return os.path.join(HERE, f"reference_{model}.json")
+
+
+def run_dir(model, out="out"):
+    """The current published run directory of `model`, relative to HERE as `out` (not pinned); None if none."""
+    name = P.current(os.path.join(HERE, out), model)
+    return None if name is None else os.path.join(out, name)
+
+
+def analyse_published(model, out="out", write=True):
+    """--analyse-only: re-analyse the current published run with its own generator record, pinned for the whole read
+    (publish.pinned). FileNotFoundError if nothing is published."""
+    o = os.path.join(HERE, out)
+    with P.pinned(o, model) as run:
+        d = os.path.join(out, os.path.basename(run))
+        res = analyse(model, d, json.load(open(os.path.join(HERE, d, GENERATOR))), False)
+    if write:      # only if the pinned run is still current: never a superseded run's over a newer reference
+        P.write_reference(o, model, run, ref_file(model), res)
+    return res
+
+
+def clean(out="out"):
+    """--clean: remove the leftovers of killed and superseded runs, and the pre-#130 flat-layout traces, from
+    spice/<out>/, and this script's stale netlists (publish.clean)."""
+    return P.clean(os.path.join(HERE, out), lambda c: c in MODELS, netlists=HERE)
 
 
 def analyse(model, out="out", generator=None, write=True):
@@ -173,7 +217,7 @@ def analyse(model, out="out", generator=None, write=True):
     _, k = resample_uniform(t, v[:, 1], 1e6, 0.0, BURST["t_stop"])
     res["burst"] = burst_metrics(tu, g - k)
     if write:   # committed reference data
-        json.dump(res, open(os.path.join(HERE, f"reference_{model}.json"), "w"), indent=1)
+        write_json(ref_file(model), res)
     return res
 
 
@@ -193,7 +237,12 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--write-netlist"]:
         print("wrote", write_netlist())
         sys.exit(0)
-    for mdl in sys.argv[1:] or list(MODELS):
-        r = run(mdl)
+    if sys.argv[1:2] == ["--clean"]:
+        for p in clean():
+            print("removed", os.path.relpath(p, HERE))
+        sys.exit(0)
+    args = [a for a in sys.argv[1:] if a != "--analyse-only"]
+    for mdl in args or list(MODELS):
+        r = analyse_published(mdl) if "--analyse-only" in sys.argv[1:] else run(mdl)
         print(mdl, r["op"], {a: round(s["thd_pct"], 3) for a, s in r["sine"].items()},
               {k: r["burst"][k] for k in ("rest_vgk", "min_vgk", "t_min", "recovery_tau_s")})

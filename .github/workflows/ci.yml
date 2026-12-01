@@ -27,10 +27,9 @@ jobs:
       fail-fast: false
       matrix:
         # wdf (#12): the WDF stage reuses prototypes/fullstage (its requirements.txt includes fullstage's); Linux only.
-        # fullstage runs as shards: everything but the 6AS6 tests (#111), and the 6AS6 tests (dk6as6/, spice6as6/) in
-        # four (#112, PR #128 review, #127): the stage tests with half the live validations, the other half, the live
-        # envelope re-checks, and the rest. The single 6AS6 shard had reached 13-19 of 20 min with #112's grid-current
-        # cases (and runs of one head varied 7.5-13.6 min). The macOS job below uses the same split.
+        # Fullstage runs the same shards on Linux and macOS. The 6AS6 envelope re-checks are split by pytest's
+        # quality parameter IDs: hq cases in one leg and every other case in the other (#127). The combined
+        # leg hit the old 20 min macOS cap (run 45386062646) and took 11m45s on Linux main (run 46249598053).
         include:
           - prototype: valvelab
           - prototype: fullstage
@@ -51,8 +50,11 @@ jobs:
             shard: 6as6 validation
             pytest_args: dk6as6/tests/test_dk6as6_validation.py
           - prototype: fullstage
-            shard: 6as6 envelope
-            pytest_args: dk6as6/tests/test_dk6as6_envelope.py
+            shard: 6as6 envelope hq
+            pytest_args: dk6as6/tests/test_dk6as6_envelope.py -k hq
+          - prototype: fullstage
+            shard: 6as6 envelope rest
+            pytest_args: dk6as6/tests/test_dk6as6_envelope.py -k 'not hq'
           - prototype: fullstage
             shard: 6as6 rest
             pytest_args: dk6as6 spice6as6 --ignore=dk6as6/tests/test_dk6as6_stage.py --ignore=dk6as6/tests/test_dk6as6_validation.py --ignore=dk6as6/tests/test_dk6as6_envelope.py
@@ -88,12 +90,9 @@ jobs:
     # types so marking a draft ready starts these jobs.
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false)
     runs-on: macos-15
-    # 30, not 20 (PR #151): the 6as6 envelope shard was cancelled at the 20 min cap (20m21s, run 45386062646) with
-    # its tests unchanged from main. The same shard takes ~11.5 min on Linux (main after #131a, and that run) and
-    # 6-7 min on earlier ready-PR macOS runs (#139, #133), so macOS runner time varies by ~3x. 30 min is above 2x the
-    # Linux envelope time and above the 20m21s that was hit; it also gives the validation shard (12m37s) headroom.
+    # Keep the 30 min cap from PR #151 for runner variability. Validation took 12m37s on run 45386062646.
     timeout-minutes: 30
-    # Sharded as the Linux fullstage job (#127: the single job had reached 14.4 of 20 min); no test is dropped.
+    # Keep these arguments in sync with the Linux fullstage shards above.
     strategy:
       fail-fast: false
       matrix:
@@ -107,8 +106,10 @@ jobs:
             pytest_args: dk6as6/tests/test_dk6as6_stage.py
           - shard: 6as6 validation
             pytest_args: dk6as6/tests/test_dk6as6_validation.py
-          - shard: 6as6 envelope
-            pytest_args: dk6as6/tests/test_dk6as6_envelope.py
+          - shard: 6as6 envelope hq
+            pytest_args: dk6as6/tests/test_dk6as6_envelope.py -k hq
+          - shard: 6as6 envelope rest
+            pytest_args: dk6as6/tests/test_dk6as6_envelope.py -k 'not hq'
           - shard: 6as6 rest
             pytest_args: dk6as6 spice6as6 --ignore=dk6as6/tests/test_dk6as6_stage.py --ignore=dk6as6/tests/test_dk6as6_validation.py --ignore=dk6as6/tests/test_dk6as6_envelope.py
     defaults:
