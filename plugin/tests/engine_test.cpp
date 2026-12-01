@@ -405,8 +405,8 @@ int main() {
                   dl.max_abs, dr.max_abs, moved));
     }
 
-    // 4c. #115: a 6AS6 mode and bias change on the running stage (no rebuild): the audio thread switches the mode (10 ms
-    // warm-up + 20 ms crossfade) and ramps the bias (20 ms), so both have landed after 40 ms of audio, whatever the
+    // 4c. #115: a 6AS6 mode and bias change on the running stage (no rebuild): the audio thread switches the mode (the
+    // 27.5 ms one-voice switch) and ramps the bias (20 ms), so both have landed after 40 ms of audio, whatever the
     // worker does; no allocation, lock or syscall; reset there, the stage nulls (to the line's rounding) against a core
     // stage prepared at the target. Tolerance 1e-6 FS: the core's TOL_BUILT_ABS (1e-5 V) at 1/64 FS per volt, plus
     // float output rounding.

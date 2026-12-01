@@ -105,9 +105,10 @@ core's own exact packs ([RESULTS-smoothing-6as6.md](RESULTS-smoothing-6as6.md)).
   table maps Ik to Rk; `exact()` makes it exact on the audio thread (Newton on log Rk, each step one DC solve).
 - `StageT::line_plan()` / `process_line()`: a move, one pack per internal sample, its Rk corrected to start on the
   running pack and land on the exact one.
-- `LiveStage` (one per channel): two `StageT` voices, `set_bias()` (a 20 ms ramp), `set_mode()` (10 ms warm-up of
-  the new voice on the live input, then a 20 ms crossfade), `set_lpf()` (both voices), all read once per block, all
-  on the audio thread without allocation or locks, and sample-exact whatever the block size.
+- `LiveStage` (one per channel): one `StageT` voice, `set_bias()` (a 20 ms ramp), `set_mode()` (a one-voice switch:
+  2.5 ms fade-out into a linear stand-in, 5 ms with the voice at the new mode behind it, 20 ms fade-in), `set_lpf()`,
+  all read once per block, all on the audio thread without allocation or locks, and sample-exact whatever the block
+  size.
 
 ```cpp
 dk6as6::Lines lines;                                // the three modes, at the internal rate (shared by channels)

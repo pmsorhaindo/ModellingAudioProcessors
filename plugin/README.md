@@ -103,7 +103,7 @@ IDs are what hosts store; 0–4 are the pre-#114 IDs, unchanged, and 5–8 are n
 | 4 | Bypass | both | off / on | wrapper-level, 10 ms crossfade to the dry input delayed by the reported latency (the host's AU bypass property and the VST 3 `kIsBypass` parameter both drive it) |
 | 5 | Valve | — | 6AS6 DK / 12AX7 DK (6AS6 DK) | the path ([Valve paths](#valve-paths-114)) |
 | 6 | 6AS6 Bias | 6AS6 | 0.1–0.6 mA (0.45) | target DC cathode current (#110); the core solves the Rk that draws it. **T caps it at 0.5 mA**. 20 ms ramp in the core along the mode's bias line (#115) |
-| 7 | 6AS6 Mode | 6AS6 | P1 / T / P2 (experimental) (P1) | the Distortion switch (#111); a 30 ms switch in the core: 10 ms warm-up of the new mode, 20 ms crossfade (#115) |
+| 7 | 6AS6 Mode | 6AS6 | P1 / T / P2 (experimental) (P1) | the Distortion switch (#111); a 27.5 ms one-voice switch in the core: 2.5 ms fade-out into a linear stand-in, 5 ms bridge, 20 ms fade-in (#115) |
 | 8 | 6AS6 Filter | 6AS6 | Off / 4k / 7k (Off) | the post-distortion low-pass (#103), 15 ms crossfade in the core |
 
 **Latency: one constant per sample rate**, whatever valve and quality run: **130 samples at 44.1 kHz, 82 elsewhere**
@@ -131,14 +131,18 @@ plugin reported the stage's own latency, so its latency grows by that pad.
     the target current. No matrix build, lock or allocation. A full-range move steps by at most 1.1e-6 FS (limits
     4.69e-6 FS in silence, 3.13e-4 FS with a sine, the #73 ones), against 0.7–1.3 FS for a single swap. The circuit's
     own operating-point transient remains, as on the 12AX7 path.
-  - *Mode*: the slot's prepared bias lines hold all three modes. A switch installs the idle voice at the new mode and
-    the current bias (bounded: a pack copy and a few DC solves), warms it up for 10 ms on the live input at zero
-    weight, then crossfades over 20 ms; twice the 6AS6 CPU for those 30 ms. In silence and at Drive 1 it meets the #73
-    limits against the ideal crossfade of both modes always running (1.2e-5 FS worst, against 0.12 FS for a hard
-    switch). At Drive 8 the new mode's own settling (its ~0.1 s coupling and grid-leak states start from rest)
-    differs from "always running" by up to 0.018 FS in worst step; the switch itself adds 1.8e-7 FS. Michael accepted
-    the 10 ms + 20 ms switch on that basis (27 Nov 2026, PR #161): acceptance is on the switch itself, and the settling
-    numbers are reported in the results file.
+  - *Mode*: one voice per channel throughout (Michael, PR #161, 1 Dec 2026). The slot's prepared bias lines hold all
+    three modes. A switch fades the old mode out over 2.5 ms into a linear stand-in (the input, delayed by the stage's
+    latency, times the old mode's least-squares gain), re-installs the voice at the new mode and the current bias
+    (bounded: a pack copy and a few DC solves), runs it 5 ms behind the stand-in, then fades the stand-in into it over
+    20 ms. A switch costs no more CPU than the stage: 51–53 % of a 64-sample period in stereo at Standard on this
+    repo's M1, against 133–208 % for the first, two-voice design (`map_switch_cpu`).
+  - *Mode limits*: a mode switch with a signal has its own, loosened step limit (Michael, 1 Dec 2026): 0.5 V at the
+    stage, 7.81e-3 FS here, and 2× below a hard switch. It covers the reported 0.023–0.23 V with 2.2× margin; the
+    switch measures 3.4e-4–1.32e-3 FS at Drive 1 here (at least 67.5× below a hard switch). In silence, and for bias,
+    filter, Drive and Output, the #73 limits are unchanged. At Drive 8 the new mode's own settling (its ~0.1 s coupling
+    and grid-leak states start from rest) differs from "always running" by up to 0.023 FS in worst step: reported,
+    not asserted (Michael, 27 Nov 2026).
 - **T cap (Michael, #114, 22 Nov 2026).** T's supported envelope ends at 0.5 mA with the grid current
   (`dk6as6::envelope`, PR #128), so in T the plugin builds at most 0.5 mA: a 6AS6 Bias above 0.5 mA in T runs at
   0.5 mA. The parameter keeps its value, so switching back to P1 restores it. Whether the T panel range should be
@@ -247,12 +251,9 @@ the host of anything. The AU tail time and VST 3 `getTailSamples()` follow the r
 ## Known limits
 
 - A valve or quality switch is a 5 ms fade out / in around a rebuilt stage, and the paths differ in level (#22).
-- A 6AS6 Mode switch at Drive 8: the new mode settles over ~0.1 s from rest (above); a Mode change during a switch
-  waits for it to finish (at most 30 ms).
-- A 6AS6 Mode switch runs two voices for 30 ms, so its callbacks cost twice the stage. On this repo's M1, in stereo at
-  Standard, the stage alone takes 68–77 % of a 64-sample period, so a switch overruns every callback for those
-  30 ms; expect a dropout per switch there (`map_switch_cpu`; RESULTS-smoothing-6as6.md, "Realtime and cost"). The
-  stage's own cost is #135. Open for Michael on PR #161.
+- A 6AS6 Mode switch passes for 27.5 ms through a linear stand-in of the stage, so the distortion of both modes is
+  partly missing there (the loosened switch limit, above). At Drive 8 the new mode then settles over ~0.1 s from rest.
+  A Mode change during a switch waits for it to finish (at most 27.5 ms).
 - The 6AS6 path costs about 2.6× the 12AX7's instructions per sample and has no stereo SIMD kernel (README-6as6.md,
   "CPU"); HQ stereo may not fit one core on every host. The default quality per mode is #143.
 - On the 6AS6 path a mono instance runs the left stage only; a host that changes from mono to stereo without

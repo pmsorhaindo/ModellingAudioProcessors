@@ -1,23 +1,25 @@
 # Live Bias, Mode and Filter on the 6AS6 stage (#115)
 
 **What the 6AS6 path does now.** The bias ramps on the audio thread over 20 ms along the mode's bias line. That is
-#73's method, ported, with one exact pack per internal sample. A T / P1 / P2 switch crossfades two voices: the new
-mode warms up for 10 ms on the live input at zero weight, then a 20 ms linear crossfade follows. The filter keeps
-#103's 15 ms crossfade. Drive and Output keep the wrapper's 20 ms ramps. None of this involves the worker. Nothing on
-the audio thread builds or inverts a matrix, takes a lock or allocates.
+#73's method, ported, with one exact pack per internal sample. A T / P1 / P2 switch uses one voice throughout
+(Michael, 1 Dec 2026): the old mode fades out over 2.5 ms into a linear stand-in, the voice is re-installed at the new
+mode and runs 5 ms behind the stand-in, then the stand-in fades into it over 20 ms. The filter keeps #103's 15 ms
+crossfade. Drive and Output keep the wrapper's 20 ms ramps. None of this involves the worker. Nothing on the audio
+thread builds or inverts a matrix, takes a lock or allocates, and a switch costs no more CPU than the stage itself.
 
 | control | method | worst step, silence | worst step, sine | unsmoothed, sine | limit (silence / sine) |
 |---|---|---|---|---|---|
 | Bias, full range | the bias line, per internal sample | 6.4e-5 V (T), 4.5e-7 V (P1) | 7.5e-5 V (T), 5.0e-7 V (P1) | 2.4–73 V | 3e-4 V / 2e-2 V |
-| Mode, at 1 V | 10 ms warm-up + 20 ms crossfade | 2.2e-13 V | 5.3e-4 V | 0.32–11.6 V (hard), 0.55–3.0 V (5 ms fade) | 3e-4 V / 2e-2 V |
-| Mode, at 8 V | the same | — | ≤ 1.3e-8 V for the switch itself; 0.015–2.0 V against "always running" (the new mode's settling, below; reported) | 19.9–86 V | the #73 limits on the switch itself (Michael, 27 Nov 2026) |
+| Mode, at 1 V | one voice: 2.5 ms fade-out, 5 ms bridge, 20 ms fade-in | 1.4e-12 V | 0.024–0.132 V | 0.30–11.6 V (hard), 0.47–3.0 V (5 ms fade) | 3e-4 V (#73) / **0.5 V (the switch's own, loosened; Michael, 1 Dec 2026)** |
+| Mode, at 8 V | the same | — | 0.84–2.26 V against "always running" (reported) | 17.7–86 V | reported, not asserted (Michael, 27 Nov 2026) |
 | Filter | #103's 15 ms crossfade, unchanged | 1e-25 V | 2.1e-14 V | 1.4–30 V | 3e-4 V / 2e-2 V |
 | Drive / Output | the wrapper's 20 ms ramps, unchanged | 0 FS | 0 FS | 0.34–0.62 FS | 1e-6 FS |
 
 The voltages are at the stage output (core, standard 8×, 48 kHz). The plugin maps 1 V there to 1/64 FS at Output 1
 (`plugin/src/map_params.h`), so 1 mV = −96 dBFS. The plugin's own numbers, in full-scale units, are under "Through
 the plugin". Everything was measured on an Apple M1 (macOS, Apple clang 17, `-O2`) on 27 Nov 2026, with the commands
-under "Reproduce". Timings are informal in-test medians and were taken while other runs shared the machine.
+under "Reproduce"; the one-voice switch on 1 Dec 2026. Timings are informal in-test medians and were taken while other
+runs shared the machine.
 
 ## Method
 
@@ -30,10 +32,19 @@ This is #73's method ([RESULTS-smoothing.md](RESULTS-smoothing.md)), unchanged:
 - the same limits.
 
 The issue asks to start from the 12AX7 figures and to record any change. The limits are #73's `LIMIT_STEP_SILENCE`
-(0.3 mV), `LIMIT_STEP_SINE` (20 mV) and `MIN_STEP_REDUCTION` (200× core, 30× plugin), and none was changed. One
-reading is recorded: the reduction ratio is required only where the unsmoothed change itself exceeds the step
-limit. In silence a filter change or a mode change has nothing to step, and both methods then measure 1e-25 V of
-rounding.
+(0.3 mV), `LIMIT_STEP_SINE` (20 mV) and `MIN_STEP_REDUCTION` (200× core, 30× plugin). **They are unchanged for
+everything except a mode switch with a signal**: bias moves, filter changes, Drive / Output, and a mode switch in
+silence keep them. One reading is recorded: the reduction ratio is required only where the unsmoothed change itself
+exceeds the step limit. In silence a filter change or a mode change has nothing to step, and both methods then
+measure 1e-25 V of rounding.
+
+**The change (decision map-161-one-voice-switch-loosen-73: Michael, PR #161, 1 Dec 2026, "Let's loosen the constraint
+for switching and switch with one voice").** A mode switch with a signal has its own limits, `LIMIT_SWITCH_STEP_SINE` =
+0.5 V at the stage output (7.81e-3 FS at the plugin) and `MIN_SWITCH_REDUCTION_HARD` = 2× against the hard switch:
+- 0.5 V covers the one-voice switch's reported 0.023–0.23 V (PR #161, round 1) with a 2.2× margin. This branch's
+  defaults measure 0.024–0.132 V over every pair, both biases, standard and hq: a 3.8× margin.
+- 2× against the hard switch: the measured minimum is 3.17× (P2 → P1 at 0.45 mA), a 1.6× margin. #73's 200× is the
+  ratio of a continuous move to a single swap, which a discrete switch with a linear bridge does not reach.
 
 **References.**
 - *Bias* (`live_ref_6as6.h`, `bias_reference`): the same 20 ms line in mA, with an exact pack at every internal sample.
@@ -41,14 +52,11 @@ rounding.
   Brent uses, then `build_pack_at_rk`. Each pack is adopted keeping the absolute capacitor histories (`adopt_pack`),
   and the stage runs with its own resampler. This reference is independent of the bias line, its table and its rest
   maps. Unsmoothed: one exact pack (`build_pack`) adopted at the block boundary.
-- *Mode* (`crossfade`): two references.
-  - *Always running*: (1 − w) A + w B, where A and B are the two modes each run continuously from the start and w is
-    the method's weight. This is the best any switch could do.
-  - *Started at the switch*: the same crossfade to B′, the new mode started from its operating point at the switch
-    instant. This measures what the switch itself adds.
-
-  The unsmoothed baselines are a hard switch to B′ at the block boundary, and the engine's pre-#115 behaviour: a
-  5 ms fade-out, a swap to a B′ started then, and a 5 ms fade-in.
+- *Mode* (`crossfade`), *always running*: (1 − w) A + w B, where A and B are the two modes each run continuously
+  from the start and w rises linearly over the switch's whole span (27.5 ms from the switch). This is the best any
+  switch could do. The unsmoothed baselines are a hard switch to B′ (the new mode started from its operating point)
+  at the block boundary, and the engine's pre-#115 behaviour: a 5 ms fade-out, a swap to a B′ started then, and a 5 ms
+  fade-in.
 - *Filter*: the ideal crossfade of the two positions at the internal rate, where `PostFilter` mixes them. It uses two
   stages run through `process_internal`, mixed with weight min(1, (t + 1)/n), and one decimator. Unsmoothed: the
   same with the weight stepped at the switch.
@@ -112,114 +120,89 @@ difference is 3.9e-7 V. The line's matrices are within 6.4e-12 relative and its 
   reference. It is larger here than on the 12AX7 path (22–36 V): the 6AS6 bias range spans 6×, against the 12AX7's
   4× Rk range, and there is no Ck. A slower host move shrinks it.
 
-## Mode: two voices, a warm-up and a crossfade
+## Mode: one voice and a linear bridge
 
-`LiveStage`: two `StageT` voices per channel. The bias lines of all three modes are built once per slot (`build_lines`)
-and shared by both channels.
+`LiveStage`: one `StageT` voice per channel. The bias lines of all three modes are built once per slot
+(`build_lines`) and shared by both channels.
 
-1. `set_mode()` is read once per block. A switch installs the idle voice at the new mode and the current bias
-   (`install_line`). That is a pack copy and `exact()`, bounded at 6 Newton steps of one DC solve each; there is no
-   matrix build. The voice starts from its operating point, with its resampler and filter states cleared and the
-   filter at the requested position.
-2. The new voice runs for 10 ms on the live input at zero weight, so its resampler and fast valve states fill.
-3. A 20 ms linear crossfade of the two voices follows, at the base rate. Then the old voice stops.
+1. While no switch runs, the stage tracks the **bridge's gain** g: the least-squares gain of its output against its
+   input delayed by the stage's latency (and multiplied by the drive). It uses leaky sums over 20 ms, two
+   multiply-adds per sample.
+2. `set_mode()` is read once per block. A switch freezes g, and the old mode **fades out** over 2.5 ms into the bridge,
+   g · x[n − latency], a linear stand-in for the stage (P1 −9.8 to −15.2, T −12.9, P2 +0.86 to +1.19 at 1 V).
+3. The same voice is then installed at the new mode and the current bias (`install_line`: a pack copy and `exact()`,
+   bounded at 6 Newton steps of one DC solve each; no matrix build). It runs 5 ms on the live input behind the
+   **bridge**, with its output discarded, so its resampler and fast valve states fill.
+4. The bridge **fades into** the new mode over 20 ms.
 
-A bias ramp that is running moves both voices. A mode change during a switch waits for it to finish. The CPU is twice
-the 6AS6 stage's for those 30 ms.
+A bias ramp that is running moves the voice throughout. A mode change during a switch waits for it to finish (at most
+27.5 ms). **The CPU of a switch is the stage's**, plus a delay-line read and a multiply per sample: there is never a
+second voice ("Realtime and cost").
 
-**Why not a hard switch, or the old fade.** The modes differ hugely in their operating points and gains: a hard
-switch steps by 7.7–11.6 V at 1 V and by 20–86 V at 8 V. The engine's pre-#115 5 ms fade-out / fade-in dips the
-output to silence for 10 ms and fades in a cold stage. Against the always-running reference that is a step of
-0.55–3.0 V at 1 V. A topology morph ("source stepping") would move the anode's operating point and so thump through
-Cout, by tens of volts, like the bias thump. The crossfade avoids that thump.
+**Why this design.** The first design crossfaded two voices: the new mode warmed up for 10 ms at zero weight, then a
+20 ms crossfade. Against "always running" it met #73's 20 mV limit at 1 V (5.3e-4 V). But it ran two voices for 30 ms,
+twice the stage's CPU, and on this M1 in stereo at Standard that overran every callback of a switch (133–208 % of a
+64-sample period; PR #161, review round 1). Michael chose one voice and a loosened switch limit (1 Dec 2026). The
+alternatives:
+- A hard switch steps by 7.7–11.6 V at 1 V and by 18–86 V at 8 V.
+- The engine's pre-#115 5 ms fade-out / fade-in dips the output to silence for 10 ms and fades in a cold stage.
+- A topology morph ("source stepping") would move the anode's operating point and so thump through Cout, by tens of
+  volts, like the bias thump.
 
-### Core results (`test_live_6as6`, all six ordered pairs, 0.45 and 0.6 mA)
+The bridge has no silence and no thump. For 2.5 + 5 + 20 ms the output passes through a linear version of the stage,
+so the distortion of both modes is partly missing there. That shows as the residual below, smooth rather than a step.
 
-| signal | against always running | the switch itself (vs B′ started at the switch) | hard switch | 5 ms fade out / in |
+### Core results (`test_live_6as6`, all six ordered pairs, 0.45 and 0.6 mA, standard and hq)
+
+| signal | against always running | hard switch | 5 ms fade out / in | limit |
 |---|---|---|---|---|
-| silence | 2.2e-13 V | ≤ 7.8e-9 V | 1e-11–1.9e-10 V | 1e-13–1e-12 V |
-| 1 V sine | 7.3e-5–5.3e-4 V (max \|y − ref\| ≤ 0.38 V) | ≤ 7.8e-9 V | 0.32–11.6 V (≥ 1 596×) | 0.55–3.0 V (≥ 1 231×) |
-| 8 V sine | 1.5e-2–2.0 V (max \|y − ref\| ≤ 17.7 V) | ≤ 7.8e-9 V | 19.9–86 V | 8.3–19.1 V |
+| silence | ≤ 1.4e-12 V | 6.6e-13–1.9e-10 V | ≤ 1.4e-12 V | 3e-4 V (#73) |
+| 1 V sine | 0.024–0.132 V (max \|y − ref\| ≤ 4.8 V) | 0.30–11.6 V (≥ 3.17×) | 0.47–3.0 V (≥ 5.1×) | 0.5 V and 2× against the hard switch (the switch's own) |
+| 8 V sine | 0.84–2.26 V (max \|y − ref\| ≤ 43.9 V) | 17.7–86 V | 7.6–18.8 V | reported (Michael, 27 Nov 2026) |
 
-At HQ 16× (`--hq`, all six pairs at both biases) the numbers are the same:
-- silence 1.7e-13 V;
-- 1 V: 5.3e-4 V against always running, at least 1 849× below the hard switch and 1 257× below the 5 ms fade;
-- reduction minimums over the full run (`--hq`, which also runs every Standard case): Standard 1 596× against the
-  hard switch (P2 → P1 at 0.60 mA, 1 V: 0.391 V hard, 2.45e-4 V smoothed) and 1 231× against the 5 ms fade; HQ
-  1 849× and 1 257×. The default run (CI) skips some 0.60 mA pairs, so its Standard minimum against the hard switch
-  is 2 255×. All are above the 200× limit (PR #161 review, round 1);
-- 8 V: 2.05 V against always running;
-- the switch itself: 1.3e-8 V.
+- At 1 V the worst cases involve P2 (0.132 V, P2 → T at 0.6 mA). P2's output is small (bridge gain about +1, against
+  −10 to −15 in P1 and T), so the fade-in from the bridge has the whole level change to make.
+- The hard switch out of P2 is mild (0.30–0.45 V) because the new mode, started cold, fills its resampler from zero:
+  its onset is a ramp, not a step. That is where the 3.17× minimum is.
+- At 8 V the residual adds the new mode's own settling, as measured for the two-voice design (27 Nov 2026). The
+  circuit's coupling and grid-leak states (Cout (Ra + Rl) = 0.127 s, the grid-leak charge on Cin) take ~0.1–0.3 s to
+  reach where an always-running mode is. The same mode started at any instant, with no switch at all, shows a worst
+  step of 1.29–1.88 V against itself always running. Per Michael's decision of 27 Nov 2026, it is reported, not
+  asserted.
 
-**At 8 V the residual against "always running" is the new mode's settling, not a step of the switch.** The
-measurements say so in three ways:
-- **The same mode alone shows it.** The mode started at the switch, compared with the same mode always running (no
-  switch at all), has a worst step after the fade of 1.29 V (P1 → T at 0.45 mA), 1.88 V (T at 0.6 mA) and
-  0.015–0.03 V into P1 or P2. The switch's residual is 1.39 V, 2.04 V and 0.015–0.036 V. In the last 50 ms
-  of the run, 150–200 ms after the switch, the new mode is still up to 4.3–6.7 V from "always running" (T).
-- **The switch itself adds nothing measurable.** It adds 7.8e-9 V against B′. During the warm-up the residual is 0
-  by construction.
-- **It is the circuit's slow memory.** It does not shrink when the stage has run longer before the switch (1.42 V at
-  1.0 s, 1.39 V at 0.1 s), and carrying Cin's charge or the old voice's capacitor deviations into the new voice does
-  not change it (1.39 V either way; below). At 8 V the grid conducts and the plate swings asymmetrically. The mode's
-  own coupling states, Cout (Ra + Rl) = 0.127 s and the grid-leak charge on Cin, take ~0.1–0.3 s to reach where an
-  always-running mode is. A new mode started at any instant has to build them from rest. A hardware switch would add
-  its operating-point thump on top.
+**Option sweep** (`test_live_6as6 --options`; worst step against always running over P1 ↔ T, P1 ↔ P2 and T ↔ P2
+at 0.45 mA, standard; 1 Dec 2026). The rows are fade-out / bridge / fade-in:
 
-Only a new mode that has always been running (three voices, three times the CPU, always) would meet the #73 sine
-limit against that reference at 8 V. The issue does not define a mode-switch limit at 8 V. Asserting #73's against
-"always running" would need a method that is not in this scope. Asserting it only against "started at the switch"
-would be a change of reference, so it was put to Michael on PR #161.
+| fade-out | bridge | fade-in | 1 V | min × below the hard switch, 1 V | 8 V | switch time |
+|---|---|---|---|---|---|---|
+| 2.5 ms | 0 | 20 ms | 0.28 V | 1.6× | 1.90 V | 22.5 ms |
+| 2.5 ms | 5 ms | 10 ms | 0.161 V | 2.3× | 1.87 V | 17.5 ms |
+| **2.5 ms** | **5 ms** | **20 ms** | **0.111 V** | **3.2×** | **1.71 V** | **27.5 ms** |
+| 2.5 ms | 10 ms | 20 ms | 0.152 V | 2.4× | 1.75 V | 32.5 ms |
+| 5 ms | 5 ms | 20 ms | 0.139 V | 2.6× | 1.76 V | 30 ms |
+| 5 ms | 10 ms | 10 ms | 0.238 V | 1.6× | 1.96 V | 25 ms |
+| 10 ms | 10 ms | 10 ms | 0.271 V | 1.5× | 2.15 V | 30 ms |
+| 5 ms | 0 | 10 ms | 1.17 V | 0.3× | 8.37 V | 15 ms |
 
-**Decision (Michael, 27 Nov 2026, on PR #161): "accept 10 ms + 20 ms switch, report the numbers".**
-- The switch stays at a 10 ms warm-up and a 20 ms crossfade. The 100 ms warm-up from the sweep below (0.087 V, at
-  the cost of 120 ms latency per switch) is not adopted.
-- Acceptance for v0.1 is on the switch itself: it adds ≤ 1.3e-8 V (standard and HQ; ≤ 1.8e-7 FS through the
-  plugin), within the #73 limits on every signal.
-- The post-switch settling against the always-running reference is reported, not asserted: 0.015–2.0 V at 8 V in
-  the core, and ≤ 0.018 FS at Drive 8 through the plugin.
+- Without a bridge the new mode's onset (its resampler filling from zero) is faded in, which is worse than a hard
+  switch.
+- A short fade-out and bridge spend less time on the linear stand-in, and a long fade-in spreads the level change.
+- 2.5 / 5 / 20 ms is the default. It halves the worst step of the 5 / 10 / 10 ms first pick (0.238 V), and both lie
+  inside the reported 0.023–0.23 V.
 
-The tests follow the decision:
-- against "always running", the #73 limits are asserted in silence and at 1 V / Drive 1;
-- against "started at the switch", they are asserted everywhere;
-- at 8 V / Drive 8, the always-running numbers are printed without being asserted.
-
-**Option sweep** (`test_live_6as6 --options`; worst step against always running, over P1 ↔ T, P1 ↔ P2 and T ↔ P2
-at 0.45 mA; standard):
-
-| warm-up | fade | 1 V | 8 V | max \|y − ref\|, 8 V | switch latency |
-|---|---|---|---|---|---|
-| 0 | 20 ms | 0.031 V | 1.71 V | 11.3 V | 20 ms |
-| 0 | 40 ms | 0.015 V | 1.10 V | 10.0 V | 40 ms |
-| 5 ms | 20 ms | 4.7e-4 V | 1.58 V | 10.7 V | 25 ms |
-| **10 ms** | **20 ms** | **4.5e-4 V** | **1.39 V** | **10.5 V** | **30 ms** |
-| 10 ms | 40 ms | 2.4e-4 V | 0.85 V | 9.6 V | 50 ms |
-| 20 ms | 20 ms | 4.0e-4 V | 1.07 V | 10.0 V | 40 ms |
-| 50 ms | 40 ms | 1.6e-4 V | 0.24 V | 7.3 V | 90 ms |
-| 100 ms | 20 ms | 2.0e-4 V | 0.087 V | 5.7 V | 120 ms |
-| 100 ms | 40 ms | 9.9e-5 V | 0.051 V | 4.8 V | 140 ms |
-
-- Without a warm-up the new voice's onset is faded in: its resampler fills from zero, and the input steps into a
-  resting stage. That is 0.031 V at 1 V, over the sine limit. 5 ms removes it, and 10 ms leaves margin (45× under
-  the limit).
-- Beyond that, a longer warm-up only buys settling at 8 V, at the cost of latency. 10 ms + 20 ms is the default.
-- Carrying state (scratch run, 27 Nov, 10 ms + 20 ms) did not help:
-
-  | what is carried | 1 V | 8 V | max \|y − ref\|, 8 V |
-  |---|---|---|---|
-  | nothing (the default) | 4.5e-4 V | 1.39 V | 10.5 V |
-  | Cin's absolute history | 4.2e-4 V | 1.39 V | 15.3 V |
-  | Cin's and Cout's deviation | 3.8e-4 V | 1.39 V | 10.0 V |
-  | every capacitor's deviation | 3.8e-4 V | 1.39 V | 10.0 V |
-
-  The default carries nothing.
+**The two-voice design's numbers, kept for the record** (27 Nov 2026, the default run; superseded for CPU):
+- Against always running: silence 2.2e-13 V; 1 V 7.3e-5–5.3e-4 V (at least 1 596× below the hard switch over the full
+  run); 8 V 0.015–2.0 V.
+- What the switch itself added: 1.3e-8 V.
+- Carrying the old voice's Cin charge or capacitor deviations into the new voice did not help (1.39 V at 8 V either
+  way).
 
 ## Filter
 
 There is no change: #103's `PostFilter` already runs both filters all the time and crossfades its output linearly
 over 15 ms at the internal rate. Against the ideal internal-rate crossfade it is exact to rounding (2.1e-14 V). A hard
-switch steps by 1.4–30 V on a 3150 Hz tone. With a voice switch, both voices get the position, and a newly installed
-voice starts settled at it.
+switch steps by 1.4–30 V on a 3150 Hz tone. When a mode switch re-installs the voice, the voice starts settled at the
+requested position.
 
 ## Drive and Output
 
@@ -242,14 +225,14 @@ The limit is −90 dB in band (#73's, unchanged).
 The engine runs in stereo (L 220 Hz, R 330 Hz at 0.7×, 0.9 FS), standard, 48 kHz, host blocks of 64, with host
 steps at sample 5120. Each value is the worst step over both channels, in FS at the plugin output, against references
 built per channel from the direct core. The limits are the plugin's #73 limits (the core limits through 1/64 FS per
-volt).
+volt), except a mode switch with a signal, which has the switch's own (0.5 V / 64 = 7.81e-3 FS, and 2× against the
+hard switch).
 
 | change | silence | sine, Drive 1 | sine, Drive 8 | unsmoothed | limit |
 |---|---|---|---|---|---|
 | P1 Bias 0.1 ↔ 0.6 mA | 6.0e-8 FS | 1.2e-7 FS | 1.2e-7 FS | 0.70–1.27 FS | 4.69e-6 / 3.13e-4 FS |
 | T Bias 0.1 ↔ 0.5 mA | 9.5e-7 FS | 1.1e-6 FS | — | 0.97–1.28 FS | same |
-| Mode P1 ↔ T, P1 ↔ P2, vs always running | 2.9e-15 FS | ≤ 1.2e-5 FS | 3.3e-4–1.8e-2 FS (reported) | 0.085–0.84 FS (hard) | same (silence, Drive 1) |
-| Mode, the switch itself | ≤ 1.8e-7 FS | ≤ 1.8e-7 FS | ≤ 1.8e-7 FS | | same |
+| Mode P1 ↔ T, P1 ↔ P2 (one voice), vs always running | ≤ 2.2e-14 FS | 3.4e-4–1.32e-3 FS (≥ 67.5× below the hard switch) | 0.011–0.023 FS (reported) | 0.085–0.84 FS (hard) | 4.69e-6 FS (#73) / 7.81e-3 FS and 2× (the switch's) |
 | Drive 0 ↔ 8, Output 0 ↔ 4 | 0 | 0 | — | 0.34–0.62 FS | 1e-6 FS |
 
 **Block sizes 16 / 64 / 512.**
@@ -260,7 +243,8 @@ volt).
   bound, the same run with the curve read 512 samples late, is 0.074 FS, as #73 states its tolerance.
 
 **Engine (`engine_test`, 4c).** A P1 → T and 0.45 → 0.35 mA change on the running stage lands within 40 ms of
-audio, without a rebuild or the worker. It makes no allocation, lock or hooked syscall (the `rt_hooks` tripwire), and
+audio (the switch takes 27.5 ms), without a build: `Engine::build_count()` is unchanged after the worker has polled many
+times, and a quality change, the positive control, adds exactly one. It makes no allocation, lock or hooked syscall (the `rt_hooks` tripwire), and
 after a reset it nulls against a core stage prepared there to 1.5e-8 FS. The existing live-switch section, run under
 the hooks, now goes through the live path for every 6AS6 mode and bias change.
 
@@ -273,45 +257,41 @@ the hooks, now goes through the live path for every 6AS6 mode and bias change.
     multiply-adds, 0.23–0.44 µs.
   - Per plan (a new target) and per voice install: `exact()`, 2.1–2.3 µs typical, at most 6 DC solves of at most
     3 × 50 Newton iterations.
-  - Per mode switch: twice the stage for 30 ms.
+  - Per mode switch: one voice install (as above) and, per sample, a delay-line write and read and a multiply for
+    the bridge; while idle, two multiply-adds for the bridge's gain.
 - **CPU while a bias ramp runs**, an informal ratio only: one line update is about 150 ns (table 32 ns, matrices
-  85 ns, rest constants 30 ns; `-O2`, M1), so 8 per base sample add about 1.2 µs to the 7–9 µs of one base sample of
-  the stage (1 V, standard). That is roughly +15 % for the 20 ms of the ramp, and nothing at rest. The first figure
-  this file gave, 0.23–0.44 µs per update (+25–40 %), included loop overhead and was taken on a loaded machine.
-- **Callback CPU around a mode switch: over budget on this M1 in stereo** (PR #161 review, round 1;
-  `plugin/tests/switch_cpu.cpp`, `map_switch_cpu`, the review's measurement: 48 kHz, host blocks of 64 = 1.333 ms,
-  stereo L 220 Hz 0.9 FS / R 330 Hz 0.63 FS, 30 P1 ↔ T switches at 0.45 mA, thread CPU per `process()` call; load
-  average 5–10 on this shared machine, so the absolute figures move by ±25 % between runs):
+  85 ns, rest constants 30 ns; `-O2`, M1), so 8 per base sample add about 1.2 µs to the 5.5–9 µs of one base sample
+  of the stage (1 V, standard). That is roughly +15–20 % for the 20 ms of the ramp, and nothing at rest. The first
+  figure this file gave, 0.23–0.44 µs per update (+25–40 %), included loop overhead and was taken on a loaded machine.
+- **Callback CPU around a mode switch** (`plugin/tests/switch_cpu.cpp`, `map_switch_cpu`; the round-1 review's
+  measurement: 48 kHz, host blocks of 64 = 1.333 ms, stereo L 220 Hz 0.9 FS / R 330 Hz 0.63 FS, Drive 1 and 8, 30
+  P1 ↔ T switches at 0.45 mA, thread CPU per `process()` call, median; 1 Dec 2026, load average 3–4):
 
-  | quality | before switching (median, % of the period) | during a switch | during a switch with a bias ramp |
-  |---|---|---|---|
-  | Standard 8× | 0.91–1.03 ms (68–77 %) | 1.78–2.34 ms (133–176 %), every call over | 2.20–2.78 ms (165–208 %) |
-  | HQ 16× | 2.0–2.3 ms (150–171 %): over before any switch | 4.2–4.7 ms | 4.7–5.0 ms |
+  | | before switching | during a switch | during a switch with a bias ramp | callbacks over the period, switching |
+  |---|---|---|---|---|
+  | one voice (this design), Standard | 0.70 ms (52–53 %) | 0.69–0.70 ms (51–53 %) | 0.84–0.87 ms (63–65 %) | 0 of 630 (default thread); 0–11 of 630 with `--rt` |
+  | two voices (the first design, 27 Nov), Standard | 0.91–1.03 ms (68–77 %) | 1.78–2.34 ms (133–176 %) | 2.20–2.78 ms (165–208 %) | 630 of 630 |
 
-  - The two voices make every switch callback cost twice the stage. The 6AS6 stereo Standard stage alone already
-    takes 68–77 % of a 64-sample period here, so twice that cannot fit, whatever the buffer size: the cost per sample
-    is the same, and so is the share of real time.
-  - Under a Mach time-constraint policy, as an audio I/O thread runs (`--rt`), the overrunning thread is demoted, and
-    a switch callback takes 3.7–3.8 ms.
-  - Expect a dropout per mode switch on this Mac in stereo at Standard. Mono (one voice pair), and hosts where the
-    stage takes under about 45 % of the period, have the headroom. The cost of the stage itself is #135's (fast
-    maths, a lazier Jacobian, a two-lane stereo kernel). HQ stereo does not fit this machine even without switching.
-  - The one-voice alternative was measured and **not** adopted, because it fails the quality limit: fade the old
-    voice into a linear stand-in (the input, delayed by the stage latency, times the old voice's least-squares gain),
-    warm the new voice up behind it, fade the new voice in. It never runs two voices, but its worst step at 1 V is
-    0.023–0.23 V against #73's 20 mV sine limit, 1–11× over (scratch run, 27 Nov, offline model, P1 ↔ T and P1 → P2,
-    5–10 ms phases). The two-voice crossfade passes that limit by 38×.
-  - Which way to go is Michael's call on PR #161: keep the crossfade, which meets every step limit and needs twice
-    the stage's CPU for 30 ms, until #135 makes the stage cheaper; or a one-voice switch that fits the CPU but
-    exceeds the step limit.
+  - A switch costs what the stage costs. The rest of a switch callback is the bias ramp's line updates, when one
+    runs.
+  - `--rt` runs the thread under a Mach time-constraint policy and paces each call to its period, as an audio I/O
+    thread runs. Its few overruns (1.4–2.3 ms) fall at unrelated points of a switch and also before any switch (1–2
+    of 150 calls). They are scheduler jitter on this shared machine, not the switch.
+  - The first version of the tool ran `--rt` without pacing. That measured the scheduler demoting a thread that
+    overran its constraint (3.7 ms per call), not the engine, and those figures (PR #161, round 1) are withdrawn.
+  - The stage itself measured 68–77 % on 27 Nov and 52–53 % on 1 Dec. The difference is the machine's load (load
+    average 5–10, then 3–4), not the code.
+  - HQ stereo takes 150–171 % of the period on this machine even without switching. That is the stage's own cost,
+    #135's (fast maths, a lazier Jacobian, a two-lane stereo kernel), and was so before this PR.
 - **Non-RT.** `build_lines` (three modes) takes about 20 ms on the M1. It runs on the worker for a quality or valve
   change, and in `Engine::prepare`.
-- **Memory.** A slot holds `Lines` (26 KB) and two `LiveStage` (44 KB each), on the heap, allocated once.
+- **Memory.** A slot holds `Lines` (29 KB) and two `LiveStage` (one per channel, 29 KB each: one voice and the
+  bridge's 512-sample delay line), on the heap, allocated once.
 
 ## NaN / inf and out-of-range values
 
-- NaN / inf audio during a switch and a ramp gives finite output: each voice replaces non-finite input samples by 0
-  and recovers a non-finite state, as `Stage` does.
+- NaN / inf audio during a switch and a ramp gives finite output: the voice replaces non-finite input samples by 0 and
+  recovers a non-finite state, as `Stage` does, and the bridge's delay line stores a non-finite driven input as 0.
 - `set_bias()` ignores NaN / inf. A finite out-of-range bias is clamped to the union of the ranges, then to each
   mode's.
 - `set_mode()` ignores values outside P1 / T / P2. The engine also clamps every target before passing it on.

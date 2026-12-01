@@ -17,9 +17,10 @@
  *      alternative the issue raises); the difference, in dB re the output, bounds any aliasing the base-rate ramp adds.
  *   4. No allocation in process() throughout.
  *   5. The 6AS6 path (#115), the same method: fast full-range Bias moves (P1 0.1 <-> 0.6 mA, T 0.1 <-> 0.5 mA) against
- *      the continuous reference of cpp/live_ref_6as6.h (an exact pack at every internal sample); Mode switches against
- *      the ideal crossfade of the two modes each run continuously from the start, beside a hard switch; Drive / Output
- *      moves as in 1; block sizes as in 2 with Mode and Filter stepped too; the Drive-ramp aliasing check of 3.
+ *      the continuous reference of cpp/live_ref_6as6.h (an exact pack at every internal sample), #73's limits; the
+ *      one-voice Mode switch against the ideal crossfade of the two modes each run continuously from the start, beside
+ *      a hard switch, with the switch's own loosened sine limit (Michael, PR #161, 1 Dec 2026); Drive / Output moves as
+ *      in 1; block sizes as in 2 with Mode and Filter stepped too; the Drive-ramp aliasing check of 3.
  * Prints one line per check; exit status 0 if all pass.
  */
 #include "../tests/null_common.h"
@@ -475,16 +476,17 @@ static void test_6as6_moves(mapvs::Engine& e) {
                 worst_gain, worst_sil, worst_sine, red_min);
 }
 
-/* Mode switches (the method and the two references: cpp/test_live_6as6.cpp, section 4). Against "always running"
- * (both modes from the start) the #73 limits hold in silence and at Drive 1; at Drive 8 the new mode's own settling
- * (the circuit's ~0.1 s coupling and grid-leak states, which a mode started at the switch has not built yet) dominates
- * that residual, so there it is printed, and the switch itself is checked against the crossfade to the new mode
- * started at the switch. */
+/* Mode switches: the one-voice switch (cpp/test_live_6as6.cpp, section 4, has the method and the reference). Against
+ * "always running" (both modes from the start, crossfaded over the switch's span) the limits are #73's in silence and
+ * the switch's own loosened sine limit at Drive 1 (LIMIT_SWITCH_SINE: Michael, PR #161, 1 Dec 2026); at Drive 8 the
+ * new mode's own settling dominates, so there it is printed (Michael, 27 Nov 2026). */
+static const double LIMIT_SWITCH_SINE = 0.5 * mapvs::kFullScalePerVolt;   // the core's LIMIT_SWITCH_STEP_SINE, 0.5 V
+static const double MIN_SWITCH_REDUCTION = 2.0;   // the core's MIN_SWITCH_REDUCTION_HARD (measured >= 3.17x there)
 static void test_6as6_switches(mapvs::Engine& e) {
-    const std::size_t warm = std::size_t(std::nearbyint(dk6as6::LIVE_WARM_S * FS));
-    const int fade = int(std::nearbyint(dk6as6::LIVE_FADE_S * FS));
+    const int span = int(std::nearbyint(dk6as6::LIVE_OUT_S * FS)) + int(std::nearbyint(dk6as6::LIVE_BRIDGE_S * FS)) +
+                     int(std::nearbyint(dk6as6::LIVE_IN_S * FS));
     struct Sw { int from, to; };
-    double worst_sil = 0.0, worst_sine = 0.0, worst_itself = 0.0, worst_8 = 0.0;
+    double worst_sil = 0.0, worst_sine = 0.0, worst_8 = 0.0, red_min = 1e300;
     for (const Sw& sw : {Sw{mapvs::kP1, mapvs::kT}, Sw{mapvs::kT, mapvs::kP1}, Sw{mapvs::kP1, mapvs::kP2},
                          Sw{mapvs::kP2, mapvs::kP1}})
         for (double drive : {1.0, 8.0})
@@ -499,43 +501,37 @@ static void test_6as6_switches(mapvs::Engine& e) {
                 run_engine6(e, x, a, b, step6_at_n0, 64, yl, yr);
                 const Vec al = core6(x.L, a), ar = core6(x.R, a), bl = core6(x.L, b), br = core6(x.R, b);
                 const Vec cl = core6_from(x.L, b, N0), cr = core6_from(x.R, b, N0);     // the new mode started at N0
-                const Vec rl = dk6as6::liveref::crossfade(al, bl, N0 + warm, fade);
-                const Vec rr = dk6as6::liveref::crossfade(ar, br, N0 + warm, fade);
-                const Vec ql = dk6as6::liveref::crossfade(al, cl, N0 + warm, fade);
-                const Vec qr = dk6as6::liveref::crossfade(ar, cr, N0 + warm, fade);
+                const Vec rl = dk6as6::liveref::crossfade(al, bl, N0, span);
+                const Vec rr = dk6as6::liveref::crossfade(ar, br, N0, span);
                 Vec hl(NS), hr(NS);
                 for (std::size_t i = 0; i < NS; ++i) {
                     hl[i] = i < N0 ? al[i] : cl[i];
                     hr[i] = i < N0 ? ar[i] : cr[i];
                 }
-                const double lim = amp == 0.0 ? LIMIT_BIAS_SILENCE : LIMIT_BIAS_SINE;
                 const std::string name = std::string("6AS6 Mode ") + mapvs::kMode6Names[sw.from] + " -> " +
                                          mapvs::kMode6Names[sw.to] + fmt(", Drive %.0f, ", drive) +
                                          (amp == 0.0 ? "silence" : "sine 0.9 FS");
                 const double w = std::max(worst_step(yl, rl), worst_step(yr, rr));
                 const double wh = std::max(worst_step(hl, rl), worst_step(hr, rr));
-                const double wc = std::max(worst_step(yl, ql), worst_step(yr, qr));
-                const double whc = std::max(worst_step(hl, ql), worst_step(hr, qr));
-                worst_itself = std::max(worst_itself, wc);
-                const bool red_c = whc <= lim ? true : whc / std::max(wc, 1e-300) >= MIN_REDUCTION;
-                check(wc <= lim && red_c, name + ": the switch itself",
-                      fmt("worst step %.3g FS (limit %.3g) vs the crossfade to the new mode started at the switch; hard "
-                          "switch %.3g FS (%.0fx)", wc, lim, whc, whc / std::max(wc, 1e-300)));
+                const double d = std::max(maxdiff(yl, rl), maxdiff(yr, rr));
                 if (drive == 8.0) {
                     worst_8 = std::max(worst_8, w);
                     std::printf("info  %s: vs always running: worst step %.3g FS, max |y - ref| %.3g FS; hard switch %.3g FS\n",
-                                name.c_str(), w, std::max(maxdiff(yl, rl), maxdiff(yr, rr)), wh);
+                                name.c_str(), w, d, wh);
                     continue;
                 }
-                const bool reduced = wh <= lim ? true : wh / std::max(w, 1e-300) >= MIN_REDUCTION;
+                const double lim = amp == 0.0 ? LIMIT_BIAS_SILENCE : LIMIT_SWITCH_SINE;
+                const double need = amp == 0.0 ? MIN_REDUCTION : MIN_SWITCH_REDUCTION;
+                const bool reduced = amp == 0.0 && wh <= lim ? true : wh / std::max(w, 1e-300) >= need;
+                if (amp > 0.0) red_min = std::min(red_min, wh / std::max(w, 1e-300));
                 (amp == 0.0 ? worst_sil : worst_sine) = std::max(amp == 0.0 ? worst_sil : worst_sine, w);
                 check(w <= lim && reduced, name + ": vs always running",
-                      fmt("worst step %.3g FS (limit %.3g) vs the ideal crossfade, hard switch %.3g FS (%.0fx)", w, lim, wh,
-                          wh / std::max(w, 1e-300)) +
-                          fmt(", max |y - ref| %.3g FS", std::max(maxdiff(yl, rl), maxdiff(yr, rr))));
+                      fmt("worst step %.3g FS (limit %.3g), hard switch %.3g FS (%.1fx, ", w, lim, wh, wh / std::max(w, 1e-300)) +
+                          fmt("need %.0fx), max |y - ref| %.3g FS", need, d));
             }
-    std::printf("summary  6AS6 mode switch worst step vs always running: silence %.3g FS, Drive 1 sine %.3g FS, Drive 8 "
-                "sine %.3g FS (reported); the switch itself %.3g FS\n", worst_sil, worst_sine, worst_8, worst_itself);
+    std::printf("summary  6AS6 one-voice mode switch, worst step vs always running: silence %.3g FS, Drive 1 sine %.3g FS "
+                "(limit %.3g), Drive 8 sine %.3g FS (reported); min reduction vs hard at Drive 1 %.1fx\n", worst_sil,
+                worst_sine, LIMIT_SWITCH_SINE, worst_8, red_min);
 }
 
 // Drive, Bias and Output linear over 0.1 s from N0 (mode and filter as a); and the same read 512 samples late

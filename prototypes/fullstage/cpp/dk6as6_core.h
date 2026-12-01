@@ -32,8 +32,9 @@
  *   set_lpf()                       any thread (relaxed atomic, read once per block; a change starts PostFilter's
  *                                   XFADE_S crossfade, lpf.PostFilter.set_position)
  *   process() / process_internal() / reset()   the audio thread
- *   build_line() / build_lines()    non-RT (#115); LiveStage: prepare() non-RT, set_bias() / set_mode() / set_lpf() /
- *                                   set_drive() / set_output() any thread, process() / reset() the audio thread
+ *   build_line() / build_lines()    non-RT (#115); LiveStage (one voice): prepare() non-RT, set_bias() / set_mode() /
+ *                                   set_lpf() / set_drive() / set_output() any thread, process() / reset() the audio
+ *                                   thread
  *
  * Non-convergence (#7, #112): the 2-current solve returns the best finite iterate at the cap, flagged; the 3-current
  * solve (with grid current) tries the extrapolated warm start, then the previous sample's currents, then the operating
@@ -1671,12 +1672,16 @@ private:
 };
 using Stage = StageT<dkcore::MAX_OS>;
 
-// ---- live bias and mode (#115): two voices, one bias ramp, a crossfaded mode switch --------------------------------
+// ---- live bias and mode (#115): one voice, one bias ramp, a bridged mode switch ----------------------------------
 
-/* The defaults (cpp/RESULTS-smoothing-6as6.md): the bias ramp is #73's (and the plugin's Drive / Output ramps') 20 ms;
- * a mode switch warms the new voice up for LIVE_WARM_S on the live input, at zero weight, then crossfades linearly
- * over LIVE_FADE_S. */
-inline constexpr double LIVE_RAMP_S = 0.020, LIVE_WARM_S = 0.010, LIVE_FADE_S = 0.020;
+/* The defaults (cpp/RESULTS-smoothing-6as6.md): the bias ramp is #73's (and the plugin's Drive / Output ramps') 20 ms.
+ * A mode switch is one voice throughout (Michael, PR #161, 1 Dec 2026: "switch with one voice"): the old mode fades
+ * out over LIVE_OUT_S into a linear stand-in, the same voice is installed at the new mode and runs LIVE_BRIDGE_S on
+ * the live input behind the stand-in (its resampler and valve states fill), then the stand-in fades into it over
+ * LIVE_IN_S. The stand-in ("bridge") is the input delayed by the stage's latency times the least-squares gain of the
+ * old mode's output against it, tracked over LIVE_LS_S before the switch. */
+inline constexpr double LIVE_RAMP_S = 0.020, LIVE_OUT_S = 0.0025, LIVE_BRIDGE_S = 0.005, LIVE_IN_S = 0.020,
+                        LIVE_LS_S = 0.020;
 
 // The three modes' bias lines (index = Mode), built for one internal rate; shared, read-only, by any number of stages.
 struct LineRange { double lo_ma, hi_ma; bool experimental; };
@@ -1703,57 +1708,59 @@ inline Status build_lines(Lines& out, double fs, const Settings& base, const Lin
     return Status::ok;
 }
 
-/* One channel of the 6AS6 stage with live Bias and Mode (#115), on the audio thread without the worker:
+/* One channel of the 6AS6 stage with live Bias and Mode (#115), on the audio thread without the worker, one StageT:
  *   Bias  set_bias(mA) is read once per block; the bias ramps linearly to it over LIVE_RAMP_S of base-rate time, one
- *         pack per base sample along the mode's BiasLine (no build_pack, no matrix inversion, no lock, no allocation),
- *         and lands on the exact pack (BiasLine::exact). A new target re-plans the ramp from where it is. The ramp is
- *         in the union of the modes' ranges; each voice clamps it to its own mode's (T: to 0.5 mA in the plugin).
- *   Mode  set_mode() is read once per block. A switch installs the idle voice at the new mode and the current bias
- *         (StageT::install_line: a pack copy and exact(), bounded), runs it for LIVE_WARM_S on the live input at zero
- *         weight (its resampler and valve states fill from rest), then crossfades the two voices linearly over
- *         LIVE_FADE_S; afterwards the old voice stops. A mode change during a switch waits for it to finish. Twice the
- *         CPU while switching (30 ms).
- *   Filter set_lpf() goes to both voices (StageT's 15 ms crossfade, #103).
+ *         pack per internal sample along the mode's BiasLine (no build_pack, no matrix inversion, no lock, no
+ *         allocation), and lands on the exact pack (BiasLine::exact). A new target re-plans the ramp from where it is.
+ *         The ramp is in the union of the modes' ranges; the voice clamps it to its mode's (T: to 0.5 mA in the plugin).
+ *   Mode  set_mode() is read once per block. A switch: fade-out (the old mode into the bridge), bridge (the voice
+ *         installed at the new mode and the current bias, StageT::install_line: a pack copy and exact(), bounded; its
+ *         output discarded), fade-in (the bridge into the new mode); see LIVE_* above. Never more than one voice: the
+ *         CPU of a switch is the stage's, plus the bridge (a delay-line read and a multiply). A mode change during a
+ *         switch waits for it to finish.
+ *   Filter set_lpf() goes to the voice (StageT's 15 ms crossfade, #103).
  * Every step happens at a base sample of the stream, never at a block boundary of the host's choosing, so the output
  * is the same for any block size when the targets change at a sample common to the block sizes. */
 template <int MaxOs> class LiveStageT {
 public:
     using Voice = StageT<MaxOs>;
     static constexpr int SUB = 64;       // processing sub-block (scratch buffers live in the object)
+    static constexpr int RING = 512;     // input delay line for the bridge: > the stage's latency (at most 130 base samples)
 
     // ---- non-RT, never concurrently with process() ------------------------------------------------------------
     /* Run `start` (an exact pack: build_pack at the mode and bias, at lines' internal rate) on lines, which must stay
      * alive and unchanged while this stage runs. The bias target starts at start.bias_ma, the mode target at
-     * start.mode. Times in seconds (non-finite or negative: 0; the ramp and fade at least one sample). */
+     * start.mode. Times in seconds (non-finite or negative: 0; the ramp and both fades at least one sample). */
     Status prepare(double fs_base, int os, const Lines& lines, const Pack& start, Lpf lpf = Lpf::off,
-                   const FirDesign& fir = DEFAULT_FIR, double ramp_s = LIVE_RAMP_S, double warm_s = LIVE_WARM_S,
-                   double fade_s = LIVE_FADE_S) {
+                   const FirDesign& fir = DEFAULT_FIR, double ramp_s = LIVE_RAMP_S, double out_s = LIVE_OUT_S,
+                   double bridge_s = LIVE_BRIDGE_S, double in_s = LIVE_IN_S) {
         prepared_ = false;
         if (!lines.ok || int(start.mode) > 2) return Status::bad_argument;
-        for (Voice& v : voice_) {
-            const Status st = v.prepare_pack(fs_base, os, start, lpf, fir);
-            if (st != Status::ok) return st;
-            if (!v.attach_line(&lines.line[int(start.mode)])) return Status::bad_argument;
-        }
+        Status st = voice_.prepare_pack(fs_base, os, start, lpf, fir);
+        if (st != Status::ok) return st;
+        if (!voice_.attach_line(&lines.line[int(start.mode)]) || voice_.latency_samples() >= RING)
+            return Status::bad_argument;
         lines_ = &lines;
         auto len = [&](double s, int min) {
             const double n = s > 0.0 && std::isfinite(s) ? std::nearbyint(s * fs_base) : 0.0;
             return n < double(min) ? min : (n > 1e9 ? 1000000000 : int(n));
         };
         ramp_len_ = len(ramp_s, 1);
-        warm_len_ = len(warm_s, 0);
-        fade_len_ = len(fade_s, 1);
+        out_len_ = len(out_s, 1);
+        bridge_len_ = len(bridge_s, 0);
+        in_len_ = len(in_s, 1);
+        ls_a_ = std::exp(-1.0 / (LIVE_LS_S * fs_base));
+        lat_ = voice_.latency_samples();
         bias_t_.store(start.bias_ma, std::memory_order_relaxed);
         mode_t_.store(std::uint8_t(start.mode), std::memory_order_relaxed);
         lpf_t_.store(std::uint8_t(lpf), std::memory_order_relaxed);
-        cur_ = 0;
-        phase_ = Phase::idle;
         b_ = b_tgt_ = seen_b_ = start.bias_ma;
         b_left_ = 0;
         want_ = seen_mode_ = start.mode;
         failed_ = false;
         retired_nonconv_ = switches_ = switch_failures_ = 0;
         prepared_ = true;
+        clear_switch();
         return Status::ok;
     }
 
@@ -1761,35 +1768,36 @@ public:
     void set_bias(double ma) { if (std::isfinite(ma)) bias_t_.store(ma, std::memory_order_relaxed); }   // mA
     void set_mode(Mode m) { if (int(m) <= 2) mode_t_.store(std::uint8_t(m), std::memory_order_relaxed); }
     void set_lpf(Lpf p) { lpf_t_.store(std::uint8_t(p), std::memory_order_relaxed); }
-    void set_drive(double g) { for (Voice& v : voice_) v.set_drive(g); }
-    void set_output(double g) { for (Voice& v : voice_) v.set_output(g); }
+    // linear gains before / after the stage (non-finite ignored); the bridge uses the same drive
+    void set_drive(double g) { if (std::isfinite(g)) { drive_t_.store(g, std::memory_order_relaxed); voice_.set_drive(g); } }
+    void set_output(double g) { voice_.set_output(g); }
 
     // ---- audio thread -----------------------------------------------------------------------------------------
-    // Settle: the bias jumps to its target, a switch in progress completes, the mode target is taken, and the voice
-    // in charge goes to its operating point (StageT::reset: stats cleared). The pack is rebuilt only if mode or bias
-    // changed (so a stage reset at its prepared setting runs the prepared, exact pack).
+    // Settle: the bias jumps to its target, a switch in progress ends, the mode target is taken, and the voice goes to
+    // its operating point (StageT::reset: stats cleared). The pack is rebuilt only if mode or bias changed (so a stage
+    // reset at its prepared setting runs the prepared, exact pack). The bridge's delay line and gain are cleared.
     void reset() noexcept {
         if (!prepared_) return;
         read_targets();
         b_ = b_tgt_;
         b_left_ = 0;
-        if (phase_ != Phase::idle) { cur_ ^= 1; phase_ = Phase::idle; }
-        Voice& v = voice_[cur_];
         const BiasLine& l = lines_->line[int(want_)];
-        if (v.pack().mode != want_ || v.line_bias() != l.clamp(b_) || !v.line_exact()) {
-            if (!v.install_line(l, b_)) { ++switch_failures_; v.reset(); }
+        if (voice_.pack().mode != want_ || voice_.line_bias() != l.clamp(b_) || !voice_.line_exact()) {
+            if (!voice_.install_line(l, b_)) { ++switch_failures_; voice_.reset(); }
         } else {
-            v.reset();
+            voice_.reset();
         }
         retired_nonconv_ = 0;
-        voice_[cur_ ^ 1].reset();
+        clear_switch();
     }
     void process(const double* in, double* out, std::size_t n) noexcept {
         dkcore::ScopedFlushDenormals ftz;
         if (!prepared_) { for (std::size_t i = 0; i < n; ++i) out[i] = 0.0; return; }
         read_targets();
+        constexpr std::uint32_t mask = RING - 1;
+        static_assert((RING & (RING - 1)) == 0, "the bridge's ring is a power of two");
         for (std::size_t off = 0; off < n;) {
-            if (phase_ == Phase::idle && want_ != voice_[cur_].pack().mode && !failed_) start_switch();
+            if (phase_ == Phase::idle && want_ != voice_.pack().mode && !failed_) start_switch();
             std::size_t len = n - off < std::size_t(SUB) ? n - off : std::size_t(SUB);
             if (phase_ != Phase::idle && std::size_t(left_) < len) len = std::size_t(left_);
             const double* bp = nullptr;
@@ -1804,27 +1812,39 @@ public:
                 }
                 bp = bias_;
             }
-            Voice& a = voice_[cur_];
-            if (phase_ == Phase::idle) {
-                a.process_line(in + off, out + off, len, bp, b_start);
-            } else {
-                Voice& b = voice_[cur_ ^ 1];
-                a.process_line(in + off, ya_, len, bp, b_start);
-                b.process_line(in + off, yb_, len, bp, b_start);
-                if (phase_ == Phase::warm) {
-                    for (std::size_t i = 0; i < len; ++i) out[off + i] = ya_[i];
-                } else {
-                    const int k0 = fade_len_ - left_;
-                    for (std::size_t i = 0; i < len; ++i) {
-                        const double w = double(k0 + int(i) + 1) / double(fade_len_);
-                        out[off + i] = (1.0 - w) * ya_[i] + w * yb_[i];
-                    }
+            // the driven input into the bridge's delay line (read first: in and out may alias), then the voice
+            for (std::size_t i = 0; i < len; ++i) {
+                const double x = drive_ * in[off + i];
+                ring_[(pos_ + std::uint32_t(i)) & mask] = std::isfinite(x) ? x : 0.0;
+            }
+            voice_.process_line(in + off, y_, len, bp, b_start);
+            for (std::size_t i = 0; i < len; ++i) {
+                const double xd = ring_[(pos_ + std::uint32_t(i) - std::uint32_t(lat_)) & mask], y = y_[i];
+                switch (phase_) {
+                case Phase::idle:                       // the bridge's gain, tracked: leaky least squares of y on xd
+                    sxy_ = ls_a_ * sxy_ + y * xd;
+                    sxx_ = ls_a_ * sxx_ + xd * xd;
+                    out[off + i] = y;
+                    break;
+                case Phase::fade_out: {
+                    const double w = double(out_len_ - left_ + int(i) + 1) / double(out_len_);
+                    out[off + i] = (1.0 - w) * y + w * g_ * xd;
+                    break;
                 }
+                case Phase::bridge:
+                    out[off + i] = g_ * xd;
+                    break;
+                case Phase::fade_in: {
+                    const double w = double(in_len_ - left_ + int(i) + 1) / double(in_len_);
+                    out[off + i] = (1.0 - w) * g_ * xd + w * y;
+                    break;
+                }
+                }
+            }
+            pos_ = (pos_ + std::uint32_t(len)) & mask;
+            if (phase_ != Phase::idle) {
                 left_ -= int(len);
-                if (left_ == 0) {
-                    if (phase_ == Phase::warm) { phase_ = Phase::fade; left_ = fade_len_; }
-                    else { cur_ ^= 1; phase_ = Phase::idle; ++switches_; }
-                }
+                if (left_ == 0) next_phase();
             }
             off += len;
         }
@@ -1832,29 +1852,27 @@ public:
 
     // ---- state (audio thread, or while stopped) -----------------------------------------------------------------
     bool prepared() const { return prepared_; }
-    const Voice& voice() const { return voice_[cur_]; }          // the voice in charge (the old one until a fade ends)
-    const Voice& voice(int k) const { return voice_[k & 1]; }
-    int current() const { return cur_; }
-    Mode mode() const { return voice_[cur_].pack().mode; }
-    double bias() const { return voice_[cur_].line_bias(); }     // mA, the voice in charge's (clamped to its mode)
-    double bias_ramp() const { return b_; }                      // the ramp's position (unclamped), mA
+    const Voice& voice() const { return voice_; }
+    Mode mode() const { return voice_.pack().mode; }          // the voice's: the old mode until its fade-out ends
+    double bias() const { return voice_.line_bias(); }        // mA, the voice's (clamped to its mode)
+    double bias_ramp() const { return b_; }                   // the ramp's position (unclamped), mA
     bool bias_moving() const { return b_left_ > 0; }
     bool switching() const { return phase_ != Phase::idle; }
-    bool supported() const { return voice_[cur_].pack().supported; }
-    int latency_samples() const { return voice_[0].latency_samples(); }
-    int oversampling() const { return voice_[0].oversampling(); }
+    bool supported() const { return voice_.pack().supported; }
+    double bridge_gain() const { return g_; }                 // the bridge's gain (of the last switch)
+    int latency_samples() const { return voice_.latency_samples(); }
+    int oversampling() const { return voice_.oversampling(); }
     int ramp_samples() const { return ramp_len_; }
-    int warm_samples() const { return warm_len_; }
-    int fade_samples() const { return fade_len_; }
+    int fade_out_samples() const { return out_len_; }
+    int bridge_samples() const { return bridge_len_; }
+    int fade_in_samples() const { return in_len_; }
     std::uint64_t switches() const { return switches_; }
     std::uint64_t switch_failures() const { return switch_failures_; }
-    // non-converged samples since reset(), over both voices (a voice's count is kept when it is re-installed)
-    std::uint64_t nonconverged() const {
-        return retired_nonconv_ + voice_[0].stats().nonconverged + voice_[1].stats().nonconverged;
-    }
+    // non-converged samples since reset() (the voice's count is kept when it is re-installed at a new mode)
+    std::uint64_t nonconverged() const { return retired_nonconv_ + voice_.stats().nonconverged; }
 
 private:
-    enum class Phase : std::uint8_t { idle, warm, fade };
+    enum class Phase : std::uint8_t { idle, fade_out, bridge, fade_in };
     void read_targets() noexcept {
         const double t = bias_t_.load(std::memory_order_relaxed);
         if (t != seen_b_) {
@@ -1864,41 +1882,69 @@ private:
                 b_tgt_ = b;
                 b_left_ = ramp_len_;
                 b_step_ = (b - b_) / double(b_left_);
-                voice_[cur_].line_plan(b);
-                if (phase_ != Phase::idle) voice_[cur_ ^ 1].line_plan(b);
+                voice_.line_plan(b);
             }
         }
         const Mode m = Mode(mode_t_.load(std::memory_order_relaxed));
         if (m != seen_mode_) { seen_mode_ = m; failed_ = false; }
         want_ = m;
-        const Lpf f = Lpf(lpf_t_.load(std::memory_order_relaxed));
-        for (Voice& v : voice_) v.set_lpf(f);
+        voice_.set_lpf(Lpf(lpf_t_.load(std::memory_order_relaxed)));
+        drive_ = drive_t_.load(std::memory_order_relaxed);
     }
+    void clear_switch() noexcept {
+        phase_ = Phase::idle;
+        left_ = 0;
+        pos_ = 0;
+        for (double& v : ring_) v = 0.0;
+        sxy_ = sxx_ = g_ = 0.0;
+    }
+    // freeze the bridge's gain and start the fade-out (the old mode keeps running)
     void start_switch() noexcept {
-        Voice& b = voice_[cur_ ^ 1];
-        retired_nonconv_ += b.stats().nonconverged;
-        if (!b.install_line(lines_->line[int(want_)], b_)) { failed_ = true; ++switch_failures_; return; }
-        if (b_left_ > 0) b.line_plan(b_tgt_);
-        phase_ = warm_len_ > 0 ? Phase::warm : Phase::fade;
-        left_ = warm_len_ > 0 ? warm_len_ : fade_len_;
+        const double g = sxx_ > 0.0 ? sxy_ / sxx_ : 0.0;
+        g_ = std::isfinite(g) ? g : 0.0;
+        phase_ = Phase::fade_out;
+        left_ = out_len_;
+    }
+    void next_phase() noexcept {
+        if (phase_ == Phase::fade_out) {
+            // the old mode is out: the same voice at the new mode, at the current bias (and its ramp, if one runs)
+            retired_nonconv_ += voice_.stats().nonconverged;
+            if (!voice_.install_line(lines_->line[int(want_)], b_)) {
+                // not seen: keep the old mode and fade it back in from the bridge; not retried until the target changes
+                failed_ = true;
+                ++switch_failures_;
+            } else if (b_left_ > 0) {
+                voice_.line_plan(b_tgt_);
+            }
+            phase_ = bridge_len_ > 0 ? Phase::bridge : Phase::fade_in;
+            left_ = bridge_len_ > 0 ? bridge_len_ : in_len_;
+        } else if (phase_ == Phase::bridge) {
+            phase_ = Phase::fade_in;
+            left_ = in_len_;
+        } else {
+            phase_ = Phase::idle;
+            left_ = 0;
+            if (!failed_) ++switches_;
+        }
     }
 
-    Voice voice_[2];
+    Voice voice_;
     const Lines* lines_ = nullptr;
     bool prepared_ = false;
     // audio-thread state
-    int cur_ = 0;
     Phase phase_ = Phase::idle;
-    int left_ = 0;                                  // samples left in the warm / fade phase
-    int ramp_len_ = 1, warm_len_ = 0, fade_len_ = 1;
+    int left_ = 0;                                  // samples left in the current switch phase
+    int ramp_len_ = 1, out_len_ = 1, bridge_len_ = 0, in_len_ = 1, lat_ = 0;
     double b_ = 0.0, b_tgt_ = 0.0, b_step_ = 0.0, seen_b_ = 0.0;   // the bias ramp (mA)
     int b_left_ = 0;
     Mode want_ = Mode::P1, seen_mode_ = Mode::P1;
     bool failed_ = false;                           // the last install of want_ failed: not retried until it changes
     std::uint64_t retired_nonconv_ = 0, switches_ = 0, switch_failures_ = 0;
-    double bias_[SUB] = {}, ya_[SUB] = {}, yb_[SUB] = {};
+    double drive_ = 1.0, ls_a_ = 0.0, sxy_ = 0.0, sxx_ = 0.0, g_ = 0.0;   // the bridge's drive and gain
+    std::uint32_t pos_ = 0;
+    double bias_[SUB] = {}, y_[SUB] = {}, ring_[RING] = {};
     // shared
-    std::atomic<double> bias_t_{BIAS_MA};
+    std::atomic<double> bias_t_{BIAS_MA}, drive_t_{1.0};
     std::atomic<std::uint8_t> mode_t_{0}, lpf_t_{0};
 };
 using LiveStage = LiveStageT<dkcore::MAX_OS>;

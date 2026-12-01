@@ -4,7 +4,7 @@
  *
  *   test_live_6as6            every check, standard 8x at 48 kHz; one JSON line of metrics; exit 1 on any failure
  *   test_live_6as6 --hq       the same moves and switches at hq 16x too (slower; for the results file)
- *   test_live_6as6 --options  also the option sweep of the switch timing (warm-up and fade lengths), printed
+ *   test_live_6as6 --options  also the option sweep of the switch timing (fade-out, bridge and fade-in), printed
  *   test_live_6as6 --options-only   only that sweep (standard)
  *
  * The checks:
@@ -14,10 +14,10 @@
  *   3. fast full-range bias moves (P1 0.1 <-> 0.6, T 0.1 <-> 0.5, P2 0.1 <-> 0.6 mA, 20 ms) in silence and under a
  *      1 V and an 8 V 220 Hz sine: worst step against a continuous reference (an exact pack at every internal sample),
  *      against the unsmoothed swap (one exact pack adopted at the block boundary);
- *   4. mode switches (all six ordered pairs): worst step against the ideal crossfade of the two modes each run
- *      continuously from the start ("always running"; asserted in silence and at 1 V, reported at 8 V where the new
- *      mode's own settling dominates), and against the crossfade to the new mode started at the switch (what the switch
- *      itself adds; asserted everywhere), beside the hard switch and the engine's pre-#115 5 ms fade-out / fade-in;
+ *   4. mode switches (all six ordered pairs), one voice: worst step against the ideal crossfade of the two modes each
+ *      run continuously from the start ("always running"; asserted in silence with #73's limit and at 1 V with the
+ *      switch's own loosened limit, reported at 8 V where the new mode's own settling dominates), beside the hard
+ *      switch and the engine's pre-#115 5 ms fade-out / fade-in;
  *   5. filter switches: worst step against the ideal crossfade at the internal rate, beside the hard switch;
  *   6. block-size invariance (16 / 64 / 512, bit for bit) with bias, mode and filter all moving;
  *   7. NaN / inf audio and out-of-range targets during a switch and a ramp;
@@ -47,6 +47,16 @@ using liveref::settings_of;
 static const double LIMIT_STEP_SILENCE = 3e-4;   // V
 static const double LIMIT_STEP_SINE = 2e-2;      // V
 static const double MIN_STEP_REDUCTION = 200.0;
+/* The mode switch's own limits (Michael, PR #161, 1 Dec 2026, decision map-161-one-voice-switch-loosen-73: "loosen the
+ * constraint for switching and switch with one voice"); RESULTS-smoothing-6as6.md, "Mode".
+ *   LIMIT_SWITCH_STEP_SINE  0.5 V. The one-voice switch was reported at 0.023-0.23 V worst step at 1 V against "always
+ *                           running": 0.5 V covers that with a 2.2x margin (this branch's defaults measure 0.024-0.132 V
+ *                           over every pair, both biases, standard and hq: 3.8x).
+ *   MIN_SWITCH_REDUCTION_HARD  2x: every switch with a sine still beats the hard switch (measured minimum 3.17x, P2 -> P1
+ *                           at 0.45 mA; margin 1.6x). #73's 200x is for a continuous move, not a discrete one.
+ * Silence keeps #73's LIMIT_STEP_SILENCE and 200x. Bias moves and filter changes keep every #73 limit unchanged. */
+static const double LIMIT_SWITCH_STEP_SINE = 0.5;   // V
+static const double MIN_SWITCH_REDUCTION_HARD = 2.0;
 // the 6AS6 core's own tolerances (cpp/test_core_6as6.cpp): matrices / op point, and a stage on a C++-built pack
 static const double TOL_COEF = 1e-10;
 static const double TOL_BUILT_ABS = 1e-5;        // V
@@ -105,13 +115,14 @@ struct Bench {
     }
 };
 
+struct SwitchTimes { double out = LIVE_OUT_S, bridge = LIVE_BRIDGE_S, in = LIVE_IN_S; };
 static std::unique_ptr<LiveStage> make_live(const Bench& b, Mode m, double bias, Lpf lpf = Lpf::off,
-                                            double warm = LIVE_WARM_S, double fade = LIVE_FADE_S) {
+                                            const SwitchTimes& t = SwitchTimes{}) {
     // the pack at the bias the mode allows (T: at most 0.5 mA), the target the bias asked for (as the plugin does)
     std::unique_ptr<LiveStage> s(new LiveStage);
     Pack p;
     Status st = build_pack(p, FS * b.q.os, settings_of(m, std::min(bias, hi_of(m)), lpf));
-    if (st == Status::ok) st = s->prepare(FS, b.q.os, *b.lines, p, lpf, DEFAULT_FIR, LIVE_RAMP_S, warm, fade);
+    if (st == Status::ok) st = s->prepare(FS, b.q.os, *b.lines, p, lpf, DEFAULT_FIR, LIVE_RAMP_S, t.out, t.bridge, t.in);
     if (st != Status::ok) check(false, std::string("LiveStage prepare: ") + to_string(st));
     s->set_bias(bias);
     return s;
@@ -276,16 +287,12 @@ static void test_bias_moves(const Bench& b, bool full) {
 }
 
 // ---- 4. mode switches and 5. filter switches ------------------------------------------------------------------
-/* Two references for a mode switch A -> B at N0 (the new mode's fade starts after the warm-up, at N0 + W):
- *   always running  (1 - w) A + w B, A and B each run continuously from the start: the ideal a switch could reach.
- *                   Against it the residual also holds how far the new mode, started at the switch, still is from
- *                   having always run: the circuit's own settling (Cout (Ra + Rl) = 0.127 s, the grid-leak bias on
- *                   Cin with grid current), not a step of the switch. It is small at 1 V and in silence and large at
- *                   8 V; measured separately as "settling" (one mode started at N0 against the same mode always run).
- *   started at N0   (1 - w) A + w B', B' the new mode started from its operating point at N0 on the same input: what
- *                   the switch itself adds (its timing, mixing and the voice it installs), whatever the circuit does.
- * The hard switch (B' from N0, no fade) and the engine's pre-#115 5 ms fade-out / fade-in (to a B' started at the
- * swap) are measured against both. */
+/* The one-voice switch A -> B at N0 (LiveStage: fade-out into the bridge, bridge, fade-in from it; one voice).
+ * Reference, "always running": (1 - w) A + w B, A and B each run continuously from the start, w rising linearly over
+ * the switch's whole span (N0 to the end of the fade-in): the ideal a switch could reach. Against it the residual
+ * holds the bridge (a linear stand-in for 15 ms, so the distortion of both modes is missing there) and, at 8 V, the
+ * new mode's own settling (the circuit's ~0.1 s states start from rest; reported, Michael's decision of 27 Nov 2026).
+ * Beside it: the hard switch (the new mode from rest at N0) and the engine's pre-#115 5 ms fade-out / fade-in. */
 static Vec cold(const Bench& b, Mode m, double bias, Lpf lpf, const Vec& x, std::size_t from) {
     auto s = make_stage(b, m, bias, lpf);
     Vec y(x.size(), 0.0), part(x.begin() + std::ptrdiff_t(from), x.end());
@@ -295,44 +302,34 @@ static Vec cold(const Bench& b, Mode m, double bias, Lpf lpf, const Vec& x, std:
 }
 struct SwitchResult {
     double w, wu, wf, d;          // against "always running": worst step (live, hard, 5 ms fade), max |y - ref| (live)
-    double wc, wuc, wfc;          // against "started at N0": worst step (live, hard, 5 ms fade)
-    double settle_step, settle_end;   // B' against B: worst step after the fade, max |B' - B| over the last 50 ms
+    double g;                     // the bridge's gain
 };
-static SwitchResult mode_switch(const Bench& b, Mode ma, Mode mb, double bias, double amp, double warm, double fade,
-                                std::size_t n0 = N0) {
-    const std::size_t L = n0 + (NS - N0);
-    const Vec x = sine(amp, 220.0, L);
-    auto live = make_live(b, ma, bias, Lpf::off, warm, fade);
-    const Vec y = run(*live, x, 64, [&](std::size_t i) { if (i == n0) live->set_mode(mb); });
+static SwitchResult mode_switch(const Bench& b, Mode ma, Mode mb, double bias, double amp,
+                                const SwitchTimes& t = SwitchTimes{}) {
+    const Vec x = sine(amp);
+    auto live = make_live(b, ma, bias, Lpf::off, t);
+    const Vec y = run(*live, x, 64, [&](std::size_t i) { if (i == N0) live->set_mode(mb); });
     auto sa = make_stage(b, ma, bias);
     auto sb = make_stage(b, mb, bias);
     const Vec ya = run(*sa, x, 64), yb = run(*sb, x, 64);
-    const std::size_t start = n0 + std::size_t(live->warm_samples());
-    const int F = live->fade_samples();
-    const Vec ref = liveref::crossfade(ya, yb, start, F);
-    const Vec yc = cold(b, mb, bias, Lpf::off, x, n0);              // B', started at n0
-    const Vec refc = liveref::crossfade(ya, yc, start, F);
-    Vec hard(L), fadeio(L);
+    const int span = live->fade_out_samples() + live->bridge_samples() + live->fade_in_samples();
+    const Vec ref = liveref::crossfade(ya, yb, N0, span);
+    Vec hard(NS), fadeio(NS);
     const std::size_t f5 = std::size_t(std::nearbyint(0.005 * FS));
-    const Vec yc5 = cold(b, mb, bias, Lpf::off, x, n0 + f5);
-    for (std::size_t i = 0; i < L; ++i) {
-        hard[i] = i < n0 ? ya[i] : yc[i];
-        if (i < n0) fadeio[i] = ya[i];
-        else if (i < n0 + f5) fadeio[i] = ya[i] * (1.0 - double(i - n0 + 1) / double(f5));
-        else fadeio[i] = yc5[i] * std::min(1.0, double(i - n0 - f5 + 1) / double(f5));
+    const Vec yc = cold(b, mb, bias, Lpf::off, x, N0), yc5 = cold(b, mb, bias, Lpf::off, x, N0 + f5);
+    for (std::size_t i = 0; i < NS; ++i) {
+        hard[i] = i < N0 ? ya[i] : yc[i];
+        if (i < N0) fadeio[i] = ya[i];
+        else if (i < N0 + f5) fadeio[i] = ya[i] * (1.0 - double(i - N0 + 1) / double(f5));
+        else fadeio[i] = yc5[i] * std::min(1.0, double(i - N0 - f5 + 1) / double(f5));
     }
-    const std::size_t from = n0 - 64, after = start + std::size_t(F);
-    SwitchResult r{};
-    r.w = worst_step(y, ref, from); r.wu = worst_step(hard, ref, from); r.wf = worst_step(fadeio, ref, from);
-    r.d = maxdiff(y, ref, n0);
-    r.wc = worst_step(y, refc, from); r.wuc = worst_step(hard, refc, from); r.wfc = worst_step(fadeio, refc, from);
-    r.settle_step = worst_step(yc, yb, after);
-    r.settle_end = maxdiff(yc, yb, L - std::size_t(0.05 * FS));
-    return r;
+    const std::size_t from = N0 - 64;
+    return {worst_step(y, ref, from), worst_step(hard, ref, from), worst_step(fadeio, ref, from), maxdiff(y, ref, N0),
+            live->bridge_gain()};
 }
 static void test_mode_switches(const Bench& b, bool full) {
     const std::string qn = b.q.os == 8 ? "standard" : "hq";
-    double ws_sil = 0.0, ws_1 = 0.0, ws_8 = 0.0, wc_max = 0.0, red = 1e300, red_f = 1e300, md = 0.0, st8 = 0.0, se8 = 0.0;
+    double ws_sil = 0.0, ws_1 = 0.0, ws_8 = 0.0, red = 1e300, red_f = 1e300, md = 0.0;
     const Mode modes[3] = {Mode::P1, Mode::T, Mode::P2};
     for (Mode ma : modes)
         for (Mode mb : modes) {
@@ -340,46 +337,39 @@ static void test_mode_switches(const Bench& b, bool full) {
             for (double bias : {0.45, 0.6}) {
                 if (!full && bias == 0.6 && ma != Mode::T && mb != Mode::T) continue;   // 0.6: where T's cap differs
                 for (double amp : {0.0, 1.0, 8.0}) {
-                    const SwitchResult r = mode_switch(b, ma, mb, bias, amp, LIVE_WARM_S, LIVE_FADE_S);
-                    const double lim = amp == 0.0 ? LIMIT_STEP_SILENCE : LIMIT_STEP_SINE;
-                    const std::string name = qn + " mode " + to_string(ma) + " -> " + to_string(mb) + fmt(" at %.2f mA, %.0f V sine", bias, amp);
-                    wc_max = std::max(wc_max, r.wc);
-                    // the switch itself, every signal: against "started at N0", the #73 limits, and it beats both baselines
-                    const bool red_c = r.wuc <= lim ? true : r.wuc / std::max(r.wc, 1e-300) >= MIN_STEP_REDUCTION;
-                    check(r.wc <= lim && red_c,
-                          name + fmt(": the switch itself (vs the new mode started at the switch): worst step %.3g V (limit "
-                                     "%.0e); hard switch %.3g V, 5 ms fade out/in %.3g V", r.wc, lim, r.wuc, r.wfc));
+                    const SwitchResult r = mode_switch(b, ma, mb, bias, amp);
+                    const std::string name = qn + " mode " + to_string(ma) + " -> " + to_string(mb) +
+                                             fmt(" at %.2f mA, %.0f V sine", bias, amp);
                     if (amp == 8.0) {
-                        // reported, not asserted: the new mode's settling dominates (see the comment above)
+                        // reported, not asserted (the new mode's settling at 8 V; Michael, 27 Nov 2026)
                         ws_8 = std::max(ws_8, r.w);
-                        st8 = std::max(st8, r.settle_step);
-                        se8 = std::max(se8, r.settle_end);
                         std::printf("info  %s: vs always running: worst step %.3g V, max|y-ref| %.3g V (hard switch %.3g V, "
-                                    "5 ms fade %.3g V); settling of the new mode alone: worst step %.3g V after the fade, "
-                                    "%.3g V in the last 50 ms\n", name.c_str(), r.w, r.d, r.wu, r.wf, r.settle_step, r.settle_end);
+                                    "5 ms fade %.3g V); bridge gain %.3g\n", name.c_str(), r.w, r.d, r.wu, r.wf, r.g);
                         continue;
                     }
+                    const double lim = amp == 0.0 ? LIMIT_STEP_SILENCE : LIMIT_SWITCH_STEP_SINE;
+                    const double min_red = amp == 0.0 ? MIN_STEP_REDUCTION : MIN_SWITCH_REDUCTION_HARD;
                     (amp == 0.0 ? ws_sil : ws_1) = std::max(amp == 0.0 ? ws_sil : ws_1, r.w);
-                    if (r.wu > lim) red = std::min(red, r.wu / std::max(r.w, 1e-300));
-                    if (r.wf > lim) red_f = std::min(red_f, r.wf / std::max(r.w, 1e-300));
+                    if (r.wu > lim || amp > 0.0) red = std::min(red, r.wu / std::max(r.w, 1e-300));
+                    if (r.wf > lim || amp > 0.0) red_f = std::min(red_f, r.wf / std::max(r.w, 1e-300));
                     md = std::max(md, r.d);
-                    const bool reduced = r.wu <= lim ? true : r.wu / std::max(r.w, 1e-300) >= MIN_STEP_REDUCTION;
+                    // in silence the reduction is required only where the hard switch itself steps over the limit
+                    const bool reduced = amp == 0.0 && r.wu <= lim ? true : r.wu / std::max(r.w, 1e-300) >= min_red;
                     check(r.w <= lim && reduced,
-                          name + fmt(": vs always running: worst step %.3g V (limit %.0e)", r.w, lim) + fmt(", max|y-ref| %.3g V; ", r.d) +
-                              fmt("hard switch %.3g V (%.0fx), 5 ms fade out/in %.3g V (%.0fx)", r.wu,
-                                  r.wu / std::max(r.w, 1e-300), r.wf, r.wf / std::max(r.w, 1e-300)));
+                          name + fmt(": vs always running: worst step %.3g V (limit %.3g)", r.w, lim) +
+                              fmt(", max|y-ref| %.3g V; ", r.d) +
+                              fmt("hard switch %.3g V (%.1fx, need %.0fx), 5 ms fade out/in %.3g V (%.1fx)", r.wu,
+                                  r.wu / std::max(r.w, 1e-300), min_red, r.wf, r.wf / std::max(r.w, 1e-300)) +
+                              fmt("; bridge gain %.3g", r.g));
                 }
             }
         }
     metric("mode_step_silence_" + qn, ws_sil);
     metric("mode_step_1V_" + qn, ws_1);
     metric("mode_step_8V_vs_always_running_" + qn, ws_8);
-    metric("mode_step_switch_itself_" + qn, wc_max);
     metric("mode_step_reduction_min_" + qn, red);
     metric("mode_step_reduction_vs_fadeio_min_" + qn, red_f);
     metric("mode_maxdiff_1V_vs_always_running_" + qn, md);
-    metric("mode_settling_step_8V_" + qn, st8);
-    metric("mode_settling_last50ms_8V_" + qn, se8);
 }
 static void test_filter_switches(const Bench& b) {
     const char* qn = b.q.os == 8 ? "standard" : "hq";
@@ -431,21 +421,23 @@ static void test_filter_switches(const Bench& b) {
 
 // ---- option sweep: the switch timing --------------------------------------------------------------------------
 static void option_sweep(const Bench& b) {
-    std::printf("option sweep (%s): mode switches P1 <-> T, P1 <-> P2, T <-> P2 at 0.45 mA, against always running; V\n",
-                b.q.os == 8 ? "standard" : "hq");
-    for (std::size_t n0 : {N0, std::size_t(48000)})
-        for (double warm : {0.0, 0.005, 0.010, 0.020, 0.050, 0.100})
-            for (double fade : {0.010, 0.020, 0.040}) {
-                double w8 = 0.0, w1 = 0.0, d8 = 0.0;
+    std::printf("option sweep (%s): one-voice mode switches P1 <-> T, P1 <-> P2, T <-> P2 at 0.45 mA, against always "
+                "running; V\n", b.q.os == 8 ? "standard" : "hq");
+    for (double out : {0.0025, 0.005, 0.010})
+        for (double bridge : {0.0, 0.005, 0.010})
+            for (double in : {0.005, 0.010, 0.020}) {
+                double w1 = 0.0, w8 = 0.0, r1 = 1e300;
                 for (auto pr : {std::make_pair(Mode::P1, Mode::T), std::make_pair(Mode::T, Mode::P1),
                                 std::make_pair(Mode::P1, Mode::P2), std::make_pair(Mode::P2, Mode::P1),
                                 std::make_pair(Mode::T, Mode::P2), std::make_pair(Mode::P2, Mode::T)}) {
-                    const SwitchResult r8 = mode_switch(b, pr.first, pr.second, 0.45, 8.0, warm, fade, n0);
-                    const SwitchResult r1 = mode_switch(b, pr.first, pr.second, 0.45, 1.0, warm, fade, n0);
-                    w8 = std::max(w8, r8.w); w1 = std::max(w1, r1.w); d8 = std::max(d8, r8.d);
+                    SwitchTimes t;
+                    t.out = out; t.bridge = bridge; t.in = in;
+                    const SwitchResult a1 = mode_switch(b, pr.first, pr.second, 0.45, 1.0, t);
+                    const SwitchResult a8 = mode_switch(b, pr.first, pr.second, 0.45, 8.0, t);
+                    w1 = std::max(w1, a1.w); w8 = std::max(w8, a8.w); r1 = std::min(r1, a1.wu / std::max(a1.w, 1e-300));
                 }
-                std::printf("  switch at %4.2f s, warm %5.1f ms, fade %5.1f ms: worst step 1 V %.3g, 8 V %.3g; max|y-ref| 8 V %.3g\n",
-                            double(n0) / FS, 1e3 * warm, 1e3 * fade, w1, w8, d8);
+                std::printf("  out %4.1f ms, bridge %4.1f ms, in %4.1f ms: worst step 1 V %.3g (min %.1fx below hard), 8 V %.3g\n",
+                            1e3 * out, 1e3 * bridge, 1e3 * in, w1, r1, w8);
                 std::fflush(stdout);
             }
 }

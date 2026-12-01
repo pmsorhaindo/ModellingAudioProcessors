@@ -24,8 +24,9 @@
  * Applied live by the audio thread, once per chunk, without the worker: Drive, Output, Bypass (both paths), the
  * 12AX7 Bias (StereoStage::set_bias, the core's 20 ms ramp, #73), and on the 6AS6 path (#115, dk6as6::LiveStage) the
  * Bias (a 20 ms ramp along the mode's bias line, one exact pack per internal sample, no matrix build), the Mode (a
- * 30 ms switch: the new mode's voice warms up for 10 ms on the live input, then a 20 ms crossfade) and the Filter
- * (the core's 15 ms crossfade, #103). Method and measurements: prototypes/fullstage/cpp/RESULTS-smoothing-6as6.md.
+ * 27.5 ms one-voice switch: 2.5 ms fade-out into a linear stand-in, 5 ms with the voice re-installed at the new mode
+ * behind it, 20 ms fade-in; never two voices) and the Filter (the core's 15 ms crossfade, #103). Method and
+ * measurements: prototypes/fullstage/cpp/RESULTS-smoothing-6as6.md.
  *
  * Drive and Output: linear ramps over 20 ms in the wrapper, applied per sample at the host rate. Drive is applied to
  * the input before the stage, so before its upsampler (the drive-aliasing check in tests/smoothing_test.cpp). The
@@ -166,7 +167,7 @@ private:
     struct Slot {
         dkcore::StereoStage tri;                        // 12AX7, both channels
         dk6as6::Lines lines6;                           // 6AS6: the three modes' bias lines, shared by both channels
-        dk6as6::LiveStage pen[kMaxChannels];            // 6AS6, one per channel (#115: live bias and mode)
+        dk6as6::LiveStage pen[kMaxChannels];            // 6AS6, one per channel (#115: live bias and mode, one voice)
         Config cfg;
         int latency = 0;
         bool experimental = false;
