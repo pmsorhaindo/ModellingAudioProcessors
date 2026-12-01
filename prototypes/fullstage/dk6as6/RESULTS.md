@@ -178,7 +178,9 @@ same analyses as #26 (.op; .ac 1 Hz–100 kHz + 20 Hz / 20 kHz edges; 1 kHz sine
 added for #110) and
 `reference_r51_0.45mA.json` (the #51 fit, for `compare_fits`). Each records its bias and Rk; the tests check that the
 DK stage still solves the same Rk (1e-9). Each is one uninterrupted `run_refs.py` run with conda-forge `ngspice=41`
-(osx-64 build, under Rosetta on Apple silicon; `NGSPICE=...`). The valve subckts `models/6as6_{dual,r51}.inc` are
+(osx-64 build, under Rosetta on Apple silicon; `NGSPICE=...`). Since #126 the default on Apple silicon is a native arm64
+ngspice 41, which reproduces the four P1 references within ≤ 2.9e-6 dB above −90 dBc, bit-identical op points
+and AC, and every burst metric ≥ 3.2e4 below its `CRIT` limit (`spice/README.md`, *Native arm64 ngspice*). The valve subckts `models/6as6_{dual,r51}.inc` are
 generated from `fit_results.json` with the `fit6as6/emit_spice.py` expressions (17-digit parameters and 2/π),
 unchanged from #26 apart from the CG3 placement. `spice6as6/tests/test_netlists_6as6.py` checks every value, the
 topology and P1 wiring, the solver settings, that the committed files are the generated ones, and **evaluates the
