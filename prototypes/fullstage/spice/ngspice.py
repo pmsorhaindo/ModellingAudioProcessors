@@ -8,15 +8,22 @@ Binary: $NGSPICE if set, else default_path():
     then hung, unkillable, for ~2 h (#126, found in #111).
   - anywhere else (Linux, Intel macOS): <prototypes/fullstage>/.ngenv/bin/ngspice, the conda-forge ngspice=41 env of
     spice/README.md, native on those machines.
-An explicit $NGSPICE is used as given; on Apple Silicon an x86_64-only binary warns (RosettaWarning) when it is first
-called, so a Rosetta run is never silent.
+An explicit $NGSPICE is resolved once, as a shell would: a bare name through $PATH, a relative path against the
+current directory (PR #173 review), so the batch calls, the version check and the Rosetta check all use one absolute
+file whatever directory each call runs in. On Apple Silicon an x86_64-only binary is refused if it is the default
+(an x86 build installed in the native prefix) and warns (RosettaWarning) if it was given explicitly, so a Rosetta run
+is never silent.
 
-Calls: call() runs ngspice with a wall-clock timeout (TIMEOUT_S, $NGSPICE_TIMEOUT_S, default 4 h): past it the process
-group is killed (SIGKILL) and reaped with a bounded wait (KILL_WAIT_S), and TimeoutError is raised, so nothing waits
-forever even on a child that does not die (#111, PR #121).
+Calls: call() runs ngspice in its own process group with a wall-clock timeout (TIMEOUT_S, $NGSPICE_TIMEOUT_S, default
+4 h): past it the group is killed (SIGKILL) and reaped with a bounded wait (KILL_WAIT_S), and TimeoutError is raised,
+so nothing waits forever even on a child that does not die (#111, PR #121). An interruption of the caller (Ctrl-C's
+KeyboardInterrupt, any exception while waiting) kills and reaps the group the same way before it propagates: the
+child's own session does not get the terminal's SIGINT (PR #173 review).
 """
+import ctypes
 import os
 import platform
+import shutil
 import signal
 import struct
 import subprocess
@@ -41,20 +48,34 @@ class RosettaWarning(UserWarning):
     """The ngspice in use is an x86_64-only binary on Apple Silicon, so it runs under Rosetta (#126)."""
 
 
+def _hw_arm64():
+    """The kernel's hw.optional.arm64 (1 on Apple Silicon, also for a process under Rosetta), read with
+    sysctlbyname() from libSystem by absolute path: no $PATH lookup (PR #173 review: `sysctl` is in /usr/sbin, often
+    not on PATH). Falls back to /usr/sbin/sysctl; False if neither answers."""
+    try:
+        libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+        val, size = ctypes.c_int(0), ctypes.c_size_t(ctypes.sizeof(ctypes.c_int))
+        if libc.sysctlbyname(b"hw.optional.arm64", ctypes.byref(val), ctypes.byref(size), None,
+                             ctypes.c_size_t(0)) == 0:
+            return val.value == 1
+    except (OSError, AttributeError):
+        pass
+    try:
+        r = subprocess.run(["/usr/sbin/sysctl", "-n", "hw.optional.arm64"], capture_output=True, text=True,
+                           timeout=10, env={})
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.stdout.strip() == "1"
+
+
 def apple_silicon(system=None, machine=None):
     """True on macOS on an arm64 Mac, also when this Python is itself an x86_64 process under Rosetta (then
-    platform.machine() says x86_64 and the sysctl hw.optional.arm64 says 1)."""
+    platform.machine() says x86_64 and hw.optional.arm64 says 1)."""
     system = platform.system() if system is None else system
     machine = platform.machine() if machine is None else machine
     if system != "Darwin":
         return False
-    if machine == "arm64":
-        return True
-    try:
-        r = subprocess.run(["sysctl", "-n", "hw.optional.arm64"], capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return r.stdout.strip() == "1"
+    return machine == "arm64" or _hw_arm64()
 
 
 def default_path(native=None):
@@ -65,10 +86,19 @@ def default_path(native=None):
     return os.path.join(CONDA_ENV, "bin", "ngspice")
 
 
-def path(env=None):
-    """The ngspice binary the runners use: $NGSPICE if set (and not empty), else default_path()."""
+def resolve(name, env=None):
+    """`name` as the absolute file a shell would run: a bare name (no '/') through env's PATH, a relative path against
+    the current directory. A bare name not on PATH is returned unchanged (the call then fails, FileNotFoundError)."""
     env = os.environ if env is None else env
-    return env.get("NGSPICE") or default_path()
+    if os.sep not in name:
+        return shutil.which(name, path=env.get("PATH", os.defpath)) or name
+    return os.path.abspath(name)
+
+
+def path(env=None):
+    """The ngspice binary the runners use: $NGSPICE if set (and not empty, resolve()d), else default_path()."""
+    env = os.environ if env is None else env
+    return resolve(env["NGSPICE"], env) if env.get("NGSPICE") else default_path()
 
 
 def macho_archs(fn):
@@ -110,37 +140,52 @@ _checked = set()
 
 
 def check(fn):
-    """Warn (RosettaWarning) once per binary if `fn` would run under Rosetta."""
+    """Refuse (RuntimeError) the default native path if it holds a binary that would run under Rosetta (an x86 build in
+    NATIVE_PREFIX); warn (RosettaWarning), once per binary, for any other such binary (an explicit NGSPICE)."""
     if fn in _checked:
         return
-    _checked.add(fn)
     if under_rosetta(fn):
+        if os.path.abspath(fn) == default_path(True):
+            raise RuntimeError(f"{fn} is an x86_64-only ngspice in the native default prefix: it would run under "
+                               f"Rosetta (#126). Rebuild it on this Mac with spice/build_ngspice.sh.")
         warnings.warn(f"{fn} is an x86_64-only ngspice and runs under Rosetta on this Apple Silicon Mac: such runs "
                       f"have hung unkillably for hours (#126). Build the native one with spice/build_ngspice.sh "
                       f"(default {default_path(True)}) and unset NGSPICE.", RosettaWarning, stacklevel=3)
+    _checked.add(fn)
 
 
 def call(binary, args, cwd, timeout=None):
     """(returncode, stdout + stderr) of `binary args` run in `cwd`, with a wall-clock limit of `timeout` s (TIMEOUT_S
-    if None): past it the process group is killed, reaped with a bounded wait, and TimeoutError raised."""
+    if None): past it the process group is killed, reaped with a bounded wait, and TimeoutError raised; the same kill
+    and reap if the wait is interrupted (KeyboardInterrupt), which then propagates. `binary` is resolve()d against the
+    caller's directory and PATH, not `cwd`."""
     timeout = TIMEOUT_S if timeout is None else timeout
+    binary = resolve(binary)        # one absolute file for the check and the run, whatever `cwd` is
     check(binary)
     p = subprocess.Popen([binary, *args], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                          start_new_session=True)
     try:
         out, err = p.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        try:
-            os.killpg(p.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        try:
-            p.communicate(timeout=KILL_WAIT_S)
-            reaped = "killed"
-        except subprocess.TimeoutExpired:
-            reaped = f"killed but not reaped after {KILL_WAIT_S:g} s (pid {p.pid})"
-        raise TimeoutError(f"ngspice {' '.join(args)} ran past {timeout:g} s: {reaped}") from None
+        raise TimeoutError(f"ngspice {' '.join(args)} ran past {timeout:g} s: {_kill(p)}") from None
+    except BaseException:          # KeyboardInterrupt (Ctrl-C reaches only our process group), SystemExit, ...
+        _kill(p)
+        raise
     return p.returncode, out + err
+
+
+def _kill(p):
+    """SIGKILL the process group of `p` (start_new_session: its pgid is its pid) and reap it with a bounded wait;
+    returns what happened."""
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    try:
+        p.communicate(timeout=KILL_WAIT_S)
+        return "killed"
+    except subprocess.TimeoutExpired:
+        return f"killed but not reaped after {KILL_WAIT_S:g} s (pid {p.pid})"
 
 
 def version(binary):

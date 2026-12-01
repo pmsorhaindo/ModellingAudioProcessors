@@ -1,7 +1,9 @@
 """spice/ngspice.py (#126): which ngspice the reference runners use by default, the Rosetta check and the wall-clock
 limit of the 12AX7 runner's calls. No ngspice needed: stand-in executables and synthetic Mach-O headers."""
 import os
+import signal
 import struct
+import subprocess
 import sys
 import time
 import warnings
@@ -126,3 +128,118 @@ def test_12ax7_calls_have_a_wall_clock_limit(tmp_path, monkeypatch):
     with pytest.raises(ProcessLookupError):
         os.kill(int(pidfile.read_text()), 0)
     assert not [f for f in os.listdir(R.HERE) if f.startswith("_gen_") and tmp_path.name in f]
+
+
+# PR #173 review: detection without PATH, one resolved executable for every use, cleanup on interruption.
+
+ROOT = os.path.dirname(os.path.dirname(HERE))
+STANDIN = '#!/bin/sh\nif [ "$1" = --version ]; then echo "** ngspice-41 : stand-in"; fi\nexit 0\n'
+
+
+def _translated_python():
+    """A command running the system Python as x86_64 under Rosetta, or None if this machine cannot."""
+    if sys.platform != "darwin" or not N._hw_arm64() or not os.path.exists("/usr/bin/python3"):
+        return None
+    cmd = ["/usr/bin/arch", "-x86_64", "/usr/bin/python3"]
+    try:
+        r = subprocess.run(cmd + ["-c", "import platform; print(platform.machine())"], capture_output=True, text=True,
+                           timeout=60, env={"PATH": "/usr/bin:/bin"})
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return cmd if r.returncode == 0 and r.stdout.strip() == "x86_64" else None
+
+
+def test_hw_arm64_needs_no_path(monkeypatch):
+    """hw.optional.arm64 is read without $PATH (sysctl lives in /usr/sbin, often not on it)."""
+    monkeypatch.setenv("PATH", "")
+    if sys.platform != "darwin":
+        assert not N.apple_silicon()
+        return
+    r = subprocess.run(["/usr/sbin/sysctl", "-n", "hw.optional.arm64"], capture_output=True, text=True)
+    assert N._hw_arm64() == (r.stdout.strip() == "1")
+
+
+def test_translated_python_with_minimal_path_picks_native():
+    """The review's case: Python under Rosetta, PATH=/usr/bin:/bin. Still Apple Silicon, still the native default."""
+    cmd = _translated_python()
+    if cmd is None:
+        pytest.skip("needs Apple Silicon with Rosetta and /usr/bin/python3")
+    code = (f"import sys; sys.path.insert(0, {ROOT!r}); from spice import ngspice as N; "
+            "print(N.apple_silicon(), N.default_path())")
+    r = subprocess.run(cmd + ["-c", code], capture_output=True, text=True, timeout=60, env={"PATH": "/usr/bin:/bin"})
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.split() == ["True", N.default_path(native=True)]
+
+
+def test_relative_override_is_one_file_for_every_call(tmp_path, monkeypatch):
+    """A relative NGSPICE names a file relative to where the runner was started, for the batch call (run in the
+    runner's directory), the version check (run anywhere) and the Rosetta check alike."""
+    (tmp_path / "bin").mkdir()
+    fake = tmp_path / "bin" / "ngspice"
+    fake.write_text(STANDIN)
+    fake.chmod(0o755)
+    monkeypatch.chdir(tmp_path)
+    exe = N.path({"NGSPICE": "bin/ngspice"})
+    assert exe == str(fake)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    assert N.call(exe, ["-b", "x.cir"], cwd=str(elsewhere))[0] == 0
+    assert N.call("bin/ngspice", ["-b", "x.cir"], cwd=str(elsewhere))[0] == 0     # call() resolves the same way
+    assert N.version(exe) == "ngspice-41"
+    assert N.version("bin/ngspice") == "ngspice-41"
+
+
+def test_bare_name_override_goes_through_path(tmp_path, monkeypatch):
+    """NGSPICE=ngspice is looked up on PATH once; the Rosetta check sees that file (an x86_64 stand-in warns)."""
+    monkeypatch.setattr(N, "apple_silicon", lambda *a: True)
+    monkeypatch.setattr(N, "_checked", set())
+    x86 = thin(tmp_path, X86)
+    os.chmod(x86, 0o755)
+    env = {"NGSPICE": "ngspice", "PATH": str(tmp_path)}
+    assert N.path(env) == x86
+    with pytest.warns(N.RosettaWarning):
+        N.check(N.path(env))
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(N, "_checked", set())
+    with pytest.warns(N.RosettaWarning):                 # and call() resolves a bare name the same way
+        with pytest.raises(OSError):                     # (the header-only stand-in cannot actually run)
+            N.call("ngspice", ["--version"], cwd=None, timeout=10)
+
+
+def test_x86_binary_in_the_native_prefix_is_refused(tmp_path, monkeypatch):
+    """The default is never Rosetta: an x86_64 build installed in the native prefix is an error, not a warning."""
+    monkeypatch.setattr(N, "apple_silicon", lambda *a: True)
+    monkeypatch.setattr(N, "_checked", set())
+    monkeypatch.setattr(N, "NATIVE_PREFIX", str(tmp_path))
+    (tmp_path / "bin").mkdir()
+    thin(tmp_path / "bin", X86)
+    with pytest.raises(RuntimeError, match="native default prefix"):
+        N.check(N.default_path())
+    thin(tmp_path / "bin", ARM)
+    N.check(N.default_path())                            # a native build passes
+
+
+def test_interrupted_call_kills_ngspice(tmp_path):
+    """Ctrl-C during a call (SIGINT to the runner; ngspice is in its own session, so it does not get one) kills and
+    reaps ngspice before the KeyboardInterrupt propagates: nothing is left running."""
+    pidfile = tmp_path / "pid"
+    fake = tmp_path / "ngspice"
+    fake.write_text(f'#!/bin/sh\necho $$ > "{pidfile}"\nexec sleep 600\n')
+    fake.chmod(0o755)
+    code = (f"import sys; sys.path.insert(0, {ROOT!r}); from spice import ngspice as N; "
+            f"N.call({str(fake)!r}, ['-b', 'x.cir'], cwd={str(tmp_path)!r}, timeout=300)")
+    runner = subprocess.Popen([sys.executable, "-c", code], stderr=subprocess.PIPE, text=True)
+    try:
+        t0 = time.monotonic()
+        while not (pidfile.exists() and pidfile.read_text().strip()):
+            assert time.monotonic() - t0 < 30 and runner.poll() is None
+            time.sleep(0.05)
+        pid = int(pidfile.read_text())
+        runner.send_signal(signal.SIGINT)
+        _, err = runner.communicate(timeout=60)
+    finally:
+        if runner.poll() is None:
+            runner.kill()
+    assert "KeyboardInterrupt" in err
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
