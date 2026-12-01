@@ -55,7 +55,8 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
-from analysis import load_wrdata, resample_uniform, harmonics, thd, db_rel, tail_tau, tail_window  # noqa: E402 -- after the sys.path setup
+from analysis import (load_wrdata, resample_uniform, harmonics, thd, db_rel, tail_tau, tail_window,  # noqa: E402 -- after the sys.path setup
+                      burst_shift, straddle_shift)
 from spice.run_refs import (SOLVER, SINE, BURST, AC_GRID, AC_EDGES_HZ, AMPS, NGBEHAVIOR, NGSPICE, spice_num,  # noqa: E402 -- after the sys.path setup
                             burst_metrics)
 from spice import publish as P  # noqa: E402 -- after the sys.path setup
@@ -639,29 +640,33 @@ def burst_from_dir(model, bias, out, mode=MODE):
 
 
 def convergence_burst(sb, sa):
-    """The burst part of convergence(): a TIGHT burst record sb against the committed reference's sa. Shift and
-    trajectory relative to the reference's shift; tau_rel the tail tau (#124, analysis.tail_tau), both fitted over the
-    reference's window (NaN if the reference has no recovery time); padded_tau_rel the padded crossing, for
-    information.."""
-    shift = sa["min_vgk"] - sa["rest_vgk"]
+    """The burst part of convergence(): a TIGHT burst record sb against the committed reference's sa, as
+    dk/validate.burst_compare does. shift_rel the burst shift (#167, analysis.burst_shift: the cycle-mean Vgk at
+    29.0 ms); trajectory relative to the reference's straddle shift (analysis.straddle_shift, #169); tau_rel the tail
+    tau (#124, analysis.tail_tau), both fitted over the reference's window (NaN if the reference has no recovery time).
+    For information: padded_tau_rel the padded crossing, straddle_shift_rel the shift compared before #167."""
+    shift, straddle = burst_shift(sa), straddle_shift(sa)
     w = tail_window(sa)
     trf = tail_tau(sa, w) if w is not None else float("nan")
-    return dict(shift_rel=abs((sb["min_vgk"] - sb["rest_vgk"]) / shift - 1),
+    return dict(shift_rel=abs(burst_shift(sb) / shift - 1),
+                straddle_shift_rel=abs(straddle_shift(sb) / straddle - 1),
                 tau_rel=abs(tail_tau(sb, w) / trf - 1) if np.isfinite(trf) else float("nan"),
                 padded_tau_rel=abs(sb["recovery_tau_s"] / sa["recovery_tau_s"] - 1),
                 traj_rel=float(np.sqrt(np.mean((np.array(sb["traj_vgk"]) - sb["rest_vgk"]
-                                                - np.array(sa["traj_vgk"]) + sa["rest_vgk"]) ** 2)) / abs(shift)))
+                                                - np.array(sa["traj_vgk"]) + sa["rest_vgk"]) ** 2)) / abs(straddle)))
 
 
 def rescore_convergence(model, bias, mode, out):
-    """#124: recompute the burst comparison of committed convergence_<tag>_<bias>mA.json from the TIGHT run's archived
-    burst trace in `out` (no ngspice run), and rewrite it. The trace must be the one the record was made from: its
-    shift_rel and traj_rel must reproduce exactly, else ValueError. Returns (burst before, after)."""
+    """#124, #167: recompute the burst comparison of committed convergence_<tag>_<bias>mA.json from the TIGHT run's
+    archived burst trace in `out` (no ngspice run), and rewrite it. The trace must be the one the record was made from:
+    its straddle shift_rel (the record's shift_rel before #167) and traj_rel must reproduce exactly, else ValueError.
+    Returns (burst before, after)."""
     fn = convergence_file(model, bias, mode)
     d = json.load(open(fn))
     ref = json.load(open(ref_file(model, bias, mode)))["burst"]
     new = convergence_burst(burst_from_dir(model, bias, out, mode), ref)
-    if any(new[k] != d["burst"][k] for k in ("shift_rel", "traj_rel")):
+    old = dict(d["burst"], straddle_shift_rel=d["burst"].get("straddle_shift_rel", d["burst"]["shift_rel"]))
+    if any(new[k] != old[k] for k in ("straddle_shift_rel", "traj_rel")):
         raise ValueError(f"{out}: not the TIGHT trace of {os.path.basename(fn)} ({d['burst']} vs {new})")
     before, d["burst"] = d["burst"], new
     write_json(fn, d)

@@ -20,7 +20,8 @@ from scipy.optimize import minimize_scalar
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
-from analysis import harmonics, thd, db_rel, tail_tau, tail_window, cross_tau  # noqa: E402 -- after the sys.path setup
+from analysis import (harmonics, thd, db_rel, tail_tau, tail_window, cross_tau,  # noqa: E402 -- after the sys.path setup
+                      burst_shift, straddle_shift)
 from spice.run_refs import burst_metrics, AMPS  # noqa: E402 -- after the sys.path setup
 from dk.stage import Stage, QUALITY  # noqa: E402 -- after the sys.path setup
 from dk import aliasing as AL  # noqa: E402 -- after the sys.path setup
@@ -51,16 +52,20 @@ def _rel(a, b):
 def burst_compare(dk, ref):
     """The burst criteria of a DK (or C++, or TIGHT ngspice) burst record against its reference's (both
     spice/run_refs.burst_metrics dicts). Shared by both stages (#124): dk6as6/validate wraps it.
-      min_rel   the shift: |(min - rest) / (ref min - ref rest) - 1|;
-      traj_rel  RMS of the trajectories' difference (each about its own rest) over |ref shift|;
+      min_rel   the shift (#167; the name pairs it with CRIT's burst_min_rel): |shift / ref shift - 1|, each the burst
+                shift (analysis.burst_shift, where it is defined and documented): the cycle-mean Vgk minus rest at
+                29.0 ms, the last full-window sample in the burst;
+      traj_rel  RMS of the trajectories' difference (each about its own rest) over |ref straddle shift| (the pre-#167
+                shift, analysis.straddle_shift; unchanged by #167, see #169);
       tau_rel   the recovery: |tail tau / ref tail tau - 1|, both fitted over the REFERENCE's tail window
                 (analysis.tail_tau, where the metric is defined and documented). tau_tested is False where the
                 reference has no recovery time, with tau_untested saying why (no window; or no decay: a flat or
                 growing tail). The shift and trajectory criteria still compare the whole trajectory then. A DK record
                 with no recovery time on that window (it crosses rest, or does not decay) has tau_rel inf and fails.
     Informational only: the cross tau (analysis.cross_tau) and the padded crossing tau the records store
-    ("recovery_tau_s", analysis.recovery_tau), which is what tau_rel compared before #124."""
-    shift_ref = ref["min_vgk"] - ref["rest_vgk"]
+    ("recovery_tau_s", analysis.recovery_tau), which is what tau_rel compared before #124; straddle_min_rel, the shift
+    min_rel compared before #167 (min_vgk - rest_vgk, the 30.0 ms sample straddling the burst's end)."""
+    shift_ref, straddle_ref = burst_shift(ref), straddle_shift(ref)
     tr = np.array(dk["traj_vgk"]) - dk["rest_vgk"]
     rr = np.array(ref["traj_vgk"]) - ref["rest_vgk"]
     w = tail_window(ref)
@@ -68,8 +73,10 @@ def burst_compare(dk, ref):
     tested = bool(np.isfinite(trf))
     td = tail_tau(dk, w) if tested else float("nan")
     cd, crf = cross_tau(dk), cross_tau(ref)
-    return dict(min_rel=abs((dk["min_vgk"] - dk["rest_vgk"]) / shift_ref - 1),
-                traj_rel=float(np.sqrt(np.mean((tr - rr) ** 2)) / abs(shift_ref)),
+    return dict(min_rel=abs(burst_shift(dk) / shift_ref - 1),
+                shift_v=dict(dk=burst_shift(dk), ref=shift_ref),
+                straddle_min_rel=abs(straddle_shift(dk) / straddle_ref - 1),
+                traj_rel=float(np.sqrt(np.mean((tr - rr) ** 2)) / abs(straddle_ref)),
                 tau_tested=tested,
                 **({} if tested else {"tau_untested": "reference: no tail window" if w is None
                                       else "reference: no decay (flat or growing tail)"}),

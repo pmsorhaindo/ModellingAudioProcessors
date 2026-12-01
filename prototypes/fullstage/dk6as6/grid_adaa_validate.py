@@ -1,6 +1,11 @@
-"""Compare the offline grid-ADAA renders against the stored same-model ngspice references."""
+"""Compare the offline grid-ADAA renders against the stored same-model ngspice references.
+
+--rescore (#167): as dk6as6/adaa_validate --rescore, for grid_adaa_results.json:
+  python -m dk6as6.grid_adaa_validate --lib RSD-1.so --rescore dk6as6/grid_adaa_results.json [--workers N]
+"""
 import argparse
 from concurrent.futures import ProcessPoolExecutor
+from functools import partial
 from itertools import product
 import json
 from pathlib import Path
@@ -8,6 +13,7 @@ from pathlib import Path
 import numpy as np
 
 from . import linear, pentode, validate as v
+from .adaa_validate import rescore_file
 from .grid_adaa_measure import CONFIGS, RATES, config, render
 from .stage import Stage
 
@@ -97,17 +103,28 @@ def compare(job):
                 thd_pct={a: row["thd_pct"] for a, row in sine.items()},
                 thd_ref_pct={a: row["thd_ref_pct"] for a, row in harmonics.items()},
                 burst={k: (float(burst[k]) if burst[k] is not None and np.isfinite(burst[k]) else None)
-                       for k in ("min_rel", "traj_rel", "tau_rel")},
+                       for k in ("min_rel", "traj_rel", "tau_rel", "straddle_min_rel")},
                 nonconverged=failures, out_of_law=outside)
+
+
+def _recompute(lib, row):
+    return compare((lib, row["config"], row["fs"], (row["mode"], row["bias"])))
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--lib", type=Path, required=True)
-    p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--out", type=Path)
     p.add_argument("--configs", nargs="+", choices=CONFIGS, default=CONFIGS)
     p.add_argument("--workers", type=int, default=2)
+    p.add_argument("--rescore", type=Path, help="#167: rescore this committed record's burst comparisons "
+                                                "(adaa_validate.rescore_file)")
     args = p.parse_args()
+    if args.rescore:
+        print(json.dumps(rescore_file(args.rescore, partial(_recompute, args.lib.resolve()), args.workers), indent=1))
+        return
+    if args.out is None:
+        p.error("--out is required (unless --rescore)")
     jobs = product((args.lib.resolve(),), args.configs, RATES, CASES)
     with ProcessPoolExecutor(args.workers) as pool, args.out.open("w") as out:
         for row in pool.map(compare, jobs, chunksize=1):

@@ -1,5 +1,13 @@
-"""Compare the ADAA research renders with same-model ngspice records (#136)."""
+"""Compare the ADAA research renders with same-model ngspice records (#136).
+
+--rescore (#167): re-render the committed adaa_results.json validation rows that hold a burst comparison and rewrite
+only their burst comparison (and the pass / status it decides), after checking that every other field reproduces
+exactly (rescore_file). Run from prototypes/fullstage:
+  python -m dk6as6.adaa_validate --lib adaa-screen.so --rescore dk6as6/adaa_results.json [--workers N]
+"""
 import argparse
+from concurrent.futures import ProcessPoolExecutor
+from functools import partial
 from itertools import product
 import json
 from pathlib import Path
@@ -87,19 +95,81 @@ def compare(lib, name, nodes, model, mode, bias, reference_dir=None):
                 thd_ref_pct={a: r["thd_ref_pct"] for a, r in harmonics.items()},
                 max_h1_db=max(abs(r["H1_dev_db"]) for r in harmonics.values() if not r.get("spice_exp_capped")),
                 burst={k: (float(burst[k]) if burst[k] is not None and np.isfinite(burst[k]) else None)
-                       for k in ("min_rel", "traj_rel", "tau_rel")},
+                       for k in ("min_rel", "traj_rel", "tau_rel", "straddle_min_rel")},
                 nonconverged=failures)
+
+
+RESCORED = ("burst", "passed", "status")    # the fields rescore_file may change
+
+
+def reproduces(old, new):
+    """#167: is the re-rendered row `new` the committed row `old`? Every field outside RESCORED equal, the burst's
+    traj_rel and tau_rel equal, and its straddle_min_rel (the shift before #167, analysis.straddle_shift) equal to the
+    committed min_rel, all exactly."""
+    ob, nb = old["burst"], new["burst"]
+    return (set(new) == set(old) and all(new[k] == old[k] for k in old if k not in RESCORED)
+            and nb["straddle_min_rel"] == ob["min_rel"] and nb["traj_rel"] == ob["traj_rel"]
+            and nb["tau_rel"] == ob["tau_rel"])
+
+
+def rescore_file(path, recompute, workers=1):
+    """#167: recompute(row) every validation row of committed record `path` that holds a burst comparison, and rewrite
+    its RESCORED fields in place (the rest of the file is left as it is, byte for byte). The recomputed row must
+    reproduce the committed one (reproduces()), else ValueError and nothing is written.
+    Returns [(row, min_rel before, after, burst passed before, after)]."""
+    path = Path(path)
+    text = path.read_text()
+    rows = [r for r in json.loads(text)["validation"] if "burst" in r]
+    if workers > 1:
+        with ProcessPoolExecutor(workers) as ex:
+            fresh = list(ex.map(recompute, rows, chunksize=1))
+    else:
+        fresh = [recompute(r) for r in rows]
+    out = []
+    for old, new in zip(rows, fresh):
+        if not reproduces(old, new):
+            raise ValueError(f"{path.name}: {old['config']} {old.get('model', '')} {old['mode']} {old['bias']} "
+                             f"does not reproduce ({old} vs {new})")
+        line = json.dumps(old)
+        if text.count(line) != 1:
+            raise ValueError(f"{path.name}: row not found once as written: {line[:120]}")
+        text = text.replace(line, json.dumps({k: new[k] if k in RESCORED else v for k, v in old.items()}))
+        out.append((f"{old['config']} {old.get('model', old.get('fs'))} {old['mode']} {old['bias']}",
+                    old["burst"]["min_rel"], new["burst"]["min_rel"], old["passed"]["burst"], new["passed"]["burst"]))
+    path.write_text(text)
+    return out
+
+
+def _recompute(lib, nodes, row):
+    """The row re-rendered at the first quadrature node count in `nodes` that reproduces it (else the last tried). The
+    rows do not record their node count: adaa_results.json holds the ADAA configurations at 4 nodes and again at 2."""
+    order, _ = config(row["config"])
+    for n in nodes[:1] if not order else nodes:
+        new = compare(lib, row["config"], n, row["model"], row["mode"], row["bias"])
+        if reproduces(row, new):
+            break
+    return new
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--lib", required=True)
-    p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--out", type=Path)
     p.add_argument("--reference-dir", type=Path)
     p.add_argument("--configs", nargs="+", choices=CONFIGS, default=CONFIGS)
     p.add_argument("--nodes", type=int, choices=(2, 4, 8), default=4)
     p.add_argument("--models", nargs="+", choices=("dual", "dualg"), default=("dual", "dualg"))
+    p.add_argument("--rescore", type=Path,
+                   help="#167: rescore this committed record's burst comparisons (rescore_file)")
+    p.add_argument("--workers", type=int, default=1, help="processes for --rescore")
     args = p.parse_args()
+    if args.rescore:
+        nodes = (args.nodes,) + tuple(n for n in (4, 2, 8) if n != args.nodes)
+        rep = rescore_file(args.rescore, partial(_recompute, str(Path(args.lib).resolve()), nodes), args.workers)
+        print(json.dumps(rep, indent=1))
+        return
+    if args.out is None:
+        p.error("--out is required (unless --rescore)")
 
     biases = (0.1, 0.25, 0.45, 0.6)
     cases = [*product(("P1", "T", "P2"), biases), ("T", 0.35), ("T", 0.5)]
