@@ -374,8 +374,9 @@ def test_grid_tables_report_the_burst_shift():
 
 def test_adaa_rescore_rewrites_only_reproduced_burst_comparisons(tmp_path):
     """dk6as6/adaa_validate.rescore_file (#167, the ADAA research records, which store no trajectory): a row is
-    rewritten only if its re-render reproduces every other field and its pre-#167 shift; nothing else in the file
-    changes; otherwise ValueError and nothing is written."""
+    rewritten only if its re-render reproduces every other field, every pass flag but the burst's, and its pre-#167
+    shift; the status follows the committed flags and the new burst flag; nothing else in the file changes; otherwise
+    ValueError and nothing is written. A rescored file rescores to itself (PR #172 review)."""
     from dk6as6 import adaa_validate as AV
     rows = [dict(config="os2", model="dual", mode="P1", bias=0.1, passed=dict(op=True, burst=True), status="passed",
                  burst=dict(min_rel=6e-4, traj_rel=6e-5, tau_rel=2e-5)),
@@ -384,8 +385,14 @@ def test_adaa_rescore_rewrites_only_reproduced_burst_comparisons(tmp_path):
             + '\n  ]\n}\n')
     fn = tmp_path / "adaa.json"
     fn.write_text(text)
-    good = lambda r: dict(r, burst=dict(min_rel=2e-5, traj_rel=6e-5, tau_rel=2e-5, straddle_min_rel=6e-4))  # noqa: E731
+
+    def good(r, min_rel=2e-5, burst_ok=True):
+        passed = dict(r["passed"], burst=burst_ok)
+        return dict(r, burst=dict(min_rel=min_rel, traj_rel=6e-5, tau_rel=2e-5, straddle_min_rel=6e-4), passed=passed,
+                    status="passed" if all(passed.values()) else "failed")
+
     for bad in (lambda r: dict(good(r), op_rel=1.0),
+                lambda r: dict(good(r), passed=dict(op=False, burst=True), status="failed"),    # an unrelated flag
                 lambda r: dict(good(r), burst=dict(good(r)["burst"], straddle_min_rel=6.1e-4)),
                 lambda r: dict(good(r), burst=dict(good(r)["burst"], traj_rel=7e-5))):
         with pytest.raises(ValueError):
@@ -394,6 +401,11 @@ def test_adaa_rescore_rewrites_only_reproduced_burst_comparisons(tmp_path):
     assert AV.rescore_file(fn, good) == [("os2 dual P1 0.1", 6e-4, 2e-5, True, True)]
     after = fn.read_text()
     assert after == text.replace(json.dumps(rows[0]["burst"]), json.dumps(good(rows[0])["burst"]))
+    assert AV.rescore_file(fn, good) == [("os2 dual P1 0.1", 2e-5, 2e-5, True, True)]        # a second rescore
+    assert fn.read_text() == after
+    AV.rescore_file(fn, lambda r: good(r, min_rel=0.006, burst_ok=False))                     # the burst decides
+    row = json.loads(fn.read_text())["validation"][0]
+    assert row["passed"] == dict(op=True, burst=False) and row["status"] == "failed"
 
 
 def test_committed_records_without_trajectories_are_rescored():
@@ -410,6 +422,9 @@ def test_committed_records_without_trajectories_are_rescored():
                     assert r["burst"]["min_rel"] < V.CRIT["burst_min_rel"], (fn, r["config"], r["burst"])
                 n += 1
     assert n == 352 + 144
+    for m, o in load("dk6as6/fit_comparison.json")["models"].items():     # rescored with its shipped FIR (PR #172)
+        b = o["vs_own_reference"]["burst"]
+        assert b["min_rel"] < V.CRIT["burst_min_rel"] and "straddle_min_rel" in b and b["tau_tested"], (m, b)
     for mode, bias in (("P1", 0.1), ("P1", 0.25), ("P1", 0.45), ("P1", 0.6), ("T", 0.45)):
         b = json.load(open(R6.convergence_file("dual", bias, mode)))["burst"]
         assert b["shift_rel"] < 1e-5 and b["straddle_shift_rel"] < 1e-5, (mode, bias, b)

@@ -99,24 +99,36 @@ def compare(lib, name, nodes, model, mode, bias, reference_dir=None):
                 nonconverged=failures)
 
 
-RESCORED = ("burst", "passed", "status")    # the fields rescore_file may change
+RESCORED = ("burst", "passed", "status")    # the only fields rescore_file may change, and only through the burst
 
 
 def reproduces(old, new):
-    """#167: is the re-rendered row `new` the committed row `old`? Every field outside RESCORED equal, the burst's
-    traj_rel and tau_rel equal, and its straddle_min_rel (the shift before #167, analysis.straddle_shift) equal to the
-    committed min_rel, all exactly."""
+    """#167: is the re-rendered row `new` the committed row `old`? Exactly equal: every field outside RESCORED, every
+    pass flag but the burst's, the burst's traj_rel and tau_rel, and its straddle_min_rel (the pre-#167 shift,
+    analysis.straddle_shift) to the committed one (its min_rel, for a row not yet rescored)."""
     ob, nb = old["burst"], new["burst"]
     return (set(new) == set(old) and all(new[k] == old[k] for k in old if k not in RESCORED)
-            and nb["straddle_min_rel"] == ob["min_rel"] and nb["traj_rel"] == ob["traj_rel"]
-            and nb["tau_rel"] == ob["tau_rel"])
+            and {k: v for k, v in new["passed"].items() if k != "burst"}
+            == {k: v for k, v in old["passed"].items() if k != "burst"}
+            and nb["straddle_min_rel"] == ob.get("straddle_min_rel", ob["min_rel"])
+            and nb["traj_rel"] == ob["traj_rel"] and nb["tau_rel"] == ob["tau_rel"])
+
+
+def rescored(old, new):
+    """The committed row `old` with the burst comparison of its reproduced re-render `new`: the burst, its pass flag,
+    and the status (where the row has one) derived from the committed flags and that one."""
+    passed = dict(old["passed"], burst=new["passed"]["burst"])
+    row = dict(old, burst=new["burst"], passed=passed)
+    if "status" in old:
+        row["status"] = V.status(dict(passed=passed))
+    return row
 
 
 def rescore_file(path, recompute, workers=1):
     """#167: recompute(row) every validation row of committed record `path` that holds a burst comparison, and rewrite
-    its RESCORED fields in place (the rest of the file is left as it is, byte for byte). The recomputed row must
-    reproduce the committed one (reproduces()), else ValueError and nothing is written.
-    Returns [(row, min_rel before, after, burst passed before, after)]."""
+    it as rescored() gives (the rest of the file is left as it is, byte for byte). Every recomputed row must reproduce
+    the committed one (reproduces()), else ValueError and nothing is written. Rescoring a rescored file again changes
+    nothing. Returns [(row, min_rel before, after, burst passed before, after)]."""
     path = Path(path)
     text = path.read_text()
     rows = [r for r in json.loads(text)["validation"] if "burst" in r]
@@ -133,7 +145,7 @@ def rescore_file(path, recompute, workers=1):
         line = json.dumps(old)
         if text.count(line) != 1:
             raise ValueError(f"{path.name}: row not found once as written: {line[:120]}")
-        text = text.replace(line, json.dumps({k: new[k] if k in RESCORED else v for k, v in old.items()}))
+        text = text.replace(line, json.dumps(rescored(old, new)))
         out.append((f"{old['config']} {old.get('model', old.get('fs'))} {old['mode']} {old['bias']}",
                     old["burst"]["min_rel"], new["burst"]["min_rel"], old["passed"]["burst"], new["passed"]["burst"]))
     path.write_text(text)
