@@ -149,9 +149,10 @@ def tail_tau(burst, window=None):
 # Why 29.0 ms and not the other full-window candidates (evidence in dk/RESULTS.md, "Burst shift metric (#167)"):
 #   - 29.5 ms, window [29.0, 30.0), is wholly inside the burst in the ideal signal, but DK sees Vgk after its
 #     interpolator, which spreads the burst's end over the neighbouring fraction of a millisecond (the same ringing that
-#     put the tail's start at 31 ms, not 30.5 ms). Over every committed 6AS6 record the DK shift agrees with ngspice's
-#     to 7.3e-5 relative at 29.0 ms at 48 kHz (7.8e-4 at 44.1 kHz), but only to 4.8e-3 at 29.5 ms (6.2e-3 at 44.1 kHz,
-#     over CRIT's 0.5 %): the difference is the edge, not the bias.
+#     put the tail's start at 31 ms, not 30.5 ms). Over the compared 6AS6 records with a stored trajectory (the
+#     dk6as6/validate rescore files), the DK shift agrees with ngspice's to 7.3e-5 relative at 29.0 ms at 48 kHz
+#     (7.8e-4 at 44.1 kHz), but only to 4.9e-3 at 29.5 ms (6.2e-3 at 44.1 kHz, over CRIT's 0.5 %): the difference is the
+#     edge, not the bias.
 #   - The minimum (or largest |v|) over every full window inside or outside the burst depends on the sign and shape of
 #     the shift: in the 6AS6 without grid current the in-burst shift is nearly flat (it varies by 0.3 % over 11-29 ms
 #     in P1 and P2, 2.9 % in T) and its extreme is the 10.5 ms window, the burst's onset, which the interpolator smears

@@ -461,9 +461,10 @@ comparison (`straddle_shift_rel` in the TIGHT records; `analysis.straddle_shift`
 **Why 29.0 ms, and not the other full-window candidates.**
 - **29.5 ms** (window [29.0, 30.0)) is wholly inside the burst in the ideal signal. But DK sees Vgk after its
   interpolator, which spreads the burst's end into the neighbouring fraction of a millisecond. This is the same ringing
-  that put the tail τ's start at 31 ms rather than 30.5 ms. Over every committed 6AS6 record, the DK shift agrees with
-  ngspice's to ≤ 7.3e-5 relative at 29.0 ms at 48 kHz (≤ 7.8e-4 at 44.1 kHz). At 29.5 ms it agrees only to 4.8e-3
-  (6.2e-3 at 44.1 kHz, over CRIT's 0.5 %). In the worst 48 kHz record (grid T 0.35 mA hq), DK − ngspice is 3.3–3.9e-6 V at
+  that put the tail τ's start at 31 ms rather than 30.5 ms. Over the compared 6AS6 records with a stored trajectory
+  (`dk6as6/validate.rescore_files`), the DK shift agrees with ngspice's to ≤ 7.3e-5 relative at 29.0 ms at 48 kHz
+  (≤ 7.8e-4 at 44.1 kHz). At 29.5 ms it agrees only to 4.9e-3 at 48 kHz (T 0.45 mA hq, no grid current) and 6.2e-3 at
+  44.1 kHz, which is over CRIT's 0.5 %. For example, in grid T 0.35 mA hq (48 kHz), DK − ngspice is 3.3–3.9e-6 V at
   the in-burst samples from 11 to 29 ms, then 2.4e-4 V at 29.5 ms (2.3e-4 V at 10.5 and 30.5 ms, the burst's other
   edges). That is the edge, not the bias.
 - **The minimum, or the largest |v|, over every full window inside or outside the burst** depends on the shift's sign
@@ -561,12 +562,31 @@ fundamental leaks into those DK trajectories, alternating in sign from one 0.5 m
 (1 MHz) and the 48 kHz family are exact. That is part of why the 44.1 kHz shift errors above are larger than the
 48 kHz ones. It cannot be fixed from the stored trajectories, so it is filed as #171.
 
-**Not rescored.**
-- `dk6as6/fit_comparison.json` (#51 vs #55, informational): it stores no trajectory, and a fresh run moves more than
-  its burst block (its AC deviation, harmonics and tail τ; the burst block predates #124's format). Regenerating it is
+**Records rescored in review round 1 (PR #172).**
+- `cpp/results_6as6.json` and `cpp/results_6as6_shipped.json` (the C++ 6AS6 parity runs, k140 and the shipped FIR)
+  store `burst_crit`, the largest difference of the C++ and Python comparisons' min_rel / tau_rel / traj_rel, but no
+  C++ trajectory. `python -m cpp.validate_cpp_6as6 --rescore [--fir shipped]` re-runs the C++ bursts (no ngspice) and
+  rewrites `burst_crit` only if every other deviation, flag and status of every row reproduces exactly. All 88 rows
+  reproduce.
+  - k140: no row changes (worst 5.2e-7, set by the recovery and trajectory, not the shift).
+  - Shipped: 7 of 44 rows change, all T: grid T 0.45 mA hq 1.76e-6 → 3.46e-6 and standard 1.82e-6 → 2.95e-6; grid T
+    0.5 mA 1.83 / 1.92e-6 → 0.82 / 1.12e-6; grid T 0.6 mA 1.29 / 1.36e-6 → 0.48 / 0.60e-6; T 0.6 mA (no grid) hq
+    1.85e-6 → 2.12e-6. The worst is unchanged, at 3.85e-5. That record is judged on CRIT alone (its limits are for
+    information), so no status depends on it.
+- `dk6as6/fit_comparison.json` (#51 vs #55, informational) stores no trajectory. A k140 run moves more than its burst
+  block. The cause is #134: the record predates it, and a rerun with `dk6as6/validate.FIR = "shipped"` reproduces every
+  one of its numbers. Its burst traj_rel and straddle shift reproduce bit for bit, too. So
+  `python -m dk6as6.compare_fits --rescore` reruns it with the shipped FIR, checks that, and replaces only the two burst
+  comparisons, which were still in the pre-#124 format:
+  - shift 0.0556 % → 0.0016 % (r51) and 0.0557 % → 0.0016 % (dual);
+  - the tail τ, untested before (the padded crossing), now 6.9e-5 (r51) and 2.7e-6 (dual).
+  Whether to regenerate it with k140, like the other shipped-FIR records listed under #134 in `dk6as6/RESULTS.md`, is
   #170.
-- The 12AX7 TIGHT convergence figures in `spice/RESULTS.md` (burst shift 3e-7 at most) have no committed record or
-  archived trace.
+
+**Not rescored.** The 12AX7 TIGHT convergence figures in `spice/RESULTS.md` (`v3`, burst shift 3e-7 at most) have no
+committed record and no archived trace anywhere. Rescoring them takes new ngspice runs (the three TIGHT variants of the
+dz reference), which this work is not to make. That is Michael's call: rerun them, or keep them as the straddle values
+they are labelled as.
 
 ## Small-signal error budget (#38): the 1.9× headroom is the trapezoidal warping
 `python -m dk.budget [--e2e]` prints the tables below; `dk/tests/test_smallsignal_budget.py` pins them. The deviation

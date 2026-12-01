@@ -699,7 +699,7 @@
     "burst_v": 1.758474872826099e-06,
     "burst_t_s": 0.0,
     "burst_tau_rel": 1.8714609805181581e-06,
-    "burst_crit": 1.8459207621335239e-06,
+    "burst_crit": 2.122832428064214e-06,
     "iter_hist_frac": 0.10937629764969686,
     "resampler_equal": false,
     "passed": {
@@ -1601,7 +1601,7 @@
     "burst_v": 1.5100334977979912e-06,
     "burst_t_s": 0.0,
     "burst_tau_rel": 2.1892817665403186e-06,
-    "burst_crit": 1.7643749038454004e-06,
+    "burst_crit": 3.4593278981365216e-06,
     "iter_hist_frac": 0.02060667718628021,
     "resampler_equal": false,
     "passed": {
@@ -1642,7 +1642,7 @@
     "burst_v": 1.5533135733214465e-06,
     "burst_t_s": 0.0,
     "burst_tau_rel": 2.143409222332693e-06,
-    "burst_crit": 1.8151117360254432e-06,
+    "burst_crit": 2.953192082100209e-06,
     "iter_hist_frac": 0.011645829765370782,
     "resampler_equal": false,
     "passed": {
@@ -1683,7 +1683,7 @@
     "burst_v": 2.1677416763843382e-06,
     "burst_t_s": 0.0,
     "burst_tau_rel": 4.944279829999232e-08,
-    "burst_crit": 1.8291687771121445e-06,
+    "burst_crit": 8.193482801122087e-07,
     "iter_hist_frac": 0.023186404783655842,
     "resampler_equal": false,
     "passed": {
@@ -1724,7 +1724,7 @@
     "burst_v": 2.276975924253577e-06,
     "burst_t_s": 0.0,
     "burst_tau_rel": 8.10547375884596e-08,
-    "burst_crit": 1.921507150060009e-06,
+    "burst_crit": 1.1212642131441797e-06,
     "iter_hist_frac": 0.010797790605922173,
     "resampler_equal": false,
     "passed": {
@@ -1765,7 +1765,7 @@
     "burst_v": 2.8324604786078567e-06,
     "burst_t_s": 0.0,
     "burst_tau_rel": 2.6545187381543656e-08,
-    "burst_crit": 1.293076639763413e-06,
+    "burst_crit": 4.784283876846374e-07,
     "iter_hist_frac": 0.015320095857583019,
     "resampler_equal": false,
     "passed": {
@@ -1806,7 +1806,7 @@
     "burst_v": 2.9890300790036406e-06,
     "burst_t_s": 0.0,
     "burst_tau_rel": 1.9505008275189084e-08,
-    "burst_crit": 1.3646649564824642e-06,
+    "burst_crit": 5.999011051249781e-07,
     "iter_hist_frac": 0.010621288259479214,
     "resampler_equal": false,
     "passed": {

@@ -8,6 +8,11 @@ For each: the operating point, the 1 kHz small-signal gain, and H2-H5 (dBc) and 
 spice/run_refs.AMPS. Each DK run is checked against its own same-model ngspice reference with dk/validate.CRIT
 (validate.run(model=...)), so the difference between the columns is the fits', not the method's.
 Run: python -m dk6as6.compare_fits   (from prototypes/fullstage). Writes dk6as6/fit_comparison.json.
+The committed fit_comparison.json predates #134: it was made with the "shipped" FIR (dk6as6/validate.FIR = "shipped"
+reproduces every one of its numbers), not today's k140 default.
+--rescore (#167): rerun it as it was made (shipped FIR) and rewrite only each model's burst comparison with today's
+dk/validate.burst_compare, after checking that every other field, the burst's traj_rel and its straddle shift (the
+committed min_rel, pre-#167) reproduce exactly (rescore()).
 """
 import json
 import os
@@ -52,7 +57,41 @@ def table(c):
     return "\n".join(rows)
 
 
+RECORD_FIR = "shipped"      # the design fit_comparison.json was made with (before #134)
+
+
+def rescore(path=os.path.join(HERE, "fit_comparison.json")):
+    """#167: rescore the committed record's burst comparisons (see the module docstring). ValueError, and nothing
+    written, if the rerun does not reproduce it. Returns {model: (min_rel before, after)}."""
+    rec = json.load(open(path))
+    fir, V.FIR = V.FIR, RECORD_FIR
+    try:
+        new = json.loads(json.dumps(compare(rec["quality"]), default=float))
+    finally:
+        V.FIR = fir
+    rep = {}
+    for m, o in rec["models"].items():
+        n = new["models"][m]
+        ob, nb = o["vs_own_reference"]["burst"], n["vs_own_reference"]["burst"]
+        same = (json.dumps(dict(o, vs_own_reference=None)) == json.dumps(dict(n, vs_own_reference=None))
+                and json.dumps(dict(o["vs_own_reference"], burst=None)) == json.dumps(dict(n["vs_own_reference"],
+                                                                                         burst=None))
+                and nb["straddle_min_rel"] == ob.get("straddle_min_rel", ob["min_rel"])
+                and nb["traj_rel"] == ob["traj_rel"])
+        if not same:
+            raise ValueError(f"{path}: {m} does not reproduce with the {RECORD_FIR} FIR")
+        rep[m] = (ob["min_rel"], nb["min_rel"])
+        o["vs_own_reference"]["burst"] = nb
+    if json.dumps(dict(rec, models=None)) != json.dumps(dict(new, models=None)):
+        raise ValueError(f"{path}: does not reproduce with the {RECORD_FIR} FIR")
+    json.dump(rec, open(path, "w"), indent=1, default=float)
+    return rep
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--rescore"]:
+        print(rescore())
+        sys.exit(0)
     c = compare()
     json.dump(c, open(os.path.join(HERE, "fit_comparison.json"), "w"), indent=1, default=float)
     print(table(c))

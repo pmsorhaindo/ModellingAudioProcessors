@@ -18,13 +18,14 @@ reference (ii), ngspice running the same valve law. The bias control (#110) is i
 > aliasing gate from 19957 Hz up; with k140 it reads −162.9 dBc there (gate −118.3). The sweeps of the aliasing sections
 > below (`aliasing*.json`, `lpf_aliasing.json`, `aliasing_quality.json`, `results_4x.json`, `resampler_study.json`)
 > are the shipped-FIR records of #110–#113: the helpers that reproduce them name that design, and they are not re-run.
+> So is `fit_comparison.json` (#102; found in #167, where only its burst comparisons were rescored, with that FIR; #170).
 > The CI guard measures k140 ("Limits, baselines and the CI guard" below). Details:
 > [cpp/README-6as6.md](../cpp/README-6as6.md), "Resampler" and "Antialiasing".
 
 > **#167: the burst shift criterion compares the full-window shift at 29.0 ms** (`analysis.burst_shift`; CRIT
 > unchanged). Before, it compared `min_vgk − rest`, which falls on the 30.0 ms sample in every reference, a window
 > straddling the burst's end (1.6–14× the bias shift). Every committed record with a trajectory, the TIGHT checks and
-> the ADAA research records are rescored, and no status changed. The burst shift values quoted in the sections below
+> the ADAA research records, the C++ parity records and `fit_comparison.json` are rescored, and no status changed. The burst shift values quoted in the sections below
 > are the records' at the time they were written, i.e. the straddle shift, except where marked #167: the P1 table
 > under "Results vs criteria", the TIGHT tables, the #131 bound tables and the #154 grid-ADAA table. Current values and
 > before / after: [dk/RESULTS.md](../dk/RESULTS.md), "Burst shift metric (#167)". The records keep the old number as
