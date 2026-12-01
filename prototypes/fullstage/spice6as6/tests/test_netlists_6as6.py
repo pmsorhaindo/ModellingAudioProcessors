@@ -403,12 +403,13 @@ for ln in open(sys.argv[2]):
     if not tok or tok[0] != "wrdata" or "$" in tok[1] or (skip and skip in tok[1]):
         continue
     p, nv = tok[1], len(tok) - 2
-    if p.endswith("_op.txt"):
+    b = os.path.basename(p)     # classify by file name: the run directory's random id can hold "_ac" (PR #172)
+    if b.endswith("_op.txt"):
         d = pairs(np.zeros(1), [float(os.environ["FAKE_VA"])] + [1.0] * (nv - 1))
-    elif "_ac" in p:
-        f = np.logspace(0, 5, 11) if p.endswith("_ac.txt") else np.array([float(p.rsplit("_", 1)[1][:-4])])
+    elif "_ac" in b:
+        f = np.logspace(0, 5, 11) if b.endswith("_ac.txt") else np.array([float(b.rsplit("_", 1)[1][:-4])])
         d = np.column_stack([f, np.full_like(f, 20.0), f, np.zeros_like(f)])
-    elif "_sine_" in p:
+    elif "_sine_" in b:
         t = np.arange(0.3, 0.5, 1e-5)
         d = pairs(t, [np.sin(2 * np.pi * 1000 * t), 0 * t, 0 * t])
     else:                                                   # burst: g, k, out, gl
@@ -568,6 +569,18 @@ def test_analyse_only_read_survives_two_publications(tmp_path, monkeypatch):
     assert R.analyse_published("dual", BIAS_MA, out, write=False)["op"]["va"] == 152.0
     _run(monkeypatch, out, 153.0)                              # D: A is unpinned now
     assert not os.path.exists(os.path.join(R.HERE, d_a))
+
+
+def test_fake_ngspice_classifies_traces_by_file_name(tmp_path, monkeypatch):
+    """PR #172: the stand-in ngspice classified traces by substring over the whole path, so a run whose random id began
+    "ac" (about 1 run in 256) had its burst trace taken for an AC trace and failed, which made the publication tests
+    flaky. Force such an id: the run publishes and its burst analyses."""
+    import uuid
+    _fake(tmp_path, monkeypatch)
+    monkeypatch.setattr(uuid, "uuid4", lambda: uuid.UUID("ac000000000000000000000000000000"))
+    out = str(tmp_path / "out")
+    res = _run(monkeypatch, out, 150.0)
+    assert "_ac000000" in R.run_dir("dual", BIAS_MA, out) and res["op"]["va"] == 150.0 and res["burst"] is not None
 
 
 def test_clean_removes_leftovers_and_keeps_the_current_run(tmp_path, monkeypatch):
