@@ -428,3 +428,21 @@ def test_committed_records_without_trajectories_are_rescored():
     for mode, bias in (("P1", 0.1), ("P1", 0.25), ("P1", 0.45), ("P1", 0.6), ("T", 0.45)):
         b = json.load(open(R6.convergence_file("dual", bias, mode)))["burst"]
         assert b["shift_rel"] < 1e-5 and b["straddle_shift_rel"] < 1e-5, (mode, bias, b)
+
+
+def test_12ax7_tight_convergence_record_is_current():
+    """#167 (PR #172, rerun authorised by Michael): spice/convergence_dz_burst.json, the dz burst at the committed
+    SOLVER and at the three TIGHT variants of spice/RESULTS.md v3. Every comparison is what burst_compare gives today
+    from the stored burst record; the committed-SOLVER run (toolchain check) is within TOOLCHAIN_TOL of the reference;
+    the TIGHT runs move every burst criterion by far less than CRIT (the reference is converged)."""
+    from spice import run_refs as R
+    rec = json.load(open(R.CONVERGENCE_FILE))
+    ref = V.ref("dz")["burst"]
+    assert set(rec["runs"]) == {"committed", *R.TIGHT}
+    for name, r in rec["runs"].items():
+        assert r["solver"] == (R.SOLVER if name == "committed" else R.TIGHT[name]), name
+        assert _same(json.loads(json.dumps(V.burst_compare(r["burst"], ref), default=float)), r["vs_reference"]), name
+        b = r["vs_reference"]
+        limit = R.TOOLCHAIN_TOL if name == "committed" else 1e-6
+        assert all(b[k] < limit for k in ("min_rel", "straddle_min_rel", "tau_rel", "traj_rel")), (name, b)
+        assert b["tau_tested"], name

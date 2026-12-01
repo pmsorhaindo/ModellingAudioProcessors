@@ -583,10 +583,12 @@ fundamental leaks into those DK trajectories, alternating in sign from one 0.5 m
   Whether to regenerate it with k140, like the other shipped-FIR records listed under #134 in `dk6as6/RESULTS.md`, is
   #170.
 
-**Not rescored.** The 12AX7 TIGHT convergence figures in `spice/RESULTS.md` (`v3`, burst shift 3e-7 at most) have no
-committed record and no archived trace anywhere. Rescoring them takes new ngspice runs (the three TIGHT variants of the
-dz reference), which this work is not to make. That is Michael's call: rerun them, or keep them as the straddle values
-they are labelled as.
+**12AX7 TIGHT convergence (rescored after Michael authorised the reruns, PR #172).** The burst column of the
+`spice/RESULTS.md` v3 convergence check had no record or trace. Its three TIGHT variants were rerun as burst-only
+ngspice runs (`python spice/run_refs.py --convergence-burst` → `spice/convergence_dz_burst.json`; the method,
+commands and toolchain check are in `spice/RESULTS.md`, v3). They reproduce the November straddle and trajectory figures to every digit shown. Shift
+3e-7 / 1e-7 / 3e-7 (straddle) → 3.0e-7 / 3.6e-8 / 2.5e-7 (29.0 ms); τ 0 / 0 / 0 (padded) → 7.9e-9 / 2.3e-9 / 4.5e-9
+(tail). The same section's old-to-new reference change (burst shift 8e-6) is rescored from git history: 9.2e-6.
 
 ## Small-signal error budget (#38): the 1.9× headroom is the trapezoidal warping
 `python -m dk.budget [--e2e]` prints the tables below; `dk/tests/test_smallsignal_budget.py` pins them. The deviation

@@ -64,19 +64,49 @@ model. 0.1 dB harmonic limits need a reference good to ~0.01 dB.
 
 **What changed (dz, new − old):** H2–H4 at every level and H5 at 2 V / 8 V by ≤ 0.016 dB; H5 at 0.5 V
 (−97.87 dBc) by +0.142 dB; the below-floor H5 at 0.05 V (−178.9 dBc) by 0.45 dB. Operating point 1e-9
-relative, AC response 1e-7 dB, burst shift 8e-6, τ 0, trajectory 2e-6 of the shift.
+relative, AC response 1e-7 dB, burst shift 8e-6, τ 0, trajectory 2e-6 of the shift. (Those burst figures are the
+pre-#167 straddle shift and the padded crossing. Rescored in #167 from the two committed references in git history,
+94bb857 against ee06cdc, no ngspice run: the shift at 29.0 ms moves by 9.2e-6, the tail τ by 1.7e-7 and the trajectory
+by 2.5e-6 of the straddle shift, and the straddle shift reproduces as 7.8e-6.)
 
 **Convergence check** (dz; each row is a full rerun compared with the committed settings):
 
-| variant | op point | AC | H2–H5 above −90 dBc | H5 at 0.5 V (−97.87 dBc) | burst shift / τ / traj |
-|---|---|---|---|---|---|
-| reltol 1e-7, abstol 1e-15, vntol 1e-10, chgtol 1e-17 | 0 | 0 | ≤ 2e-4 dB | 0.0055 dB | 3e-7 / 0 / 9e-8 |
-| step 0.25 µs | 0 | 0 | ≤ 7e-4 dB | 0.0068 dB | 1e-7 / 0 / 2e-8 |
-| both | 0 | 0 | ≤ 1e-4 dB | 0.0055 dB | 3e-7 / 0 / 7e-8 |
+| variant | op point | AC | H2–H5 above −90 dBc | H5 at 0.5 V (−97.87 dBc) | burst shift / τ / traj (pre-#167) | burst shift / τ / traj (#167) |
+|---|---|---|---|---|---|---|
+| reltol 1e-7, abstol 1e-15, vntol 1e-10, chgtol 1e-17 | 0 | 0 | ≤ 2e-4 dB | 0.0055 dB | 3e-7 / 0 / 9e-8 | 3.0e-7 / 7.9e-9 / 9.2e-8 |
+| step 0.25 µs | 0 | 0 | ≤ 7e-4 dB | 0.0068 dB | 1e-7 / 0 / 2e-8 | 3.6e-8 / 2.3e-9 / 2.4e-8 |
+| both | 0 | 0 | ≤ 1e-4 dB | 0.0055 dB | 3e-7 / 0 / 7e-8 | 2.5e-7 / 4.5e-9 / 7.3e-8 |
+
+**Burst column rescored (#167, 1 Dec 2026; the TIGHT reruns Michael authorised on PR #172).** The pre-#167 column is
+the November run: the straddle shift (`min_vgk`, the 30.0 ms sample straddling the burst's end) and the padded crossing
+τ, whose 0 was one shared quantised sample. Neither that run's traces nor a record of them survived, so the three
+variants' bursts were rerun:
+
+```sh
+cd prototypes/fullstage
+NGSPICE=<ngspice-41> python spice/run_refs.py --convergence-burst
+```
+
+That command (`run_refs.convergence_burst`) runs the dz burst netlist only, never the main analyses, so the op point,
+AC and harmonic columns are November's. It runs it at the committed `SOLVER` and at each variant in `run_refs.TIGHT`,
+into `spice/out_tight/` (scratch, git-ignored). It compares each run with the committed `reference_dz.json` through
+`dk/validate.burst_compare`, exactly as every DK burst comparison is made. The #167 column is the shift at 29.0 ms
+(`analysis.burst_shift`), the tail τ (`analysis.tail_tau`, over the reference's window) and the trajectory, all
+relative. The whole result is `spice/convergence_dz_burst.json`, including each run's full burst record, so a later
+metric change can be rescored without ngspice.
+
+- **Toolchain:** an arm64 ngspice-41 build. It is not bit-identical with the build the reference was made with
+  (`spice/README.md`: conda-forge ngspice=41). Its committed-`SOLVER` run, kept as the "committed" row of the record,
+  agrees with the reference within 4.1e-12 in every burst criterion (2.4e-11 V in the trajectory). That is over 500×
+  below the smallest figure above (2.3e-9). The command refuses to write unless that floor is under 1e-10 (`TOOLCHAIN_TOL`).
+- **Same runs as November:** their straddle shifts (2.7e-7 / 1.2e-7 / 2.8e-7), padded τ (0 / 0 / 0) and trajectories
+  (9.2e-8 / 2.4e-8 / 7.3e-8) reproduce the pre-#167 column to every digit shown.
+- **So the reference is converged in the burst** to ≤ 3.1e-7 in the shift, ≤ 7.9e-9 in the recovery and ≤ 9.2e-8 in
+  the trajectory, against CRIT's 5e-3 / 1e-2 / 5e-3.
 
 So everything the tests use (harmonics above −90 dBc) is converged to < 1e-3 dB. Below about −95 dBc the
 reference is still only good to ~0.01 dB, and below about −130 dBc it is noise (H5 at 0.05 V moves by 0.2–0.4 dB).
-τ is quantised to the 1 µs analysis grid (8e-5 relative).
+The pre-#167 τ (the padded crossing) is quantised to the 1 µs analysis grid (8e-5 relative); the tail τ is a fit.
 
 ## v3 from generated netlists (4 Nov 2026, #4)
 `run_refs.py` now generates every netlist from `dk/circuit.VALUES` and `SOLVER` (see `README.md`). The generated
