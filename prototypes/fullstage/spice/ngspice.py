@@ -12,7 +12,8 @@ An explicit $NGSPICE is resolved once, as a shell would: a bare name through $PA
 current directory (PR #173 review), so the batch calls, the version check and the Rosetta check all use one absolute
 file whatever directory each call runs in. On Apple Silicon an x86_64-only binary is refused if it is the default
 (an x86 build installed in the native prefix) and warns (RosettaWarning) if it was given explicitly, so a Rosetta run
-is never silent.
+is never silent. A binary with an arm64 slice always runs it: from a Python under Rosetta, call() starts a universal
+binary with `arch -arm64` (argv()), which would otherwise pick its x86_64 slice.
 
 Calls: call() runs ngspice in its own process group with a wall-clock timeout (TIMEOUT_S, $NGSPICE_TIMEOUT_S, default
 4 h): past it the group is killed (SIGKILL) and reaped with a bounded wait (KILL_WAIT_S), and TimeoutError is raised,
@@ -91,7 +92,10 @@ def resolve(name, env=None):
     the current directory. A bare name not on PATH is returned unchanged (the call then fails, FileNotFoundError)."""
     env = os.environ if env is None else env
     if os.sep not in name:
-        return shutil.which(name, path=env.get("PATH", os.defpath)) or name
+        found = shutil.which(name, path=env.get("PATH", os.defpath))
+        # absolute even when found through an empty or relative PATH entry ("" or "." is the current directory,
+        # which `cwd` may change: PR #173 review, round 2)
+        return os.path.abspath(found) if found else name
     return os.path.abspath(name)
 
 
@@ -131,7 +135,8 @@ def macho_archs(fn):
 
 def under_rosetta(fn, native=None):
     """True if executable `fn` would run under Rosetta: Apple Silicon (native=None: apple_silicon()) and a Mach-O
-    binary with no arm64 slice. False for anything else, including scripts and unreadable files."""
+    binary with no arm64 slice. False for anything else, including scripts and unreadable files. (A universal binary
+    is not: call() starts its arm64 slice explicitly, argv().)"""
     archs = macho_archs(fn)
     return bool(archs) and "arm64" not in archs and (apple_silicon() if native is None else native)
 
@@ -154,6 +159,19 @@ def check(fn):
     _checked.add(fn)
 
 
+def argv(binary, native=None, machine=None):
+    """The command line prefix that runs `binary`: [binary], or on Apple Silicon (native=None: apple_silicon()), when
+    this Python is not itself arm64 (machine=None: platform.machine(), x86_64 under Rosetta), ["/usr/bin/arch",
+    "-arm64", binary] for a Mach-O binary with an arm64 slice. A universal binary started from a translated process
+    would otherwise run its x86_64 slice under Rosetta (PR #173 review, round 2); `arch` execs it in place, so the
+    process group and its kill are unchanged."""
+    machine = platform.machine() if machine is None else machine
+    archs = macho_archs(binary)
+    if machine != "arm64" and archs and "arm64" in archs and (apple_silicon() if native is None else native):
+        return ["/usr/bin/arch", "-arm64", binary]
+    return [binary]
+
+
 def call(binary, args, cwd, timeout=None):
     """(returncode, stdout + stderr) of `binary args` run in `cwd`, with a wall-clock limit of `timeout` s (TIMEOUT_S
     if None): past it the process group is killed, reaped with a bounded wait, and TimeoutError raised; the same kill
@@ -162,7 +180,7 @@ def call(binary, args, cwd, timeout=None):
     timeout = TIMEOUT_S if timeout is None else timeout
     binary = resolve(binary)        # one absolute file for the check and the run, whatever `cwd` is
     check(binary)
-    p = subprocess.Popen([binary, *args], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    p = subprocess.Popen([*argv(binary), *args], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                          start_new_session=True)
     try:
         out, err = p.communicate(timeout=timeout)

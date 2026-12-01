@@ -243,3 +243,72 @@ def test_interrupted_call_kills_ngspice(tmp_path):
     assert "KeyboardInterrupt" in err
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
+
+
+# PR #173 review, round 2: universal binaries from a translated Python, empty PATH entries.
+
+ARCH_C = ('#include <stdio.h>\nint main(void){\n#if defined(__arm64__)\nputs("arm64");\n#else\nputs("x86_64");\n'
+          '#endif\nreturn 0;}\n')
+
+
+def test_argv(tmp_path):
+    """argv(): on Apple Silicon a Python that is not arm64 starts a binary with an arm64 slice through arch -arm64;
+    an arm64 Python, an x86_64-only binary, a script and other machines run the file directly."""
+    uni = fat(tmp_path, [X86, ARM], name="uni")
+    assert N.argv(uni, native=True, machine="x86_64") == ["/usr/bin/arch", "-arm64", uni]
+    assert N.argv(uni, native=True, machine="arm64") == [uni]
+    assert N.argv(uni, native=False, machine="x86_64") == [uni]
+    assert N.argv(thin(tmp_path, ARM, name="arm"), native=True, machine="x86_64") == ["/usr/bin/arch", "-arm64",
+                                                                                         str(tmp_path / "arm")]
+    x86 = thin(tmp_path, X86, name="x86")
+    assert N.argv(x86, native=True, machine="x86_64") == [x86]       # no arm64 slice: Rosetta (check() warns)
+    script = tmp_path / "script"
+    script.write_text(STANDIN)
+    assert N.argv(str(script), native=True, machine="x86_64") == [str(script)]
+
+
+def test_universal_default_from_translated_python_runs_arm64(tmp_path):
+    """The review's case: a universal ngspice in the native default prefix, called through call(path()) from the system
+    Python under Rosetta, runs as arm64 (the stand-in prints the slice it runs)."""
+    cmd = _translated_python()
+    if cmd is None:
+        pytest.skip("needs Apple Silicon with Rosetta and /usr/bin/python3")
+    (tmp_path / "bin").mkdir()
+    src = tmp_path / "arch.c"
+    src.write_text(ARCH_C)
+    exe = tmp_path / "bin" / "ngspice"
+    r = subprocess.run(["/usr/bin/cc", "-arch", "arm64", "-arch", "x86_64", "-o", str(exe), str(src)],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        pytest.skip(f"cannot build a universal stand-in: {r.stderr[:200]}")
+    assert N.macho_archs(str(exe)) == {"arm64", "x86_64"}
+    code = (f"import sys; sys.path.insert(0, {ROOT!r}); from spice import ngspice as N; "
+            f"N.NATIVE_PREFIX = {str(tmp_path)!r}; p = N.path({{}}); assert p == {str(exe)!r}, p; "
+            f"print(N.call(p, [], cwd={str(tmp_path)!r})[1].strip())")
+    r = subprocess.run(cmd + ["-c", code], capture_output=True, text=True, timeout=60, env={"PATH": "/usr/bin:/bin"})
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == "arm64"
+    direct = subprocess.run(cmd + ["-c", f"import subprocess; print(subprocess.run([{str(exe)!r}], "
+                                         "capture_output=True, text=True).stdout.strip())"],
+                            capture_output=True, text=True, timeout=60, env={"PATH": "/usr/bin:/bin"})
+    assert direct.stdout.strip() == "x86_64"     # what a plain launch from that Python does (the bug, for contrast)
+
+
+def test_empty_path_entry_resolves_to_one_absolute_file(tmp_path, monkeypatch):
+    """NGSPICE=ngspice with an empty PATH entry (the current directory): resolved to the absolute file in the directory
+    the runner was started in, so a batch call in another directory (with its own `ngspice`) runs the same file as
+    the version check."""
+    for d, tag in (("start", "A"), ("batch", "B")):
+        (tmp_path / d).mkdir()
+        f = tmp_path / d / "ngspice"
+        f.write_text(f'#!/bin/sh\necho "** ngspice-41 : stand-in {tag}"\n')
+        f.chmod(0o755)
+    monkeypatch.chdir(tmp_path / "start")
+    env = {"NGSPICE": "ngspice", "PATH": ":/usr/bin:/bin"}
+    exe = N.path(env)
+    assert exe == str(tmp_path / "start" / "ngspice")
+    assert N.resolve("ngspice", {"PATH": ".:/usr/bin"}) == exe          # a "." entry too
+    monkeypatch.setenv("PATH", ":/usr/bin:/bin")
+    for b in (exe, "ngspice"):                                          # resolved, or raw through call()
+        assert "stand-in A" in N.call(b, ["-b", "x.cir"], cwd=str(tmp_path / "batch"))[1]
+    assert N.version("ngspice") == "ngspice-41"
