@@ -535,11 +535,12 @@ static void test_6as6_switches(mapvs::Engine& e) {
                 worst_sine, LIMIT_SWITCH_SINE, worst_8, red_min);
 }
 
-/* The bridge under a quiet input and a Bias thump (PR #161 review, round 2; the reviewer's engine case): both channels a
- * 220 Hz sine at a quiet level from sample 0, Bias 0.45 -> 0.6 mA at 1024, then P1 -> T at 2048 while the sine fades in
- * linearly to 0.9 FS over 128 samples. Before the fix: 17.82 FS peak, 0.513 FS step at 0.001 FS. The switched output
- * must stay within the held modes' (P1 and T, the same moves and input): peak within 1.1x, worst adjacent-sample step
- * within theirs plus LIMIT_SWITCH_SINE. */
+/* The bridge under a quiet input and a Bias thump (PR #161 review, rounds 2 and 3; the reviewer's engine cases): both
+ * channels a zero-phase sine at a quiet level from sample 0, Bias 0.45 -> 0.6 mA at 1024, then P1 -> T at 2048 while
+ * the sine fades in linearly to 0.9 FS over 128 samples. Before the fixes: 17.82 FS peak, 0.513 FS step at 220 Hz,
+ * 0.001 FS (round 2); 24.67 FS, 0.310 FS at 20 Hz, 0.003 FS (round 3: the fit passed the RMS and R^2 guards, only the
+ * gain cap stops it). The switched output must stay within the held modes' (P1 and T, the same moves and input): peak
+ * within 1.1x, worst adjacent-sample step within theirs plus LIMIT_SWITCH_SINE. */
 static Params6 curve_quiet_switch(std::size_t i, const Params6& a, const Params6& b) {
     Params6 p = a;
     if (i >= 1024) p.bias6 = 0.6;
@@ -547,12 +548,14 @@ static Params6 curve_quiet_switch(std::size_t i, const Params6& a, const Params6
     return p;
 }
 static void test_6as6_bridge_quiet(mapvs::Engine& e) {
-    for (double a0 : {1e-4, 1e-3, 1e-2}) {
+    struct Q { double f, a0; };
+    for (const Q& q : {Q{220.0, 1e-4}, Q{220.0, 1e-3}, Q{220.0, 1e-2}, Q{20.0, 1e-3}, Q{20.0, 3e-3}, Q{20.0, 1e-2}}) {
+        const double a0 = q.a0;
         Signal x;
         x.L.resize(NS);
         for (std::size_t i = 0; i < NS; ++i) {
             const double a = i < 2048 ? a0 : i < 2048 + 128 ? a0 + (0.9 - a0) * double(i - 2048 + 1) / 128.0 : 0.9;
-            x.L[i] = float(a * std::sin(2 * dkcore::PI * 220.0 * double(i) / FS));
+            x.L[i] = float(a * std::sin(2 * dkcore::PI * q.f * double(i) / FS));
         }
         x.R = x.L;
         auto run_case = [&](int from, int to, Vec& l, Vec& r) {
@@ -570,7 +573,7 @@ static void test_6as6_bridge_quiet(mapvs::Engine& e) {
         const double p = std::max(pk(sl), pk(sr)), ph = std::max({pk(pl), pk(pr), pk(tl), pk(tr)});
         const double w = std::max(st(sl), st(sr)), wh = std::max({st(pl), st(pr), st(tl), st(tr)});
         check(p <= 1.1 * ph && w <= wh + LIMIT_SWITCH_SINE,
-              fmt("6AS6 bridge: quiet %.0e FS sine, Bias 0.45 -> 0.6 mA, then P1 -> T during a fade-in to 0.9 FS", a0),
+              fmt("6AS6 bridge: quiet %.0f Hz sine at %.0e FS, Bias 0.45 -> 0.6 mA, then P1 -> T during a fade-in to 0.9 FS", q.f, a0),
               fmt("peak %.3g FS (held modes %.3g FS, limit 1.1x), worst step %.3g FS ", p, ph, w) +
                   fmt("(held %.3g FS + %.3g FS)", wh, LIMIT_SWITCH_SINE));
     }

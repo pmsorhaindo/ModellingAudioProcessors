@@ -132,8 +132,13 @@ difference is 3.9e-7 V. The line's matrices are within 6.4e-12 relative and its 
    g · x[n − latency], a linear stand-in for the stage. At 1 V, P1 is −9.8 to −11.9, T −12.9 to −15.2, and P2 +1.19
    at 0.6 mA. **The gain is used only where the fit means something** (`LIVE_BRIDGE_MIN_RMS`, `LIVE_BRIDGE_MIN_R2`;
    PR #161 review, round 2):
-   - the input's RMS over the window is at least 1 mV at the stage (−60 dBFS at Drive 1), and
-   - the input explains the output: the squared correlation R² of output and delayed input is at least 0.5.
+   - the input's RMS over the window is at least 1 mV at the stage (−60 dBFS at Drive 1);
+   - the input explains the output: the squared correlation R² of output and delayed input is at least 0.5;
+   - and, independently of both, the gain is one the stage can have: |g| ≤ 20 × the output gain
+     (`LIVE_BRIDGE_MAX_GAIN`; review round 3). The stage's largest small-signal gain is 15.15 (T at its 0.5 mA cap),
+     measured over P1 / T / P2, 0.1–0.6 mA, 10 Hz–15 kHz and 1 mV–8 V (LS fit of a steady sine, standard, 48 kHz;
+     scratch run, 1 Dec 2026). 20 leaves a 1.3× margin. A fit above it is contamination, not gain, so it is rejected,
+     not clamped. Whatever the fit, the bridge is then at most 20 × the input.
 
    Otherwise g = 0 and the bridge is silent for that switch. The old mode fades out to silence, and the new mode fades
    in from it. In the matrix below that happens for P2 at 0.45 mA at 1 V (R² < 0.5: P2 is the most distorted mode)
@@ -176,8 +181,8 @@ so the distortion of both modes is partly missing there. That shows as the resid
 - These figures are the same before and after the fit gate. Silencing P2's bridge at 0.45 mA lowered its worst steps
   (P2 → P1 0.093 → 0.073 V, P2 → T 0.111 → 0.090 V).
 
-**The bridge under a quiet input and a Bias thump** (`test_live_6as6` section 4b, `smoothing_test`; the reviewer's case
-in review round 2):
+**The bridge under a quiet input and a Bias thump** (`test_live_6as6` section 4b, `smoothing_test`; the reviewer's cases
+in review rounds 2 and 3):
 - The input is a 220 Hz sine at a quiet level a0. Bias moves 0.45 → 0.6 mA at sample 1024; its thump is tens of volts,
   which the quiet input does not explain. P1 → T is requested at 2048, while the sine fades in to 0.9 V (0.9 FS) over
   128 samples.
@@ -189,7 +194,16 @@ in review round 2):
   against 0.395 V core; 6.1e-3 against 6.2e-3 FS plugin).
 - Checked at a0 = 1e-4, 1e-3, 1e-2 and 0.1 V (core) and 1e-4 to 1e-2 FS (plugin, stereo). The limits: the switched peak
   within 1.1× the larger held mode's, and the worst step within theirs plus the switch's step limit.
-- Both guards matter. At a0 = 0.01 the input clears the RMS floor (6.6 mV), and only R² (0.008) rejects the fit.
+- The RMS and R² guards both matter at 220 Hz. At a0 = 0.01 the input clears the RMS floor (6.6 mV), and only R²
+  (0.008) rejects the fit.
+- **At low frequencies they are not enough** (round 3). Over the 20 ms window a 20 Hz input correlates with the
+  thump. At a0 = 0.003 V the fit passed both (R² 0.678, 2.17 mV RMS) with g = 3 170, and the switch put out 1.59 kV
+  (24.7 FS through the plugin, the reviewer's figure). The gain cap rejects it. The regression now includes 20 Hz at
+  a0 = 0.001, 0.003 and 0.01, P1 → T and T → P1 (core), and the reviewer's stereo engine case: 0.24 FS against
+  0.352 FS held, worst step 2.3e-3 FS against 1.4e-3 + 7.8e-3 FS.
+- An adversarial sweep (`test_live_6as6 --bridge-sweep`, standard: 10 Hz–1 kHz × a0 = 1e-4–0.1 V × every mode pair,
+  420 cases) finds none over the limits; the worst switched peak is 0.81× the held modes'. Without the cap, 46 of
+  the 420 fail, all at 10 and 20 Hz, up to 70× the held peak.
 - At 8 V the residual adds the new mode's own settling, as measured for the two-voice design (27 Nov 2026). The
   circuit's coupling and grid-leak states (Cout (Ra + Rl) = 0.127 s, the grid-leak charge on Cin) take ~0.1–0.3 s to
   reach where an always-running mode is. The same mode started at any instant, with no switch at all, shows a worst

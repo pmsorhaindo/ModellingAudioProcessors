@@ -1685,10 +1685,16 @@ using Stage = StageT<dkcore::MAX_OS>;
  * a gain of thousands, which a signal fading in during the switch turned into a 17.8 FS burst): the input's RMS over
  * the window must reach LIVE_BRIDGE_MIN_RMS (in the stage's input units, after the drive: volts in the core, so 1 mV
  * = -60 dBFS at Drive 1 in the plugin), and the input must explain the output, the squared correlation R^2 of the
- * two reaching LIVE_BRIDGE_MIN_R2. Otherwise the bridge is silent for that switch: the old mode fades out to
- * silence and the new mode fades in from it. */
+ * two reaching LIVE_BRIDGE_MIN_R2. And, independently of both (review round 3: a 20 Hz input can correlate with a
+ * Bias thump over the window, R^2 0.68, gain 3 170), the gain must be one the stage can have: |g| at most
+ * LIVE_BRIDGE_MAX_GAIN times the output gain. The stage's largest small-signal gain is 15.15 (T at its 0.5 mA cap;
+ * measured over P1 / T / P2, 0.1-0.6 mA, 10 Hz-15 kHz, 1 mV-8 V; RESULTS-smoothing-6as6.md), so 20 leaves a 1.3x
+ * margin, and a fit above it is contamination, not gain: rejected, not clamped. Otherwise the bridge is silent for
+ * that switch: the old mode fades out to silence and the new mode fades in from it. Whatever the fit, the bridge is
+ * then at most LIVE_BRIDGE_MAX_GAIN times the input (the stage's own linear level, with the margin). */
 inline constexpr double LIVE_RAMP_S = 0.020, LIVE_OUT_S = 0.0025, LIVE_BRIDGE_S = 0.005, LIVE_IN_S = 0.020,
-                        LIVE_LS_S = 0.020, LIVE_BRIDGE_MIN_RMS = 1e-3, LIVE_BRIDGE_MIN_R2 = 0.5;
+                        LIVE_LS_S = 0.020, LIVE_BRIDGE_MIN_RMS = 1e-3, LIVE_BRIDGE_MIN_R2 = 0.5,
+                        LIVE_BRIDGE_MAX_GAIN = 20.0;
 
 // The three modes' bias lines (index = Mode), built for one internal rate; shared, read-only, by any number of stages.
 struct LineRange { double lo_ma, hi_ma; bool experimental; };
@@ -1719,7 +1725,8 @@ inline Status build_lines(Lines& out, double fs, const Settings& base, const Lin
  *   Bias  set_bias(mA) is read once per block; the bias ramps linearly to it over LIVE_RAMP_S of base-rate time, one
  *         pack per internal sample along the mode's BiasLine (no build_pack, no matrix inversion, no lock, no
  *         allocation), and lands on the exact pack (BiasLine::exact). A new target re-plans the ramp from where it is.
- *         The ramp is in the union of the modes' ranges; the voice clamps it to its mode's (T: to 0.5 mA in the plugin).
+ *         The ramp is in the union of the modes' ranges; the voice clamps it to its mode's (T: to 0.5 mA in the
+ *         plugin).
  *   Mode  set_mode() is read once per block. A switch: fade-out (the old mode into the bridge), bridge (the voice
  *         installed at the new mode and the current bias, StageT::install_line: a pack copy and exact(), bounded; its
  *         output discarded), fade-in (the bridge into the new mode); see LIVE_* above. Never more than one voice: the
@@ -1732,7 +1739,7 @@ template <int MaxOs> class LiveStageT {
 public:
     using Voice = StageT<MaxOs>;
     static constexpr int SUB = 64;       // processing sub-block (scratch buffers live in the object)
-    static constexpr int RING = 512;     // input delay line for the bridge: > the stage's latency (at most 130 base samples)
+    static constexpr int RING = 512;     // the bridge's input delay line: > the stage's latency (at most 130 samples)
 
     // ---- non-RT, never concurrently with process() ------------------------------------------------------------
     /* Run `start` (an exact pack: build_pack at the mode and bias, at lines' internal rate) on lines, which must stay
@@ -1775,9 +1782,18 @@ public:
     void set_bias(double ma) { if (std::isfinite(ma)) bias_t_.store(ma, std::memory_order_relaxed); }   // mA
     void set_mode(Mode m) { if (int(m) <= 2) mode_t_.store(std::uint8_t(m), std::memory_order_relaxed); }
     void set_lpf(Lpf p) { lpf_t_.store(std::uint8_t(p), std::memory_order_relaxed); }
-    // linear gains before / after the stage (non-finite ignored); the bridge uses the same drive
-    void set_drive(double g) { if (std::isfinite(g)) { drive_t_.store(g, std::memory_order_relaxed); voice_.set_drive(g); } }
-    void set_output(double g) { voice_.set_output(g); }
+    // linear gains before / after the stage (non-finite ignored); the bridge uses the same drive, and its gain cap
+    // scales with the output gain
+    void set_drive(double g) {
+        if (!std::isfinite(g)) return;
+        drive_t_.store(g, std::memory_order_relaxed);
+        voice_.set_drive(g);
+    }
+    void set_output(double g) {
+        if (!std::isfinite(g)) return;
+        output_t_.store(g, std::memory_order_relaxed);
+        voice_.set_output(g);
+    }
 
     // ---- audio thread -----------------------------------------------------------------------------------------
     // Settle: the bias jumps to its target, a switch in progress ends, the mode target is taken, and the voice goes to
@@ -1870,6 +1886,7 @@ public:
     double bridge_gain() const { return g_; }                 // the bridge's gain (of the last switch; 0: silent)
     double bridge_r2() const { return r2_; }                  // the fit's R^2 at the last switch (0 if no input)
     double bridge_rms() const { return rms_; }                // the input's RMS over the fit window at the last switch
+    double bridge_fit_gain() const { return fit_g_; }         // the fitted gain at the last switch, used or not
     int latency_samples() const { return voice_.latency_samples(); }
     int oversampling() const { return voice_.oversampling(); }
     int ramp_samples() const { return ramp_len_; }
@@ -1900,6 +1917,7 @@ private:
         want_ = m;
         voice_.set_lpf(Lpf(lpf_t_.load(std::memory_order_relaxed)));
         drive_ = drive_t_.load(std::memory_order_relaxed);
+        out_gain_ = output_t_.load(std::memory_order_relaxed);
     }
     void clear_switch() noexcept {
         phase_ = Phase::idle;
@@ -1909,13 +1927,15 @@ private:
         sxy_ = sxx_ = syy_ = g_ = r2_ = rms_ = 0.0;
     }
     // freeze the bridge's gain (or 0, a silent bridge, where the fit is not trustworthy: LIVE_BRIDGE_MIN_RMS /
-    // LIVE_BRIDGE_MIN_R2 above) and start the fade-out (the old mode keeps running)
+    // LIVE_BRIDGE_MIN_R2 / LIVE_BRIDGE_MAX_GAIN above) and start the fade-out (the old mode keeps running)
     void start_switch() noexcept {
         const double ms = sxx_ * (1.0 - ls_a_);                  // the window's mean square input (sum / its length)
         rms_ = ms > 0.0 ? std::sqrt(ms) : 0.0;
         r2_ = sxx_ > 0.0 && syy_ > 0.0 ? (sxy_ / sxx_) * (sxy_ / syy_) : 0.0;
         const double g = sxx_ > 0.0 ? sxy_ / sxx_ : 0.0;
-        const bool ok = rms_ >= LIVE_BRIDGE_MIN_RMS && r2_ >= LIVE_BRIDGE_MIN_R2 && std::isfinite(g) && std::isfinite(r2_);
+        const bool ok = rms_ >= LIVE_BRIDGE_MIN_RMS && r2_ >= LIVE_BRIDGE_MIN_R2 && std::isfinite(g) &&
+                        std::isfinite(r2_) && std::fabs(g) <= LIVE_BRIDGE_MAX_GAIN * std::fabs(out_gain_);
+        fit_g_ = std::isfinite(g) ? g : 0.0;
         g_ = ok ? g : 0.0;
         if (!std::isfinite(r2_)) r2_ = 0.0;
         phase_ = Phase::fade_out;
@@ -1957,11 +1977,12 @@ private:
     bool failed_ = false;                           // the last install of want_ failed: not retried until it changes
     std::uint64_t retired_nonconv_ = 0, switches_ = 0, switch_failures_ = 0;
     double drive_ = 1.0, ls_a_ = 0.0, sxy_ = 0.0, sxx_ = 0.0, syy_ = 0.0;   // the bridge's drive and fit sums
-    double g_ = 0.0, r2_ = 0.0, rms_ = 0.0;                                // ... and the fit frozen at the switch
+    double g_ = 0.0, r2_ = 0.0, rms_ = 0.0, fit_g_ = 0.0;                  // ... and the fit frozen at the switch
+    double out_gain_ = 1.0;                                                // the voice's output gain (the cap's scale)
     std::uint32_t pos_ = 0;
     double bias_[SUB] = {}, y_[SUB] = {}, ring_[RING] = {};
     // shared
-    std::atomic<double> bias_t_{BIAS_MA}, drive_t_{1.0};
+    std::atomic<double> bias_t_{BIAS_MA}, drive_t_{1.0}, output_t_{1.0};
     std::atomic<std::uint8_t> mode_t_{0}, lpf_t_{0};
 };
 using LiveStage = LiveStageT<dkcore::MAX_OS>;
