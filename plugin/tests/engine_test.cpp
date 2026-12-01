@@ -179,15 +179,16 @@ int main() {
         using namespace mapvs;
         check(default_plain(kValve) == k6AS6 && default_plain(kQuality) == kStandard && default_plain(kMode6) == kP1 &&
                   default_plain(kBias6) == 0.45 && default_plain(kFilter6) == kFilterOff &&
-                  default_plain(kDrive) == 1.0 && default_plain(kOutput) == 1.0 && default_plain(kBypass) == 0.0,
-              "defaults (#143), plain: 6AS6, Standard, P1, 0.45 mA, filter off, Drive / Output 1, bypass off");
+                  default_plain(kDrive) == 1.0 && default_plain(kOutput) == 1.0 && default_plain(kBypass) == 0.0 &&
+                  default_plain(kBias) == 1.0,
+              "defaults (#143), plain: 6AS6, Standard, P1, 0.45 mA, filter off, Drive / Output 1, bypass off, 12AX7 Bias 1");
         check(default_norm(kValve) == index_to_norm(k6AS6, kNumValves) &&
                   default_norm(kQuality) == quality_to_norm(kStandard) &&
                   default_norm(kMode6) == index_to_norm(kP1, kNumModes6) &&
                   default_norm(kBias6) == to_norm(kBias6Range, 0.45) &&
                   default_norm(kFilter6) == index_to_norm(kFilterOff, kNumFilters6) &&
                   default_norm(kDrive) == to_norm(kDriveRange, 1.0) && default_norm(kOutput) == to_norm(kOutputRange, 1.0) &&
-                  default_norm(kBypass) == 0.0,
+                  default_norm(kBypass) == 0.0 && default_norm(kBias) == to_norm(kBiasRange, 1.0),
               "defaults (#143), normalized: the same values");
         // a fresh engine with no parameter set nulls against the 6AS6 core built from those values written out
         // independently (null_common.h: P1, 0.45 mA, filter off, Standard), so quality, mode, bias, filter and gains

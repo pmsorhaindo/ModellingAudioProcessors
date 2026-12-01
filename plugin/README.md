@@ -146,7 +146,8 @@ plugin reported the stage's own latency, so its latency grows by that pad.
 27 Nov 2026, and it knowingly trades the #113 inaudibility criterion for CPU.
 - At that setting Standard misses the criterion at 8 V drive: by 18.7 dB at 48 kHz and 12.7 dB at 44.1 kHz. At 2 V
   it passes by ≥ 52 dB.
-- HQ meets it (+41.7 / +40.8 dB) and stays selectable, but its stereo overruns real time on an Apple M1.
+- HQ meets it (+41.7 / +40.8 dB) and stays selectable, but in stereo at 48 kHz it overruns the callback at the
+  median on an Apple M1 (measured below).
 - These margins are PR #146's sweep on the shipping core, for inputs below 20 kHz. Between 20 kHz and Nyquist, HQ
   fails by up to 76.7 dB, and Standard was not measured there (#147).
 
@@ -164,8 +165,9 @@ plugin reported the stage's own latency, so its latency grows by that pad.
 | 12AX7 (`StereoStage`, libm) | 19.5–23.7 % | 37.9–41.7 % | not timed apart (≤ HQ stereo, inferred) |
 | 6AS6 (two mono stages, libm) | **55–68 %** (p50 53–68 %, p99 75–91 %) | **109–119 %** (p50 106–115 %, p99 137–165 %) | 54–60 % |
 
-So 6AS6 Standard stereo stays inside the callback, and HQ stereo overruns it at the median. Live itself was not
-timed. #135's opt-in two-lane vector kernel, held with #163 until this timing is done, measured 0.50–0.52× of these
+So 6AS6 Standard stereo stays inside the 64-sample callback at the block p50 and p99, though its slowest blocks
+exceed it. The harness runs at user priority and cannot separate those blocks from preemption. HQ stereo overruns
+the callback at the median. All of this is at 48 kHz, under the measured conditions. Live itself was not timed. #135's opt-in two-lane vector kernel, held with #163 until this timing is done, measured 0.50–0.52× of these
 in the same window: HQ stereo 54–60 %. The full record, with method, load, spread and the earlier loaded runs, is
 `prototypes/fullstage/cpp/m1_timing/README.md`.
 
@@ -269,7 +271,7 @@ the host of anything. The AU tail time and VST 3 `getTailSamples()` follow the r
 - 6AS6 Bias and Mode changes are a 5 ms fade out / in around a rebuilt stage, not smoothed; a switch of path or mode
   is not click-free beyond those fades, and the paths differ in level. Both are #115 (and #22 for levels).
 - The 6AS6 path costs about 2.6× the 12AX7's instructions per sample and has no stereo SIMD kernel (README-6as6.md,
-  "CPU"); HQ stereo overruns one Apple M1 core (109–119 %, quiet-window run), and the default is Standard ([Default Quality and CPU](#default-quality-and-cpu-143)).
+  "CPU"); HQ stereo overruns one Apple M1 core at 48 kHz (109–119 %, p50 106–115 % of a 64-sample callback, quiet-window run), and the default is Standard ([Default Quality and CPU](#default-quality-and-cpu-143)).
 - On the 6AS6 path a mono instance runs the left stage only; a host that changes from mono to stereo without
   re-activating would get a stale right stage until the next reset.
 - Sample rates other than 48 kHz are untested against the reference (#74). The plugin prepares at whatever rate the

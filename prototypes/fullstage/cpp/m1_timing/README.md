@@ -20,8 +20,10 @@ Against the 27 Nov runs, the timing thread was on a CPU 98–99 % of the wall ti
 - By `cpp/m1_spread.py`'s strict clean test, 0 of the 60 configurations pass. All 120 rows fail on the clock alone
   (< 3.1 GHz), and 6 of them also on worst-pass P-core residency (0.91–0.95). The threshold was set on the idle
   record before this run and is not moved to fit it.
-- Read these as **the best M1 timing this machine gives with only the owner's essential apps running**: possibly a
-  few % above a fully idle M1, never below it.
+- Read these as **the best M1 timing this machine gives with only the owner's essential apps running**. No idle
+  6AS6 run exists to compare with, so how far they are from a fully idle M1 is not measured.
+- Whether these near-quiet runs stand as #143's clean timing is Michael's call, because they miss the clean test as
+  written. The PR asks him.
 
 **Method.**
 - Harness: `python3 -m cpp.bench --core 6as6 --flags=-O3 --seconds 2 --reps 11`, the #20 harness unchanged. One
@@ -44,12 +46,16 @@ of that period, over all blocks of all passes. Ranges are the two runs, at 0.5 /
 | Standard 8× | mono (x1, the plugin's mono) | 27.9 / 28.2, 30.2 / 29.9, 33.7 / 33.3 | | |
 | HQ 16× | mono (x1) | 54.2 / 54.9, 55.6 / 55.5, 59.4 / 60.0 | | |
 
-- **Standard stereo fits inside the callback at p50 and p99** (55–68 % of a core, p99 ≤ 91 %).
-- **HQ stereo overruns the callback at the median** (106–114 %) and at p99 (137–165 %). So in stereo the stage
-  cannot keep up with real time on this M1.
-- **Mono HQ fits** (54–60 %).
-- Block 512 reads within −2 / +1 % of block 64. `block_pct_max` reaches thousands of % on some rows, which is preemption,
-  not the stage's own cost.
+- **Standard stereo, block 64: inside the callback at the block p50 and p99** (55–68 % of a core, p50 53–68 %,
+  p99 75–91 %). It is not inside on every block: the slowest block of every Standard stereo row exceeds the period
+  (193–1658 %).
+  - The harness runs at user priority, not on a realtime audio thread, so it cannot tell how much of those worst
+    blocks is preemption.
+  - At block 512, p99 reaches 99.3 % (r2, 8 V).
+- **HQ stereo overruns the callback at the median** (p50 106–115 %) and at p99 (137–165 %). So on this M1, at
+  48 kHz, the stage alone does not keep up with real time in stereo, under the measured conditions.
+- **Mono HQ** takes 54–60 % of a core.
+- Block 512 `pct_core` reads within −2 / +1 % of block 64.
 - **Not timed:** Live itself, and 44.1 kHz. At 44.1 kHz it would be about 0.92× these figures (an inference).
 - **The 27 Nov estimate held.** The cycle-based estimate from the loaded runs ("est. quiet" below) read 3–4 % above
   these measurements: 58–70 % for Standard stereo against 55.5–67.9 %, and 113–123 % for HQ stereo against
@@ -215,11 +221,11 @@ default setting come from PR #146's C++ sweep on the shipping core (k140, grid c
 - On main, #136's record (`dk6as6/RESULTS.md`, "State-space antiderivative antialiasing") reads 8× the same way at
   P1 0.6 mA: −21.26 / −21.10 dB.
 - HQ meets the criterion at the default setting **for inputs below 20 kHz**, and is still offered.
-- **Neither quality meets it for inputs between 20 kHz and Nyquist.** In the same record, HQ at the default setting
-  fails there by −72.4 / −76.7 dB at 48 kHz (2 / 8 V, 23,299 Hz input) and −70.7 / −73.8 dB at 44.1 kHz
+- **Above 20 kHz, HQ fails in every case measured, and Standard is unmeasured.** In the same record, HQ at the
+  default setting fails between 20 kHz and Nyquist by −72.4 / −76.7 dB at 48 kHz (2 / 8 V, 23,299 Hz input) and −70.7 / −73.8 dB at 44.1 kHz
   (21,799 Hz). #146 did not run Standard 8× above 20 kHz. That mechanism is #147, out of #143's scope.
 
-**What it buys: about half the CPU of HQ, and real time in stereo on an M1.** These are the quiet-window figures
+**What it buys: about half the CPU of HQ.** These are the quiet-window figures
 (1 Dec 2026, above): % of one M1 core at 48 kHz, one instance, block 64, at 0.5–8 V, over two runs that agree to
 within 1.00–1.04×. Load was 2.6–3.9 on 8 cores, with Grok Bot, an Ableton window and system daemons left running, and
 the P-cores at 3.06–3.09 GHz. Block p50 / p99 are in % of the 1.333 ms callback period.
@@ -229,8 +235,10 @@ the P-cores at 3.06–3.09 GHz. Block p50 / p99 are in % of the 1.333 ms callbac
 | **Standard 8× (the default)** | 55–68 % | 53–68 % / 75–91 % | 28–34 % |
 | HQ 16× | 109–119 % | 106–115 % / 137–165 % | 54–60 % |
 
-- **Standard stereo stays inside the callback at p50 and p99. HQ stereo overruns it at the median**, so HQ cannot
-  run a stereo track in real time on this M1. That is inferred from the stage timing: Live itself was not timed.
+- **Standard stereo stays inside the callback at the block p50 and p99** (block 64). The slowest block of every
+  Standard stereo row still exceeds the period, which this user-priority harness cannot separate from preemption.
+- **HQ stereo overruns it at the median**: on this M1 at 48 kHz, under the measured conditions, the stage alone
+  does not keep up in stereo. Live itself was not timed.
 - The 27 Nov loaded runs read higher (Standard stereo 94–111 % measured, 58–70 % estimated). Their cycle estimate
   erred 3–4 % high, as it said it would.
 - #135's opt-in v2 kernel, held with #163 until this timing is done, would bring HQ stereo to 54–60 % (p99 ≤ 94 %)
