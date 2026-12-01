@@ -573,6 +573,10 @@ fundamental leaks into those DK trajectories, alternating in sign from one 0.5 m
     0.5 mA 1.83 / 1.92e-6 → 0.82 / 1.12e-6; grid T 0.6 mA 1.29 / 1.36e-6 → 0.48 / 0.60e-6; T 0.6 mA (no grid) hq
     1.85e-6 → 2.12e-6. The worst is unchanged, at 3.85e-5. That record is judged on CRIT alone (its limits are for
     information), so no status depends on it.
+  - #163's records, merged in during review round 3 (`results_6as6_fast.json`, `results_6as6_stereo.json`,
+    `results_6as6_stereo_fast.json`; `--rescore --math fast`, `--stereo`, `--stereo --math fast`): every row
+    reproduces on the merged core and none changes (worst 5.2e-7, set by the recovery and trajectory). k140 and shipped
+    were rescored again on the merged core and reproduce too.
 - `dk6as6/fit_comparison.json` (#51 vs #55, informational) stores no trajectory. A k140 run moves more than its burst
   block. The cause is #134: the record predates it, and a rerun with `dk6as6/validate.FIR = "shipped"` reproduces every
   one of its numbers. Its burst traj_rel and straddle shift reproduce bit for bit, too. So
