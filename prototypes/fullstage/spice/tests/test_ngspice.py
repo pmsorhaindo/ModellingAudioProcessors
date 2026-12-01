@@ -312,3 +312,28 @@ def test_empty_path_entry_resolves_to_one_absolute_file(tmp_path, monkeypatch):
     for b in (exe, "ngspice"):                                          # resolved, or raw through call()
         assert "stand-in A" in N.call(b, ["-b", "x.cir"], cwd=str(tmp_path / "batch"))[1]
     assert N.version("ngspice") == "ngspice-41"
+
+
+def test_bare_name_lookup_miss_fails_before_launch(tmp_path, monkeypatch):
+    """PR #173 review, round 3: NGSPICE=ngspice not found from the start directory, PATH with an empty entry, and an
+    x86_64 stand-in only in the batch directory. call() refuses before starting anything (Popen would otherwise search
+    PATH again from the batch directory and run that file, silently, under Rosetta); the version check fails the same
+    way; resolving the name (importing a runner) does not fail."""
+    monkeypatch.setattr(N, "apple_silicon", lambda *a: True)
+    monkeypatch.setattr(N, "_checked", set())
+    (tmp_path / "start").mkdir()
+    (tmp_path / "batch").mkdir()
+    ran = tmp_path / "ran"
+    stand_in = tmp_path / "batch" / "ngspice"
+    stand_in.write_text(f'#!/bin/sh\ntouch "{ran}"\necho "** ngspice-41 : batch-directory stand-in"\n')
+    stand_in.chmod(0o755)
+    monkeypatch.chdir(tmp_path / "start")
+    monkeypatch.setenv("PATH", ":/usr/bin:/bin")
+    assert N.path({"NGSPICE": "ngspice", "PATH": ":/usr/bin:/bin"}) == "ngspice"    # deferred: no error yet
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(FileNotFoundError, match="not on PATH"):
+            N.call("ngspice", ["-b", "x.cir"], cwd=str(tmp_path / "batch"))
+        with pytest.raises(FileNotFoundError, match="not on PATH"):
+            N.version("ngspice")
+    assert not ran.exists()

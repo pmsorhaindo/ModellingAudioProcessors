@@ -89,7 +89,8 @@ def default_path(native=None):
 
 def resolve(name, env=None):
     """`name` as the absolute file a shell would run: a bare name (no '/') through env's PATH, a relative path against
-    the current directory. A bare name not on PATH is returned unchanged (the call then fails, FileNotFoundError)."""
+    the current directory. A bare name not on PATH is returned unchanged, so importing a runner never fails (commands
+    such as --analyse-only need no ngspice); call() refuses it (FileNotFoundError) before anything is started."""
     env = os.environ if env is None else env
     if os.sep not in name:
         found = shutil.which(name, path=env.get("PATH", os.defpath))
@@ -179,6 +180,9 @@ def call(binary, args, cwd, timeout=None):
     caller's directory and PATH, not `cwd`."""
     timeout = TIMEOUT_S if timeout is None else timeout
     binary = resolve(binary)        # one absolute file for the check and the run, whatever `cwd` is
+    if not os.path.isabs(binary):   # a bare name not on PATH: Popen would search PATH again from `cwd`, where an empty
+        raise FileNotFoundError(    # or "." entry could find another file (PR #173 review, round 3)
+            f"ngspice {binary!r} is not on PATH ({os.environ.get('PATH', os.defpath)!r}); set NGSPICE to a path")
     check(binary)
     p = subprocess.Popen([*argv(binary), *args], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                          start_new_session=True)
