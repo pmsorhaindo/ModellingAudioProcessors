@@ -18,6 +18,8 @@
  *      run continuously from the start ("always running"; asserted in silence with #73's limit and at 1 V with the
  *      switch's own loosened limit, reported at 8 V where the new mode's own settling dominates), beside the hard
  *      switch and the engine's pre-#115 5 ms fade-out / fade-in;
+ *   4b. the bridge under a quiet input and a Bias thump, then a signal fade-in during the switch (review round 2): the
+ *      switched output stays within the held modes' peak and step;
  *   5. filter switches: worst step against the ideal crossfade at the internal rate, beside the hard switch;
  *   6. block-size invariance (16 / 64 / 512, bit for bit) with bias, mode and filter all moving;
  *   7. NaN / inf audio and out-of-range targets during a switch and a ramp;
@@ -419,6 +421,49 @@ static void test_filter_switches(const Bench& b) {
     metric(std::string("filter_step_reduction_min_") + qn, red);
 }
 
+// ---- 4b. the bridge under a quiet input and a Bias thump (PR #161 review, round 2) ------------------------------
+/* The reviewer's case: a 220 Hz sine at a quiet level a0 from the start, Bias 0.45 -> 0.6 mA at sample 1024 (a thump
+ * of tens of volts the quiet input does not explain), then P1 -> T at 2048 while the sine fades in linearly to 0.9 V
+ * over 128 samples. Before the fix the bridge took the thump for gain (thousands) and applied it to the returning
+ * signal: 17.8 FS at a0 = 0.001 (1.1 kV here). The switched output must stay within what the stage does without a
+ * switch: its peak within 1.1x the larger of the two held modes' (P1 and T, the same Bias move and input), and its
+ * worst adjacent-sample step within theirs plus the switch's own step limit (LIMIT_SWITCH_STEP_SINE). */
+static void test_bridge_quiet_fade_in(const Bench& b) {
+    const std::size_t n = 9600, nb = 1024, ns = 2048, nf = 128;
+    double worst_peak_ratio = 0.0, worst_step_excess = -1e300;
+    for (double a0 : {1e-4, 1e-3, 1e-2, 1e-1}) {
+        Vec x(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            const double a = i < ns ? a0 : i < ns + nf ? a0 + (0.9 - a0) * double(i - ns + 1) / double(nf) : 0.9;
+            x[i] = a * std::sin(2 * PI * 220.0 * double(i) / FS);
+        }
+        auto drive = [&](Mode m, bool sw, double& g, double& r2, double& rms) {
+            auto live = make_live(b, m, 0.45);
+            const Vec y = run(*live, x, 64, [&](std::size_t i) {
+                if (i == nb) live->set_bias(0.6);
+                if (sw && i == ns) live->set_mode(Mode::T);
+            });
+            g = live->bridge_gain(); r2 = live->bridge_r2(); rms = live->bridge_rms();
+            return y;
+        };
+        double g, r2, rms, gx, r2x, rmsx;
+        const Vec ys = drive(Mode::P1, true, g, r2, rms), yp = drive(Mode::P1, false, gx, r2x, rmsx),
+                  yt = drive(Mode::T, false, gx, r2x, rmsx);
+        auto peak_from = [&](const Vec& v) { double m = 0.0; for (std::size_t i = nb; i < n; ++i) m = std::max(m, std::fabs(v[i])); return m; };
+        auto step_from = [&](const Vec& v) { double m = 0.0; for (std::size_t i = nb + 1; i < n; ++i) m = std::max(m, std::fabs(v[i] - v[i - 1])); return m; };
+        const double ph = std::max(peak_from(yp), peak_from(yt)), sh = std::max(step_from(yp), step_from(yt));
+        const double p = peak_from(ys), st = step_from(ys);
+        worst_peak_ratio = std::max(worst_peak_ratio, p / ph);
+        worst_step_excess = std::max(worst_step_excess, st - sh);
+        check(p <= 1.1 * ph && st <= sh + LIMIT_SWITCH_STEP_SINE,
+              fmt("bridge, quiet %.0e V sine, Bias 0.45 -> 0.6 mA, then P1 -> T during a fade-in to 0.9 V: peak %.3g V ", a0, p) +
+                  fmt("(held modes %.3g V, limit 1.1x), worst step %.3g V (held %.3g V + %.2g V); ", ph, st, sh, LIMIT_SWITCH_STEP_SINE) +
+                  fmt("bridge gain %.3g (fit R^2 %.3g, input RMS %.3g V)", g, r2, rms));
+    }
+    metric("bridge_quiet_peak_ratio_max", worst_peak_ratio);
+    metric("bridge_quiet_step_excess_max", worst_step_excess);
+}
+
 // ---- option sweep: the switch timing --------------------------------------------------------------------------
 static void option_sweep(const Bench& b) {
     std::printf("option sweep (%s): one-voice mode switches P1 <-> T, P1 <-> P2, T <-> P2 at 0.45 mA, against always "
@@ -537,6 +582,7 @@ int main(int argc, char** argv) {
         test_rest(b);
         test_bias_moves(b, hq);
         test_mode_switches(b, hq);
+        test_bridge_quiet_fade_in(b);
         test_filter_switches(b);
         if (q.os == 8) { test_block_sizes(b); test_nonfinite(b); }
         if (options) option_sweep(b);

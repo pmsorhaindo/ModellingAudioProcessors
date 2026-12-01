@@ -133,7 +133,8 @@ plugin reported the stage's own latency, so its latency grows by that pad.
     own operating-point transient remains, as on the 12AX7 path.
   - *Mode*: one voice per channel throughout (Michael, PR #161, 1 Dec 2026). The slot's prepared bias lines hold all
     three modes. A switch fades the old mode out over 2.5 ms into a linear stand-in (the input, delayed by the stage's
-    latency, times the old mode's least-squares gain), re-installs the voice at the new mode and the current bias
+    latency, times the old mode's least-squares gain; silent instead where that fit is not trustworthy: an input below
+    1 mV RMS at the stage, or R² < 0.5), re-installs the voice at the new mode and the current bias
     (bounded: a pack copy and a few DC solves), runs it 5 ms behind the stand-in, then fades the stand-in into it over
     20 ms. A switch costs no more CPU than the stage: 51–53 % of a 64-sample period in stereo at Standard on this
     repo's M1, against 133–208 % for the first, two-voice design (`map_switch_cpu`).

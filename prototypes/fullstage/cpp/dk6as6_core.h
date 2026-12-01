@@ -1679,9 +1679,16 @@ using Stage = StageT<dkcore::MAX_OS>;
  * out over LIVE_OUT_S into a linear stand-in, the same voice is installed at the new mode and runs LIVE_BRIDGE_S on
  * the live input behind the stand-in (its resampler and valve states fill), then the stand-in fades into it over
  * LIVE_IN_S. The stand-in ("bridge") is the input delayed by the stage's latency times the least-squares gain of the
- * old mode's output against it, tracked over LIVE_LS_S before the switch. */
+ * old mode's output against it, tracked over LIVE_LS_S before the switch.
+ *
+ * The gain is used only where the fit means something (PR #161 review, round 2: a quiet input under a Bias thump gave
+ * a gain of thousands, which a signal fading in during the switch turned into a 17.8 FS burst): the input's RMS over
+ * the window must reach LIVE_BRIDGE_MIN_RMS (in the stage's input units, after the drive: volts in the core, so 1 mV
+ * = -60 dBFS at Drive 1 in the plugin), and the input must explain the output, the squared correlation R^2 of the
+ * two reaching LIVE_BRIDGE_MIN_R2. Otherwise the bridge is silent for that switch: the old mode fades out to
+ * silence and the new mode fades in from it. */
 inline constexpr double LIVE_RAMP_S = 0.020, LIVE_OUT_S = 0.0025, LIVE_BRIDGE_S = 0.005, LIVE_IN_S = 0.020,
-                        LIVE_LS_S = 0.020;
+                        LIVE_LS_S = 0.020, LIVE_BRIDGE_MIN_RMS = 1e-3, LIVE_BRIDGE_MIN_R2 = 0.5;
 
 // The three modes' bias lines (index = Mode), built for one internal rate; shared, read-only, by any number of stages.
 struct LineRange { double lo_ma, hi_ma; bool experimental; };
@@ -1824,6 +1831,7 @@ public:
                 case Phase::idle:                       // the bridge's gain, tracked: leaky least squares of y on xd
                     sxy_ = ls_a_ * sxy_ + y * xd;
                     sxx_ = ls_a_ * sxx_ + xd * xd;
+                    syy_ = ls_a_ * syy_ + y * y;
                     out[off + i] = y;
                     break;
                 case Phase::fade_out: {
@@ -1859,7 +1867,9 @@ public:
     bool bias_moving() const { return b_left_ > 0; }
     bool switching() const { return phase_ != Phase::idle; }
     bool supported() const { return voice_.pack().supported; }
-    double bridge_gain() const { return g_; }                 // the bridge's gain (of the last switch)
+    double bridge_gain() const { return g_; }                 // the bridge's gain (of the last switch; 0: silent)
+    double bridge_r2() const { return r2_; }                  // the fit's R^2 at the last switch (0 if no input)
+    double bridge_rms() const { return rms_; }                // the input's RMS over the fit window at the last switch
     int latency_samples() const { return voice_.latency_samples(); }
     int oversampling() const { return voice_.oversampling(); }
     int ramp_samples() const { return ramp_len_; }
@@ -1896,12 +1906,18 @@ private:
         left_ = 0;
         pos_ = 0;
         for (double& v : ring_) v = 0.0;
-        sxy_ = sxx_ = g_ = 0.0;
+        sxy_ = sxx_ = syy_ = g_ = r2_ = rms_ = 0.0;
     }
-    // freeze the bridge's gain and start the fade-out (the old mode keeps running)
+    // freeze the bridge's gain (or 0, a silent bridge, where the fit is not trustworthy: LIVE_BRIDGE_MIN_RMS /
+    // LIVE_BRIDGE_MIN_R2 above) and start the fade-out (the old mode keeps running)
     void start_switch() noexcept {
+        const double ms = sxx_ * (1.0 - ls_a_);                  // the window's mean square input (sum / its length)
+        rms_ = ms > 0.0 ? std::sqrt(ms) : 0.0;
+        r2_ = sxx_ > 0.0 && syy_ > 0.0 ? (sxy_ / sxx_) * (sxy_ / syy_) : 0.0;
         const double g = sxx_ > 0.0 ? sxy_ / sxx_ : 0.0;
-        g_ = std::isfinite(g) ? g : 0.0;
+        const bool ok = rms_ >= LIVE_BRIDGE_MIN_RMS && r2_ >= LIVE_BRIDGE_MIN_R2 && std::isfinite(g) && std::isfinite(r2_);
+        g_ = ok ? g : 0.0;
+        if (!std::isfinite(r2_)) r2_ = 0.0;
         phase_ = Phase::fade_out;
         left_ = out_len_;
     }
@@ -1940,7 +1956,8 @@ private:
     Mode want_ = Mode::P1, seen_mode_ = Mode::P1;
     bool failed_ = false;                           // the last install of want_ failed: not retried until it changes
     std::uint64_t retired_nonconv_ = 0, switches_ = 0, switch_failures_ = 0;
-    double drive_ = 1.0, ls_a_ = 0.0, sxy_ = 0.0, sxx_ = 0.0, g_ = 0.0;   // the bridge's drive and gain
+    double drive_ = 1.0, ls_a_ = 0.0, sxy_ = 0.0, sxx_ = 0.0, syy_ = 0.0;   // the bridge's drive and fit sums
+    double g_ = 0.0, r2_ = 0.0, rms_ = 0.0;                                // ... and the fit frozen at the switch
     std::uint32_t pos_ = 0;
     double bias_[SUB] = {}, y_[SUB] = {}, ring_[RING] = {};
     // shared

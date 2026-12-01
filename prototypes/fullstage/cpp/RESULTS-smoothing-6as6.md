@@ -126,10 +126,18 @@ difference is 3.9e-7 V. The line's matrices are within 6.4e-12 relative and its 
 (`build_lines`) and shared by both channels.
 
 1. While no switch runs, the stage tracks the **bridge's gain** g: the least-squares gain of its output against its
-   input delayed by the stage's latency (and multiplied by the drive). It uses leaky sums over 20 ms, two
+   input delayed by the stage's latency (and multiplied by the drive). It uses leaky sums over 20 ms, three
    multiply-adds per sample.
 2. `set_mode()` is read once per block. A switch freezes g, and the old mode **fades out** over 2.5 ms into the bridge,
-   g · x[n − latency], a linear stand-in for the stage (P1 −9.8 to −15.2, T −12.9, P2 +0.86 to +1.19 at 1 V).
+   g · x[n − latency], a linear stand-in for the stage. At 1 V, P1 is −9.8 to −11.9, T −12.9 to −15.2, and P2 +1.19
+   at 0.6 mA. **The gain is used only where the fit means something** (`LIVE_BRIDGE_MIN_RMS`, `LIVE_BRIDGE_MIN_R2`;
+   PR #161 review, round 2):
+   - the input's RMS over the window is at least 1 mV at the stage (−60 dBFS at Drive 1), and
+   - the input explains the output: the squared correlation R² of output and delayed input is at least 0.5.
+
+   Otherwise g = 0 and the bridge is silent for that switch. The old mode fades out to silence, and the new mode fades
+   in from it. In the matrix below that happens for P2 at 0.45 mA at 1 V (R² < 0.5: P2 is the most distorted mode)
+   and for P2 at 8 V; P1 and T keep their gains.
 3. The same voice is then installed at the new mode and the current bias (`install_line`: a pack copy and `exact()`,
    bounded at 6 Newton steps of one DC solve each; no matrix build). It runs 5 ms on the live input behind the
    **bridge**, with its output discarded, so its resampler and fast valve states fill.
@@ -161,9 +169,27 @@ so the distortion of both modes is partly missing there. That shows as the resid
 | 8 V sine | 0.84–2.26 V (max \|y − ref\| ≤ 43.9 V) | 17.7–86 V | 7.6–18.8 V | reported (Michael, 27 Nov 2026) |
 
 - At 1 V the worst cases involve P2 (0.132 V, P2 → T at 0.6 mA). P2's output is small (bridge gain about +1, against
-  −10 to −15 in P1 and T), so the fade-in from the bridge has the whole level change to make.
+  −10 to −15 in P1 and T, or 0 where the fit is not trusted), so the fade-in from the bridge has the whole level change
+  to make.
 - The hard switch out of P2 is mild (0.30–0.45 V) because the new mode, started cold, fills its resampler from zero:
-  its onset is a ramp, not a step. That is where the 3.17× minimum is.
+  its onset is a ramp, not a step. That is where the 3.17× minimum is (P2 → P1 at 0.6 mA, standard; HQ 3.45×).
+- These figures are the same before and after the fit gate. Silencing P2's bridge at 0.45 mA lowered its worst steps
+  (P2 → P1 0.093 → 0.073 V, P2 → T 0.111 → 0.090 V).
+
+**The bridge under a quiet input and a Bias thump** (`test_live_6as6` section 4b, `smoothing_test`; the reviewer's case
+in review round 2):
+- The input is a 220 Hz sine at a quiet level a0. Bias moves 0.45 → 0.6 mA at sample 1024; its thump is tens of volts,
+  which the quiet input does not explain. P1 → T is requested at 2048, while the sine fades in to 0.9 V (0.9 FS) over
+  128 samples.
+- Without the gate, the fit read the thump as gain: g = 117 at a0 = 0.01 V, 1 270 at 0.001 V, 12 800 at 1e-4 V. The
+  switch then put out 105 V, 1 140 V and 11 500 V (17.8 FS at 0.001 FS through the plugin, the reviewer's figure),
+  with steps up to 331 V.
+- With the gate, every case uses a silent bridge (R² 0.0002–0.01). The switched output peaks at 15.3–15.5 V core and
+  0.24 FS plugin, against 25.2 V and 0.394 FS for the held modes, and its worst step stays at the held modes' (0.393
+  against 0.395 V core; 6.1e-3 against 6.2e-3 FS plugin).
+- Checked at a0 = 1e-4, 1e-3, 1e-2 and 0.1 V (core) and 1e-4 to 1e-2 FS (plugin, stereo). The limits: the switched peak
+  within 1.1× the larger held mode's, and the worst step within theirs plus the switch's step limit.
+- Both guards matter. At a0 = 0.01 the input clears the RMS floor (6.6 mV), and only R² (0.008) rejects the fit.
 - At 8 V the residual adds the new mode's own settling, as measured for the two-voice design (27 Nov 2026). The
   circuit's coupling and grid-leak states (Cout (Ra + Rl) = 0.127 s, the grid-leak charge on Cin) take ~0.1–0.3 s to
   reach where an always-running mode is. The same mode started at any instant, with no switch at all, shows a worst
@@ -258,7 +284,7 @@ the hooks, now goes through the live path for every 6AS6 mode and bias change.
   - Per plan (a new target) and per voice install: `exact()`, 2.1–2.3 µs typical, at most 6 DC solves of at most
     3 × 50 Newton iterations.
   - Per mode switch: one voice install (as above) and, per sample, a delay-line write and read and a multiply for
-    the bridge; while idle, two multiply-adds for the bridge's gain.
+    the bridge; while idle, three multiply-adds for the bridge's fit.
 - **CPU while a bias ramp runs**, an informal ratio only: one line update is about 150 ns (table 32 ns, matrices
   85 ns, rest constants 30 ns; `-O2`, M1), so 8 per base sample add about 1.2 µs to the 5.5–9 µs of one base sample
   of the stage (1 V, standard). That is roughly +15–20 % for the 20 ms of the ramp, and nothing at rest. The first
