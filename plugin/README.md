@@ -99,7 +99,7 @@ IDs are what hosts store; 0–4 are the pre-#114 IDs, unchanged, and 5–8 are n
 | 0 | Drive | both | 0–8 × (1) | linear gain on the input, before the stage (20 ms ramp in the wrapper) |
 | 1 | 12AX7 Bias | 12AX7 | 0.5–2.0 × Rk (1) | cathode resistor scale (1.0 = 1.5 kΩ); 20 ms ramp in the core (`set_bias`, #73) |
 | 2 | Output | both | 0–4 × (1) | linear gain after the stage (20 ms ramp in the wrapper) |
-| 3 | Quality | both | Eco / Standard / HQ (Standard) | 12AX7: 4× / 8× / 16× (`dkcore::ECO`, `STANDARD`, `HQ`). 6AS6: 8× / 8× / 16×: it has no eco (`dk6as6::STANDARD`, `HQ`) |
+| 3 | Quality | both | Eco / Standard / HQ (Standard, #143) | 12AX7: 4× / 8× / 16× (`dkcore::ECO`, `STANDARD`, `HQ`). 6AS6: 8× / 8× / 16×: it has no eco (`dk6as6::STANDARD`, `HQ`) |
 | 4 | Bypass | both | off / on | wrapper-level, 10 ms crossfade to the dry input delayed by the reported latency (the host's AU bypass property and the VST 3 `kIsBypass` parameter both drive it) |
 | 5 | Valve | — | 6AS6 DK / 12AX7 DK (6AS6 DK) | the path ([Valve paths](#valve-paths-114)) |
 | 6 | 6AS6 Bias | 6AS6 | 0.1–0.6 mA (0.45) | target DC cathode current (#110); the core solves the Rk that draws it. **T caps it at 0.5 mA**. 20 ms ramp in the core along the mode's bias line (#115) |
@@ -157,6 +157,44 @@ plugin reported the stage's own latency, so its latency grows by that pad.
 - **Drive and aliasing.** The Drive ramp multiplies the host-rate input before the stage, so it runs before the
   upsampler. Against the same ramp applied per internal sample after the upsampler, the in-band difference is
   −99.5 dB or less on the 12AX7 path and −107.0 dB or less on the 6AS6 path (`tests/smoothing_test.cpp`; limit −90 dB).
+
+## Default Quality and CPU (#143)
+
+**A new instance opens on the 6AS6 path at Standard (8×)**, P1 0.45 mA, filter off. This is Michael's decision of
+27 Nov 2026, and it knowingly trades the #113 inaudibility criterion for CPU.
+- At that setting Standard misses the criterion at 8 V drive: by 18.7 dB at 48 kHz and 12.7 dB at 44.1 kHz. At 2 V
+  it passes by ≥ 52 dB.
+- HQ meets it (+41.7 / +40.8 dB) and stays selectable, but in stereo at 48 kHz it overruns the callback at the
+  median on an Apple M1 (measured below).
+- These margins are PR #146's sweep on the shipping core, for inputs below 20 kHz. Between 20 kHz and Nyquist, HQ
+  fails by up to 76.7 dB, and Standard was not measured there (#147).
+
+**M1 CPU (quiet-window run, 1 Dec 2026).** These are % of one core at 48 kHz, one instance, block 64, at
+0.5–8 V peak. Block p50 / p99 are in % of the 1.333 ms callback.
+- Harness: the #20 harness (`python3 -m cpp.bench --core 6as6 --flags=-O3 --seconds 2 --reps 11`), two runs that
+  agree to within 1.00–1.04×.
+- Conditions: near-quiet, not idle. Unneeded apps were closed, while Grok Bot, an Ableton window and system daemons
+  stayed up. Load was 2.6–3.9 on 8 cores, and the P-cores ran at 3.06–3.09 GHz against ~3.16 idle.
+- The 12AX7 row is the idle 13 Nov record of the same harness (load 1.7). Its core has changed by under 1 % in
+  instructions since then.
+
+| path | Standard, stereo | HQ, stereo | HQ, mono |
+|---|---|---|---|
+| 12AX7 (`StereoStage`, libm) | 19.5–23.7 % | 37.9–41.7 % | not timed apart (≤ HQ stereo, inferred) |
+| 6AS6 (two mono stages, libm) | **55–68 %** (p50 53–68 %, p99 75–91 %) | **109–119 %** (p50 106–115 %, p99 137–165 %) | 54–60 % |
+
+So 6AS6 Standard stereo stays inside the 64-sample callback at the block p50 and p99, though its slowest blocks
+exceed it. The harness runs at user priority and cannot separate those blocks from preemption. HQ stereo overruns
+the callback at the median. All of this is at 48 kHz, under the measured conditions. Live itself was not timed. Michael accepted these near-quiet figures as #143's M1 timing on 1 Dec 2026, "for now";
+a clean idle rerun can come later. They time `dk6as6::Stage`. The plugin now runs #161's `LiveStage`, whose own
+timing in the same window agrees: 52 % / 104–108 % of the callback at Standard / HQ. #135's opt-in two-lane vector
+kernel, merged in #163 but not used by the plugin (libm stays the default), measured 0.50–0.52× of these in the
+same window: HQ stereo 54–60 %. The full record, with method, load, spread and the earlier loaded runs, is
+`prototypes/fullstage/cpp/m1_timing/README.md`.
+
+The 12AX7 path's mono runs the same `StereoStage` with one signal on both lanes, so it was not timed apart.
+`kQualityDefault` and `kValveDefault` (`src/map_params.h`) hold the default, and the engine test checks it. Revisit
+it when #135's kernel (or other CPU work) brings 6AS6 HQ stereo clearly under one core.
 
 ## Valve paths (#114)
 
@@ -257,7 +295,7 @@ the host of anything. The AU tail time and VST 3 `getTailSamples()` follow the r
   partly missing there (the loosened switch limit, above). At Drive 8 the new mode then settles over ~0.1 s from rest.
   A Mode change during a switch waits for it to finish (at most 27.5 ms).
 - The 6AS6 path costs about 2.6× the 12AX7's instructions per sample and has no stereo SIMD kernel (README-6as6.md,
-  "CPU"); HQ stereo may not fit one core on every host. The default quality per mode is #143.
+  "CPU"); HQ stereo overruns one Apple M1 core at 48 kHz (109–119 %, p50 106–115 % of a 64-sample callback, quiet-window run), and the default is Standard ([Default Quality and CPU](#default-quality-and-cpu-143)).
 - On the 6AS6 path a mono instance runs the left stage only; a host that changes from mono to stereo without
   re-activating would get a stale right stage until the next reset.
 - Sample rates other than 48 kHz are untested against the reference (#74). The plugin prepares at whatever rate the
