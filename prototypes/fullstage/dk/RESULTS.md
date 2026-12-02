@@ -422,8 +422,9 @@ TIGHT runs' archived burst traces (`python -m spice6as6.run_refs --rescore-conve
 ngspice run; PR #168 review). The rescore refuses a trace whose shift and trajectory differences do not reproduce the
 committed ones exactly, and all five reproduce bit for bit. TIGHT moves the tail τ by 4.7e-07 / 2.3e-07 /
 1.9e-08 / 2.2e-07 (P1 0.1 / 0.25 / 0.45 / 0.6 mA) and 4.3e-08 (T 0.45 mA), against CRIT's 1e-2.
-The shift and trajectory (≤ 1.6e-6) are unchanged. The P2 TIGHT runs never finished their bursts (`burst: null`,
-#125), so there is nothing to rescore.
+The shift and trajectory (≤ 1.6e-6) are unchanged. The P2 TIGHT runs, which never finished their bursts before,
+were rerun whole after #167 (#125), so they were scored with the current metrics from the start: tail τ 2.1e-7 /
+2.2e-7 / 9.1e-8 / 1.2e-6 (P2 0.1 / 0.25 / 0.45 / 0.6 mA).
 
 **Not changed here: the shift is a straddling sample too.** `min_vgk` is the minimum of the cycle mean over 10.5–119 ms.
 In every committed reference (12AX7 and 6AS6) it falls on the 30.0 ms sample, whose window is half burst and half
@@ -534,8 +535,9 @@ and 21 of the 144 #154 grid-ADAA rows. Every compared shift is inside CRIT: the 
 straddling half-cycle hid.
 
 TIGHT ngspice convergence (`spice6as6/convergence_dual_*.json`), shift: P1 0.1 / 0.25 / 0.45 / 0.6 mA 1.6e-6 / 1.3e-6
-/ 1.2e-6 / 9.4e-7 → 7.6e-7 / 4.4e-7 / 2.9e-7 / 2.3e-7; T 0.45 mA 1.4e-7 → 3.4e-6. All are far inside CRIT's 5e-3, so
-the references are converged in the shift as before.
+/ 1.2e-6 / 9.4e-7 → 7.6e-7 / 4.4e-7 / 2.9e-7 / 2.3e-7; T 0.45 mA 1.4e-7 → 3.4e-6; P2 0.1 / 0.25 / 0.45 / 0.6 mA
+(#125, run after #167) 4.9e-7 / 3.5e-7 / 2.7e-7 / 2.3e-7. All are far inside CRIT's 5e-3, so the references are
+converged in the shift as before.
 
 **ADAA research records (#136, #154), re-rendered.** These records store no trajectory. Each of their burst
 comparisons was rescored by re-rendering it with the committed renderer source (`dk6as6/adaa_screen.cpp`,
