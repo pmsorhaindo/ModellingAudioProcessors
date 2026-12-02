@@ -229,16 +229,18 @@ def test_comparison_reports_invalid_candidate_and_reference():
 
 
 def test_committed_tight_convergence_records_compare_the_tail_tau():
-    """PR #168 review, finding 2: the five completed TIGHT ngspice convergence runs (P1 0.1-0.6 mA, T 0.45 mA) are
-    rescored from their archived burst traces (spice6as6/run_refs.rescore_convergence): the recovery is compared,
-    to < 1e-6, as are the shift and trajectory. The P2 runs never finished their bursts (#125)."""
+    """PR #168 review, finding 2: every committed TIGHT ngspice convergence record (P1 0.1-0.6 mA, rescored from their
+    archived burst traces by spice6as6/run_refs.rescore_convergence; T 0.45 mA; P2 0.1-0.6 mA, #125) compares the
+    recovery, to < 1e-5, as it does the shift and trajectory. The dual references without one are
+    run_refs.TIGHT_NOT_RUN (#125)."""
     from spice6as6 import run_refs as R6
-    for mode, bias in (("P1", 0.1), ("P1", 0.25), ("P1", 0.45), ("P1", 0.6), ("T", 0.45)):
+    done = [(m, b) for m in R6.MODE_BIASES for b in R6.MODE_BIASES[m] if (m, b) not in R6.TIGHT_NOT_RUN]
+    assert {("P1", 0.1), ("P1", 0.25), ("P1", 0.45), ("P1", 0.6), ("T", 0.45)} <= set(done)
+    for mode, bias in done:
         b = json.load(open(R6.convergence_file("dual", bias, mode)))["burst"]
         assert all(b[k] < 1e-5 for k in ("shift_rel", "tau_rel", "traj_rel")), (mode, bias, b)
-        assert np.isnan(b["padded_tau_rel"])                     # the padded crossing never saw a 6AS6 tail cross
-    for bias in (0.25, 0.45):
-        assert json.load(open(R6.convergence_file("dual", bias, "P2"))).get("burst") is None
+        if (mode, bias) != ("P2", 0.6):   # the padded crossing saw only P2 0.6 mA's reference tail cross
+            assert np.isnan(b["padded_tau_rel"])
 
 
 def test_rescore_convergence_refuses_a_different_trace(tmp_path, monkeypatch):

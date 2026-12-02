@@ -37,7 +37,8 @@ spice6as6/tests/test_netlists_6as6.py parses all of it and fails on any divergen
 Usage: python spice6as6/run_refs.py [dual] [r51] [dual:0.25] [dual/T] [dual/P2:0.45] ...   (model[/mode][:bias]; every
        P1 BIASES case if none given; ~2-4 min each, except the P1 0.6 mA burst: ~2 h, dk6as6/RESULTS.md)
        python spice6as6/run_refs.py --write-netlist   (rewrites models/*.inc and stage_6as6*.cir; no ngspice needed)
-       python spice6as6/run_refs.py --convergence [dual] [dual/T:0.25]  (TIGHT rerun vs the committed JSONs; ~2x)
+       python spice6as6/run_refs.py --convergence [dual] [dual/T:0.25]  (TIGHT rerun vs the committed JSONs; ~2x;
+       a bare model or model/mode skips TIGHT_NOT_RUN, #125)
        python spice6as6/run_refs.py --analyse-only [cases]  (re-analyse the published runs in out/; no ngspice)
        python spice6as6/run_refs.py --clean [out] [out_tight]  (remove killed / superseded runs' leftovers, #130)
 Publication of the raw output (staging, run directories, the .current pointer, locks, pinned readers, atomic JSON
@@ -613,6 +614,23 @@ def convergence_file(model="dual", bias=BIAS_MA, mode=MODE):
     return os.path.join(HERE, f"convergence_{tag(model, mode)}_{bias:g}mA.json")
 
 
+# #125: the dual references (MODE_BIASES) with no TIGHT record, and why; every other one has a committed
+# convergence_<tag>_<bias>mA.json made with TIGHT (test_every_dual_reference_has_a_tight_status). A bare
+# `--convergence dual` or `dual/T` skips these with the reason; `dual/T:0.25` still runs one (and fails as below).
+# First-step abort (dk6as6/RESULTS.md, "TIGHT convergence of the new references"): the transient's first points move
+# the cathode by ~4e-8 V from the .op solution (inside Newton's reltol), the valve capacitances couple that onto Cin as
+# a fixed charge step, and ngspice's truncation-error test (src/spicelib/analysis/cktterr.c: charge tolerance
+# reltol * max(|q|, chgtol) / delta, here q ~ 0) reads a fixed step as a divided difference growing as 1/delta^2, so
+# under TIGHT's reltol * chgtol = 1e-24 C (SOLVER's: 1e-22 C) no time step passes: "Timestep too small" at ~2.5 ns.
+FIRST_STEP = "TIGHT aborts at ngspice's first time steps (Timestep too small, ~2.5 ns): truncation-error test, #125"
+TIGHT_NOT_RUN = {
+    ("T", 0.1): FIRST_STEP + " (every sine and the burst)",
+    ("T", 0.25): FIRST_STEP + " (every sine and the burst)",
+    ("T", 0.35): FIRST_STEP + " (the 0.5 / 2 / 8 V sines)",
+    ("T", 0.6): "out of range: above T's envelope with or without grid current (stage.SUPPORTED_MA, 0.5 mA)",
+}
+
+
 def burst_from_dir(model, bias, out, mode=MODE):
     """burst_metrics of the 4 V burst trace <case>_burst.txt in run directory `out` (relative to HERE, or absolute)."""
     t, v = load_wrdata(os.path.join(HERE, out, f"{case(model, bias, mode)}_burst.txt"), 4)
@@ -681,9 +699,23 @@ def cases(args):
     return out
 
 
+def convergence_cases(args):
+    """--convergence's [(model, mode, bias, why)]: cases(args), with why = the TIGHT_NOT_RUN reason for a dual case
+    named without a bias (a bare model or model/mode, which skips it, #125), else None (an explicit model/mode:bias
+    always runs)."""
+    out = []
+    for arg in args:
+        out += [(m, md, b, TIGHT_NOT_RUN.get((md, b)) if m == "dual" and ":" not in arg else None)
+                for m, md, b in cases([arg])]
+    return out
+
+
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--convergence"]:
-        for mdl, md, bias in cases(sys.argv[2:] or ["dual"]):
+        for mdl, md, bias, why in convergence_cases(sys.argv[2:] or ["dual"]):
+            if why:
+                print(f"skipped {case(mdl, bias, md)}: {why}")
+                continue
             print(json.dumps(convergence(mdl, bias, md), indent=1))
         sys.exit(0)
     if sys.argv[1:2] == ["--rescore-convergence"]:   # --rescore-convergence DIR case ... (#124; no ngspice)

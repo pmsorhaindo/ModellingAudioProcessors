@@ -191,6 +191,37 @@ def test_committed_references_were_made_with_these_settings(model, mode, bias):
         assert "grid" not in gen and "ig1" not in ref["op"]
 
 
+@pytest.mark.parametrize("mode, bias", [(m, b) for m in R.MODE_BIASES for b in R.MODE_BIASES[m]])
+def test_every_dual_reference_has_a_tight_status(mode, bias):
+    """#125: every dual reference has a complete TIGHT record (made with run_refs.TIGHT against that reference, with a
+    burst comparison) or a stated reason in run_refs.TIGHT_NOT_RUN, never both and never neither."""
+    fn = R.convergence_file("dual", bias, mode)
+    if (mode, bias) in R.TIGHT_NOT_RUN:
+        assert not os.path.exists(fn), f"{fn} exists but TIGHT_NOT_RUN says it was not run"
+        return
+    d = json.load(open(fn))
+    assert d["solver"] == R.TIGHT and d["model"] == "dual" and d["bias_ma"] == bias
+    assert d.get("mode", "P1") == mode
+    assert d["burst"] is not None and "note" not in d, f"{fn} is a partial record"
+    assert set(d["harm_db"]) == set(R12.AMPS)
+
+
+def test_tight_not_run_names_only_dual_references():
+    for mode, bias in R.TIGHT_NOT_RUN:
+        assert bias in R.MODE_BIASES[mode]
+
+
+def test_bare_convergence_skips_the_not_run_cases_and_says_why():
+    """#125: `--convergence dual/T` runs only T's cases with a TIGHT record and gives the reason for each other one;
+    an explicit dual/T:0.25 still runs (to reproduce the failure); P2 and P1 run every case."""
+    t = {b: why for _, _, b, why in R.convergence_cases(["dual/T"])}
+    assert set(t) == set(R.MODE_BIASES["T"])
+    assert {b for b, why in t.items() if why} == {b for m, b in R.TIGHT_NOT_RUN if m == "T"}
+    assert t[0.45] is None and "first time steps" in t[0.25] and "out of range" in t[0.6]
+    assert R.convergence_cases(["dual/T:0.25"]) == [("dual", "T", 0.25, None)]
+    assert all(why is None for *_, why in R.convergence_cases(["dual", "dual/P2"]))
+
+
 VALUE_KEYS = [k for k in VALUES if k not in {"CG3"} | {c[0] for c in circuit.VALVE_CAPS}] + ["Rk"]
 
 
