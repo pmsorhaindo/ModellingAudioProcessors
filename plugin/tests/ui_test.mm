@@ -16,7 +16,8 @@
  *   3. resize (page request -> host), and 20 open / close cycles: every WKWebView and editor view is deallocated
  *      (weak references), resident memory growth reported
  *
- *   map_ui_test [path.vst3] [--au] [--cycles 20] [--snap dir]    (--snap: PNGs of each view, from the WKWebView)
+ *   map_ui_test [path.vst3] [--au] [--cycles 20] [--snap dir] [--quick]
+ *     --snap: PNGs of each view, from the WKWebView; --quick: key-focus checks in mode 3 only
  */
 #import <AudioToolbox/AUCocoaUIView.h>
 #import <AudioToolbox/AudioToolbox.h>
@@ -44,6 +45,7 @@
 #include <cstdlib>
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -78,7 +80,13 @@ const char* kBypassSel = "#power";
 const char* kFocusKnobSel = "#a-bias6 .kbody";
 const char* kTextSel = "#notes-a";
 int g_cycles = 20;
+bool g_quick = false;                                   // --quick: focus mode 3 only (the default; 0-2 are the baseline record)
+double elapsed() {
+    static const NSTimeInterval t0 = [NSDate timeIntervalSinceReferenceDate];
+    return [NSDate timeIntervalSinceReferenceDate] - t0;
+}
 void check(bool ok, const char* what) {
+    if (getenv("MAP_UI_TEST_TIMES")) std::printf("%7.1f s", elapsed());
     std::printf("  %s  %s\n", ok ? "pass" : "FAIL", what);
     if (!ok) ++g_fail;
 }
@@ -112,17 +120,18 @@ WKWebView* find_webview(NSView* v) {
 }
 
 std::string js(WKWebView* wk, const std::string& code) {
-    __block bool done_ = false;
-    __block std::string out;
-    bool* done = &done_;
+    // shared state on the heap: the completion block may outlive a timed-out wait (a __block variable moves to the
+    // heap when WebKit copies the block, so a pointer taken to it beforehand would go stale)
+    struct Result { bool done = false; std::string out; };
+    auto r = std::make_shared<Result>();
     [wk evaluateJavaScript:[NSString stringWithUTF8String:code.c_str()]
-         completionHandler:^(id r, NSError* err) {
-             if (err) out = std::string("ERR ") + [[err description] UTF8String];
-             else if (r) out = [[NSString stringWithFormat:@"%@", r] UTF8String];
-             done_ = true;
+         completionHandler:^(id v, NSError* err) {
+             if (err) r->out = std::string("ERR ") + [[err description] UTF8String];
+             else if (v) r->out = [[NSString stringWithFormat:@"%@", v] UTF8String];
+             r->done = true;
          }];
-    wait_for([&] { return *done; });
-    return out;
+    wait_for([&] { return r->done; });
+    return r->out;
 }
 
 double resident_mb() {
@@ -477,8 +486,7 @@ std::string table_expected() {
 
 void snapshot(WKWebView* wk, const std::string& path) {
     if (path.empty()) return;
-    __block bool done_ = false;
-    bool* done = &done_;
+    auto done = std::make_shared<bool>(false);       // heap: see js()
     NSString* out = [NSString stringWithUTF8String:path.c_str()];
     [wk takeSnapshotWithConfiguration:nil completionHandler:^(NSImage* img, NSError*) {
         if (img) {
@@ -487,7 +495,7 @@ void snapshot(WKWebView* wk, const std::string& path) {
             [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:out atomically:YES];
             [rep release];
         }
-        done_ = true;
+        *done = true;
     }];
     wait_for([&] { return *done; }, 5.0);
     std::printf("  info  snapshot %s\n", path.c_str());
@@ -504,6 +512,11 @@ void show_view(WKWebView* wk, const char* view) {
 void editor_checks(Window& w, WKWebView* wk, Probe& probe, const char* fmt) {
     using namespace mapvs;
     check(wait_for([&] { return [[wk title] isEqualToString:@"Gyre"]; }), "page served from memory (document.title)");
+    if (getenv("MAP_UI_TEST_TIMES")) {
+        const double t0 = elapsed();
+        for (int i = 0; i < 20; ++i) js(wk, "1");
+        std::printf("  info  js round trip %.1f ms\n", (elapsed() - t0) / 20 * 1000);
+    }
     // synthetic NSEvents carry no hardware button state (WebKit's PointerEvent.buttons reads it): gyre.js documents this
     wait_for([&] { return js(wk, "window.gyre ? (gyre.syntheticEvents = true, 'y') : 'n'") == "y"; });
     check(wait_for([&] { return js(wk, "window.gyreHostFormat") == fmt; }), (std::string("page sees format ") + fmt).c_str());
@@ -599,7 +612,7 @@ void editor_checks(Window& w, WKWebView* wk, Probe& probe, const char* fmt) {
     spin(0.2);
 
     // keyboard focus (dev view: it has the text fields)
-    for (int mode = 0; mode <= 3; ++mode) {
+    for (int mode = g_quick ? 3 : 0; mode <= 3; ++mode) {
         const int f = focus_checks(w.win, w.host, wk, mode);
         if (mode < 3) std::printf("  -> mode %d: %d of the checks above did not hold\n", mode, f);
     }
@@ -987,6 +1000,7 @@ int main(int argc, char** argv) {
             if (std::string(argv[i]) == "--au") au = true;
             else if (std::string(argv[i]) == "--cycles" && i + 1 < argc) g_cycles = std::atoi(argv[++i]);
             else if (std::string(argv[i]) == "--snap" && i + 1 < argc) g_snap_dir = argv[++i];
+            else if (std::string(argv[i]) == "--quick") g_quick = true;
             else vst3 = argv[i];
         }
         std::setvbuf(stdout, nullptr, _IOLBF, 0);

@@ -1,13 +1,40 @@
-# #105 keyboard-focus spike: choc WebView in Gyre's VST 3 and AU editors
+# #105 keyboard-focus spike: choc WebView in Gyre's VST 3 and AU editors (done: GO)
 
 Step 1 of the #105 UI plan (Michael, 22 Nov 2026: "try webview with choc first, and try and scope out to see if we
 can handle keyboard focus appropriately early on to de risk the solution"). This is the go / no-go step before the full
 v0.1 UI. **No-go** means a target host loses its keys and none of the mitigations fixes it. The fallback is then
 VSTGUI, with the same design and parameter model.
 
-The spike runs on the current 12AX7 plugin. The page (`ui/spike/index.html`, served from memory) has a Drive knob,
-a Bypass button, a text field, the focus-mode selector (0–3), size buttons (75 / 100 / 150 / 200 %) and diagnostics:
-the keys forwarded to the host, the keys the page itself saw, `document.hasFocus()`, the size and devicePixelRatio.
+**Result: GO for focus mode 3** (Michael, 2 Dec 2026: "Go on Phase 2"), on the Live 12 run below. Phase 2 (the v0.1
+editor) replaced the spike page; the focus-mode selector is now in the dev view's Engine card, and the text fields are
+the A/B slots' notes.
+
+The spike ran on the 12AX7 plugin of the time. Its page (`ui/spike/index.html`, removed in Phase 2; in git history)
+had a Drive knob, a Bypass button, a text field, the focus-mode selector (0–3), size buttons and diagnostics: the keys
+forwarded to the host, the keys the page itself saw, `document.hasFocus()`, the size and devicePixelRatio.
+
+## DAW result: Ableton Live 12 (observed by Nina, not by the agent)
+
+Nina (Ohm's Ableton operator) ran the checklist below in Ableton Live 12 on a MacBook Air, AU and VST 3, driving it by
+keyboard and mouse, before 2 Dec 2026. As she reported it:
+
+| host | format | result in mode 3 | notes |
+|---|---|---|---|
+| Live 12 | AU | pass: checks 1, 2, 3, 4–7, 9, 10 and 6b | 9 and 10 are numbered on her run sheet; this file lists checks 1–8 |
+| Live 12 | VST 3 | pass: the same checks | the Bypass -> Drive bug below, then fixed in Phase 2 |
+
+- Check 3 (computer-keyboard MIDI after a knob drag and after a Bypass click) included held notes (A S D F) and rapid
+  presses (×60 at 40 ms): no stuck or late notes. Shift + letter fires Live's own shortcuts (automation mode, solo),
+  because Live's computer MIDI keyboard does not play notes while Shift is held; that happens with Live's own window
+  focused too, so it is not a Gyre fault.
+- Check 6b (Drive automation playback): the knob follows the automation, AU and VST 3.
+- Mode 0 swallows keys after a knob drag. **Mode 1 is the lowest mode that passes checks 1 and 2.** Mode 3 stays the
+  default.
+- **Not run:** check 8 (session save / reload), Live 11, Logic / GarageBand, Reaper.
+- **Bug found (VST 3 only; the AU was never affected).** Focus mode 2: clicking Bypass set Drive to 0, and undo did not
+  restore it. Focus mode 3: the first Bypass click after a knob-drag sequence jumped Drive from 2.44 to 0.00 once (four
+  retries did not reproduce it). Root cause and fix: [plugin/README.md](../README.md#editor-105), "Bypass -> Drive";
+  regression test: `map_ui_test` (`bypass_drive_checks`).
 
 ## Focus modes (cumulative; mode 3 is the default)
 
@@ -68,9 +95,10 @@ Also checked by `map_ui_test`, both formats (all pass):
 Unchanged by the spike: the engine test, the smoothing test, the Steinberg validator (47 / 47, extensive 537 / 537),
 the VST 3 and AU nulls (exact) and auval (`AU VALIDATION SUCCEEDED`). Logs are in the PR.
 
-## DAW checklist (for Michael: not run by the agent)
+## DAW checklist (run by Nina in Live 12, above; not run by the agent)
 
-The agent cannot drive a DAW's GUI, so the matrix below is empty until someone runs it. Ableton Live 11 and 12 are
+The agent cannot drive a DAW's GUI. With the Phase 2 editor, the focus mode is in the dev view (Engine card), the Drive
+knob is in the user view, Bypass is the Power button in the header, and the text fields are the dev view's slot notes. Ableton Live 11 and 12 are
 installed on this Mac. Logic and Reaper are not, and GarageBand (AU) can stand in for Logic if needed.
 
 **Setup.**
@@ -111,8 +139,8 @@ the page) to record which mitigations were needed. The mode is kept per host pro
 
 | host | format | 1 space | 2 shortcuts | 3 MIDI keys | 4 text field | 5 focus back | 6 close / reopen / resize | 7 HiDPI | 8 reload | lowest mode needed |
 |---|---|---|---|---|---|---|---|---|---|---|
-| Live 12 | AU | | | | | | | | | |
-| Live 12 | VST 3 | | | | | | | | | |
+| Live 12 | AU | pass | pass | pass | pass | pass | pass (6b: automation follows) | pass | not run | 1 (Nina) |
+| Live 12 | VST 3 | pass | pass | pass | pass | pass | pass (6b: automation follows) | pass | not run | 1 (Nina); Bypass -> Drive bug, fixed in Phase 2 |
 | Live 11 | AU | | | | | | | | | |
 | Live 11 | VST 3 | | | | | | | | | |
 | Logic (or GarageBand) | AU | | | | | | | | | |

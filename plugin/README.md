@@ -30,8 +30,10 @@ these, so a renamed plugin looks like a new plugin to them, and old sessions wil
 | `src/*/Info.plist.in` | bundle plists, filled from `map_identity.h` |
 | `src/ui/map_webui.{h,mm}` | the web editor both formats share: choc WebView in an NSView, page served from memory, the JS bridge, the key-focus policy (#105) |
 | `src/au/map_au_view.mm` | the AU's Cocoa view factory (`kAudioUnitProperty_CocoaUI`) and view; parameters through the AudioUnit API |
-| `ui/` | the page files, compiled in by `cmake/embed_resources.cmake` |
-| `tests/ui_test.mm` | both editors in a test window: page load, parameter bridge both ways, NaN / out-of-range from the page, resize, key focus per mitigation mode, open / close with dealloc checks |
+| `src/ui/map_ui_params.h` | the parameter table the page gets, built from `map_params.h` |
+| `src/map_meters.h` | the meter snapshot, the AU meter / UI-state properties, the VST 3 meter output parameters |
+| `ui/` | the page (user and dev views, settings, about), compiled in by `cmake/embed_resources.cmake` |
+| `tests/ui_test.mm` | both editors in a test window: page load, the parameter table, the bridge both ways, the gesture guard, NaN / out-of-range from the page, the Bypass → Drive regression, the T cap, A/B, meters end to end, resize, key focus per mitigation mode, UI state across reopen, open / close with dealloc checks |
 | `tests/smoothing_test.cpp` | #73 / #115: full-range Drive / Output / Bias moves during a sine and silence on both paths (worst step vs a continuous reference, stated limits), 6AS6 Mode switches, block sizes 16 / 64 / 512, the Drive ramp vs aliasing ([12AX7 results](../prototypes/fullstage/cpp/RESULTS-smoothing.md), [6AS6 results](../prototypes/fullstage/cpp/RESULTS-smoothing-6as6.md)) |
 | `tests/engine_test.cpp` | engine tests, both paths: exact null vs each path's core (3 qualities × 44.1 / 48 / 96 kHz, stereo and mono; 6AS6 modes, the T cap, the filter), bypass, live quality / bias / valve / mode switches with no allocation, lock or listed syscall in `process()`, null after a switch, NaN / inf input and parameters, saved-state decoding |
 | `tests/rt_hooks.cpp` | test-only dylib linked into the engine test: counts locks, waits, allocations and common syscalls on the audio thread (dyld interposing) |
@@ -98,29 +100,63 @@ Record the source commit or CI run, Live and macOS versions, and the result for 
 
 ## Editor (#105)
 
-Michael's choice (22 Nov 2026): a WebView with CHOC first, VSTGUI as the fallback. Status: **keyboard-focus spike**,
-the go / no-go step before the full UI. The page (`ui/spike/index.html`) has a Drive knob, a Bypass button, a text
-field, the focus-mode selector and diagnostics. Results and the DAW checklist: [ui/FOCUS_SPIKE.md](ui/FOCUS_SPIKE.md).
+Michael's choice (22 Nov 2026): a WebView with CHOC first, VSTGUI as the fallback. The keyboard-focus spike was a GO
+(Nina's Live 12 run, AU and VST 3; Michael, 2 Dec 2026): [ui/FOCUS_SPIKE.md](ui/FOCUS_SPIKE.md). The v0.1 editor is
+one page (`ui/index.html`, `gyre.css`, `gyre.js`, three small textures), from Ohm's mockups:
 
-- **Shared code.** `src/ui/map_webui.mm` builds one NSView with the WKWebView in it. The VST 3 `IPlugView` adds it to
-  the host's parent view; the AU factory returns it inside its own view. The page is served from memory through
-  choc's `fetchResource` under a private `gyre://` scheme (no `file://`), and may not navigate anywhere else.
-- **Parameters.** Page edits are host edits: VST 3 `beginEdit` / `performEdit` / `endEdit`; AU begin / end gesture
-  events and `AUParameterSet`. Values from the page that are NaN or outside [0, 1] are dropped. Host automation and
-  state recall reach the page through `WebEditor::set_param` (relaxed atomics and a dirty mask, any thread), which a
-  ~30 Hz main-thread timer sends to the page as one `evaluateJavascript` call. The UI never touches the engine.
-- **Key focus.** A focused WKWebView swallows the host's keys (reproduced by `map_ui_test` in mode 0: the space bar
-  and letter keys after a knob drag, and Cmd-Z). The editor adds three mitigations, cumulative, selectable in the
-  spike page; mode 3 (all three) is the default: (a) keys go to the next responder unless a page text input has focus,
-  and Cmd shortcuts are left to the host's menus; (b) the web view refuses first responder on clicks, and the first
-  click acts; (c) it takes key focus only while a page text input has focus, and hands it back on blur (Esc, a click
-  elsewhere in the page or in the host).
+- **User view** (1000 × 600 at 100 %): VU (output or input; 0 VU = −18 dBFS RMS, a display calibration) and a peak
+  ladder, Drive, Character (6AS6 T / P1; P2 is dev only), Bias (6AS6 mA; T never above the 0.5 mA cap), Filter,
+  Output, Power (Bypass). Mix is not shown: it is not in the core. The settings popover has Quality, Engine (6AS6 /
+  Legacy 12AX7, v0.1 only: with it, Character and Filter are inactive and Bias sets the 12AX7 Rk), window size
+  75–200 %, the meter source, the resampler and the reported latency. Defaults are the code defaults
+  (`map_params.h`) until #144's presets.
+- **Dev view** (1200 × 800): A/B slots, each a full snapshot of every parameter except Bypass. Copy A → B, B → A, swap;
+  switching sends the other slot's values as host edits, and the engine rebuilds (valve, quality) and crossfades as
+  for any change. The listening slot edits the host; the standby slot edits its snapshot. Rows: valve, mode (P2 badged
+  experimental), 6AS6 bias with the T cap, 12AX7 bias, quality, filter, drive, output. Grid current and the resampler
+  are shown as fixed in v0.1 (the engine builds grid current on, h = 1, and k140 on the 6AS6 path, the shipped FIR on
+  the 12AX7 path; neither is a plugin parameter). WDF, ADAA (#136), level-match, Mix and instant A/B are greyed as
+  planned. Cards: input / output levels, solver counters, the running engine (valve, mode, bias, oversampling,
+  internal rate, resampler, latency) and the key-focus mode.
+- **About**: Gyre MIT, VST 3 SDK MIT, AudioUnitSDK Apache-2.0, CHOC ISC (with its notice).
+- A/B slots, notes, the view, zoom and meter source are the page's **UI state**, kept per plugin instance (VST 3
+  controller; AU custom property 64106) for as long as it lives. They are not in the saved session, so the state
+  layout is unchanged.
+
+**Bridge** (`src/ui/map_webui.{h,mm}`, both formats):
+- The page is served from memory through choc's `fetchResource` under a private `gyre://` scheme (no `file://`) and
+  may not navigate anywhere else. Before its scripts run it gets the parameter table, built from `map_params.h`
+  (`src/ui/map_ui_params.h`): ids, ranges, defaults and names cannot drift from the plugin.
+- Page edits are host edits: VST 3 `beginEdit` / `performEdit` / `endEdit`, AU gesture events and `AUParameterSet`.
+  A **gesture guard** keeps the host's view consistent whatever the page sends: one open gesture at a time, every
+  begin has one end on the same id (a begin on another id ends the open one, a set outside a gesture is wrapped in
+  its own, stray ends are ignored, a page reload or closing the editor ends the open gesture). Values that are NaN or
+  outside [0, 1], and unknown ids, are dropped.
+- Host automation and state recall reach the page through `WebEditor::set_param` (relaxed atomics and a dirty mask,
+  any thread); a ~30 Hz main-thread timer sends the changes and the latest meter window in one `evaluateJavascript`.
+- **Meters.** The engine publishes one snapshot per ~1/30 s window from the audio thread (input / output peak and
+  RMS, the running stage's solver counters, the active configuration) through a single-writer seqlock: no
+  allocation, lock or syscall (`engine_test` checks it with a reader thread running). The AU's view reads it through
+  a custom property (64105); the VST 3 processor sends each new window as read-only, hidden output parameters
+  (IDs 100–121, `src/map_meters.h`), which the controller decodes. VU ballistics and the peak hold are in the page.
+- **Key focus**: three mitigations, cumulative; mode 3 is the default, selectable in the dev view. (a) keys go to the
+  next responder unless a page text input has focus, and Cmd shortcuts are left to the host's menus; (b) the web view
+  refuses first responder on clicks, and the first click acts; (c) it takes key focus only while a page text input
+  has focus, and hands it back on blur (Esc, a click elsewhere in the page or in the host).
+- **Bypass → Drive (Live 12, VST 3; fixed).** A knob drag ended only on `pointerup`. When the web view never got the
+  drag's mouse-up, the knob kept pointer capture: the pointer moving to Bypass, or the click on it (which WebKit
+  sends to the captured knob), dragged Drive inside the still-open gesture, so undo went back to before the drag.
+  Now a move with no button held ends the drag (`PointerEvent.buttons`, the hardware state); a mouse-down while a
+  drag is open ends it natively before WebKit gets the click (`wv_mouseDown`), so the click reaches what is under the
+  pointer; a press elsewhere, window blur and page hide end it too. `map_ui_test` reproduces the lost mouse-up and
+  checks Drive, the edited ids, the gesture pairing and undo in focus modes 2 and 3, both formats.
 - **Objective-C names.** The AU's view classes carry a per-build suffix (`MAP_OBJC_SUFFIX`: version + a token drawn at
   configure time), so two builds in one host process cannot collide. choc names its own runtime classes uniquely.
-- **Size.** 760 × 400 points for the spike; VST 3 hosts may resize it between 75 % and 200 %
-  (`checkSizeConstraint`), and the page can ask for a size (`IPlugFrame::resizeView`, AU view frame). HiDPI is the
-  WKWebView's own (devicePixelRatio 2 on a Retina display).
-- Right-click › Inspect Element opens Safari's inspector on the page (v0.1 test builds).
+- **Size.** The page scales to the window (CSS transform, so HiDPI stays vector-sharp) and asks for its view's size at
+  the chosen zoom (`IPlugFrame::resizeView`; the AU view's frame). A VST 3 host may resize between 750 × 450 and
+  2400 × 1600.
+- Right-click › Inspect Element opens Safari's inspector on the page (v0.1 test builds). In a desktop browser the
+  page runs against a mock host (`#dev`, `#settings`, `#about` open a view or panel), for review without a DAW.
 
 ## Parameters
 

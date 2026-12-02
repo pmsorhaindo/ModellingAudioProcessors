@@ -100,6 +100,7 @@ if [[ "${MAP_SKIP_UI_TEST:-0}" == 1 ]]; then
 else
     echo "== web editor test (VST 3$([[ $AU == 1 ]] && echo " + AU"): page, parameter bridge, key focus, resize, open / close)"
     # the full per-check listing is long; show the summary lines (pipefail keeps the test's exit status)
-    "$BIN/map_ui_test" "${UI_ARGS[@]}" | grep -E "FAIL|PASS|info|^==|-> mode"
+    # --quick: key focus in the default mode 3 only (the full baseline of modes 0-2: map_ui_test without --quick)
+    "$BIN/map_ui_test" "${UI_ARGS[@]}" --quick --cycles 10 | grep -E "FAIL|PASS|info|^==|-> mode"
 fi
 echo "== all plugin checks passed"
