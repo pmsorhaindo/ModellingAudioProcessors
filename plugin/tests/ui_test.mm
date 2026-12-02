@@ -16,7 +16,7 @@
  *   3. resize (page request -> host), and 20 open / close cycles: every WKWebView and editor view is deallocated
  *      (weak references), resident memory growth reported
  *
- *   map_ui_test [path.vst3] [--au] [--cycles 20]
+ *   map_ui_test [path.vst3] [--au] [--cycles 20] [--snap dir]    (--snap: PNGs of each view, from the WKWebView)
  */
 #import <AudioToolbox/AUCocoaUIView.h>
 #import <AudioToolbox/AudioToolbox.h>
@@ -24,6 +24,7 @@
 #import <WebKit/WebKit.h>
 
 #include "map_identity.h"
+#include "map_meters.h"
 #include "map_params.h"
 
 #include "pluginterfaces/gui/iplugview.h"
@@ -31,14 +32,18 @@
 #include "pluginterfaces/vst/ivsteditcontroller.h"
 #include "public.sdk/source/vst/hosting/hostclasses.h"
 #include "public.sdk/source/vst/hosting/module.h"
+#include "public.sdk/source/vst/hosting/parameterchanges.h"
 #include "public.sdk/source/vst/hosting/plugprovider.h"
+#include "public.sdk/source/vst/hosting/processdata.h"
 
 #include <mach/mach.h>
 #include <objc/runtime.h>
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -66,9 +71,24 @@ using namespace Steinberg::Vst;
 namespace {
 
 int g_fail = 0;
+// the page's controls: the user view's Drive knob, the Power (Bypass) button in the header, and in the dev view the
+// listening slot's 6AS6 Bias knob and slot A's notes field (the page's text input)
+const char* kDriveSel = "#u-drive .kbody";
+const char* kBypassSel = "#power";
+const char* kFocusKnobSel = "#a-bias6 .kbody";
+const char* kTextSel = "#notes-a";
 int g_cycles = 20;
 void check(bool ok, const char* what) {
     std::printf("  %s  %s\n", ok ? "pass" : "FAIL", what);
+    if (!ok) ++g_fail;
+}
+std::string fmt_d(const char* f, double v) {
+    char b[160];
+    std::snprintf(b, sizeof b, f, v);
+    return b;
+}
+void check(bool ok, const char* what, const std::string& detail) {
+    std::printf("  %s  %s%s%s\n", ok ? "pass" : "FAIL", what, detail.empty() ? "" : ": ", detail.c_str());
     if (!ok) ++g_fail;
 }
 void note(bool ok, const char* what) { std::printf("  %s  %s\n", ok ? "yes " : "no  ", what); }
@@ -163,12 +183,171 @@ void key(NSWindow* w, NSString* chars, unsigned short code) {
 }
 NSString* str(unichar c) { return [NSString stringWithCharacters:&c length:1]; }
 
+// ---- host-side edit log (both formats) -----------------------------------------------------------------------
+// what the host saw from the editor: begin / perform / end per parameter id, in order
+struct Ev {
+    char type;      // 'b' begin, 'p' perform (value change), 'e' end
+    int id;
+    double v;
+};
+struct Probe {
+    std::vector<Ev> log;
+    std::function<double(int)> norm;            // the host's current normalized value of a parameter
+    std::function<void(int, double)> set_norm;  // the host sets a value (an undo step)
+    // the host's undo history: one entry per closed gesture (id, value before, value after)
+    struct Step { int id; double before, after; };
+    std::vector<Step> undo;
+    std::vector<std::pair<int, double>> open;   // gestures begun and not yet ended: id, value before
+    // the last value the host knows for each id (from performs). Notifications may arrive after the value has already
+    // changed (AU listeners run later on the run loop), so a gesture's "before" comes from here, not from norm().
+    std::map<int, double> known;
+    void reset(std::initializer_list<int> ids) {
+        log.clear();
+        undo.clear();
+        open.clear();
+        known.clear();
+        for (int id : ids) known[id] = norm(id);
+    }
+    double value(int id) { return known.count(id) ? known[id] : norm(id); }
+    void begin(int id) { log.push_back({'b', id, 0}); open.push_back({id, value(id)}); }
+    void perform(int id, double v) { log.push_back({'p', id, v}); known[id] = v; }
+    void end(int id) {
+        log.push_back({'e', id, 0});
+        for (auto it = open.begin(); it != open.end(); ++it)
+            if (it->first == id) { undo.push_back({id, it->second, value(id)}); open.erase(it); break; }
+    }
+};
+
+/* Gesture invariants: every perform is inside an open gesture on the same id; gestures do not nest or interleave
+ * (one control at a time); every begin has exactly one end on the same id; nothing is left open. Returns "" if they
+ * hold, else the first violation. */
+std::string gesture_violation(const std::vector<Ev>& log) {
+    int open = -1;
+    char buf[160];
+    for (std::size_t i = 0; i < log.size(); ++i) {
+        const Ev& e = log[i];
+        if (e.type == 'b') {
+            if (open >= 0) { std::snprintf(buf, sizeof buf, "begin(%d) while %d is open (event %zu)", e.id, open, i); return buf; }
+            open = e.id;
+        } else if (e.type == 'p') {
+            if (open != e.id) { std::snprintf(buf, sizeof buf, "perform(%d) outside its gesture (open %d, event %zu)", e.id, open, i); return buf; }
+        } else {
+            if (open != e.id) { std::snprintf(buf, sizeof buf, "end(%d) without its begin (open %d, event %zu)", e.id, open, i); return buf; }
+            open = -1;
+        }
+    }
+    if (open >= 0) { std::snprintf(buf, sizeof buf, "gesture on %d never ended", open); return buf; }
+    return "";
+}
+
+void mouse_moved(NSWindow* w, NSPoint p) {
+    NSEvent* e = [NSEvent mouseEventWithType:NSEventTypeMouseMoved location:p modifierFlags:0 timestamp:(g_t += 0.02)
+                                windowNumber:[w windowNumber] context:nil eventNumber:g_evn++ clickCount:0 pressure:0];
+    [w sendEvent:e];
+}
+
+/* The #105 Bypass -> Drive bug (Live 12, VST 3: a Bypass click after a knob drag set Drive to 0, and undo did not
+ * restore it). Drag Drive, move to Bypass, click it, in three ways:
+ *   normal      the mouse-up of the drag reaches the web view
+ *   inactive    the window is not key when the drag starts (another window is)
+ *   lost-up     the web view never sees the drag's mouse-up (a host that eats it), then the mouse moves to Bypass
+ * After each: Drive unchanged since the drag ended, Bypass toggled, only Bypass's id edited by the click, the gesture
+ * invariants hold, and undoing the two gestures restores Drive and Bypass. Returns the number of failures. */
+int bypass_drive_checks(NSWindow* win, WKWebView* wk, Probe& probe, int mode, const char* knob, const char* bypass,
+                        int drive_id, int bypass_id) {
+    js(wk, "gyre_focusMode(" + std::to_string(mode) + ")");
+    spin(0.1);
+    [win setAcceptsMouseMovedEvents:YES];
+    int fails = 0;
+    for (const char* variant : {"normal", "inactive", "lost-up"}) {
+        const std::string v = variant;
+        NSWindow* other = nil;
+        if (v == "inactive") {
+            other = [[NSWindow alloc] initWithContentRect:NSMakeRect(60, 60, 200, 100) styleMask:NSWindowStyleMaskTitled
+                                                  backing:NSBackingStoreBuffered defer:NO];
+            [other setReleasedWhenClosed:NO];
+            [other orderFrontRegardless];
+            [other makeKeyWindow];
+            spin(0.1);
+        }
+        probe.set_norm(drive_id, 0.3);              // a known start: Drive 2.4x, room to rise and to fall
+        probe.set_norm(bypass_id, 0.0);
+        spin(0.3);
+        probe.reset({drive_id, bypass_id});
+        const double d0 = probe.norm(drive_id), b0 = probe.norm(bypass_id);
+        const NSPoint k = element_point(wk, knob), b = element_point(wk, bypass);
+        const bool dbg = getenv("MAP_UI_TEST_DEBUG") != nullptr;
+        if (dbg)
+            js(wk, "window.__mm = []; if (!window.__mmOn) { window.__mmOn = 1; for (const t of ['pointermove','mousemove']) "
+                   "document.addEventListener(t, e => __mm.push(t[0] + ':' + e.which + '/' + e.button + '/' + e.buttons + '/' + "
+                   "(e.pressure === undefined ? '-' : e.pressure)), true); } 0");
+        mouse(win, NSEventTypeLeftMouseDown, k);
+        spin(0.05);
+        for (int i = 1; i <= 10; ++i) {
+            mouse(win, NSEventTypeLeftMouseDragged, NSMakePoint(k.x, k.y + 3.0 * i));   // up: Drive rises
+            spin(0.03);
+        }
+        if (v != "lost-up") mouse(win, NSEventTypeLeftMouseUp, NSMakePoint(k.x, k.y + 30));
+        spin(0.3);
+        const double d1 = probe.norm(drive_id);
+        // the pointer travels down to the Bypass button (button up), then clicks it
+        for (int i = 1; i <= 10; ++i) {
+            mouse_moved(win, NSMakePoint(k.x + (b.x - k.x) * i / 10.0, k.y + 30 + (b.y - k.y - 30) * i / 10.0));
+            spin(0.02);
+        }
+        if (dbg) std::printf("  debug [%s] events: %s\n", variant, js(wk, "__mm.join(' ')").c_str());
+        click(win, b);
+        spin(0.4);
+        const double d2 = probe.norm(drive_id), b2 = probe.norm(bypass_id);
+        bool only_bypass = true;    // after the drag's last Drive event, the host saw edits on Bypass only
+        std::size_t last_drive = 0;
+        for (std::size_t i = 0; i < probe.log.size(); ++i)
+            if (probe.log[i].id == drive_id) last_drive = i;
+        bool seen_bypass = false;
+        for (std::size_t i = 0; i < probe.log.size(); ++i) {
+            if (probe.log[i].id == bypass_id) seen_bypass = true;
+            if (seen_bypass && probe.log[i].id != bypass_id && !(probe.log[i].type == 'e' && i <= last_drive))
+                only_bypass = false;
+        }
+        const std::string viol = gesture_violation(probe.log);
+        // undo the steps the host recorded, newest first
+        for (auto it = probe.undo.rbegin(); it != probe.undo.rend(); ++it) probe.set_norm(it->id, it->before);
+        spin(0.2);
+        const double d3 = probe.norm(drive_id), b3 = probe.norm(bypass_id);
+        char buf[400];
+        auto report = [&](bool ok, const std::string& what) {
+            std::snprintf(buf, sizeof buf, "[mode %d, %s] %s", mode, variant, what.c_str());
+            check(ok, buf);
+            fails += !ok;
+        };
+        std::snprintf(buf, sizeof buf, "Drive unchanged by the Bypass click (after drag %.4f, after click %.4f)", d1, d2);
+        report(d1 > d0 && d2 == d1, buf);
+        report((b2 >= 0.5) != (b0 >= 0.5), "Bypass toggled");
+        report(only_bypass && seen_bypass, "the click edited Bypass's id only");
+        report(viol.empty(), "every beginEdit has one endEdit on the same id, no interleaving" +
+                                 (viol.empty() ? std::string() : " (" + viol + ")"));
+        std::snprintf(buf, sizeof buf, "undo of the recorded gestures restores Drive and Bypass (%.4f / %.4f, want %.4f / %.4f)",
+                      d3, b3, d0, b0);
+        report(std::abs(d3 - d0) < 1e-9 && (b3 >= 0.5) == (b0 >= 0.5), buf);
+        if (other) {
+            [other orderOut:nil];
+            [other close];
+            [other release];
+            [win makeKeyWindow];
+        }
+        // leave Bypass off for the next variant
+        if (probe.norm(bypass_id) >= 0.5) probe.set_norm(bypass_id, 0.0);
+        spin(0.2);
+    }
+    return fails;
+}
+
 // ---- focus checks, one mode --------------------------------------------------------------------------------------
 // returns the number of failed checks for this mode
 int focus_checks(NSWindow* win, MapUITestHostView* hostv, WKWebView* wk, int mode) {
     std::printf(" focus mode %d\n", mode);
     js(wk, "gyre_focusMode(" + std::to_string(mode) + ")");
-    js(wk, "document.getElementById('notes').value = ''");
+    js(wk, std::string("(e => { e.value = ''; e.dispatchEvent(new Event('input')); })(document.querySelector('") + kTextSel + "'))");
     spin(0.1);
     [win makeFirstResponder:hostv];
     int fails = 0;
@@ -180,7 +359,7 @@ int focus_checks(NSWindow* win, MapUITestHostView* hostv, WKWebView* wk, int mod
     };
 
     // 1. click (and drag) a control, then the space bar
-    drag(win, element_point(wk, "#knob"), 20);
+    drag(win, element_point(wk, kFocusKnobSel), 20);
     const bool wv_first = [win firstResponder] == wk;
     if (mode >= 2) expect(!wv_first, "web view did not become first responder on a knob drag");
     else note(wv_first, "web view became first responder on a knob drag");
@@ -192,19 +371,19 @@ int focus_checks(NSWindow* win, MapUITestHostView* hostv, WKWebView* wk, int mod
     key(win, @"a", 0);   // a computer-keyboard MIDI key in most hosts
     spin(0.3);
     expect(hostv->keyDowns == kd0 + 2 && hostv->keyUps == ku0 + 2, "letter key (MIDI keyboard) reached the host view");
-    click(win, element_point(wk, "#bypass"));
-    click(win, element_point(wk, "#bypass"));
+    click(win, element_point(wk, kBypassSel));
+    click(win, element_point(wk, kBypassSel));
     const int kd1 = hostv->keyDowns;
     key(win, @" ", 49);
     spin(0.3);
     expect(hostv->keyDowns == kd1 + 1, "space bar after clicking a button reached the host view");
-    const std::string pressed = js(wk, "document.getElementById('bypass').classList.contains('on') ? 'on' : 'off'");
+    const std::string pressed = js(wk, "gyre.param(4) >= 0.5 ? 'on' : 'off'");
     expect(pressed == "off", "space bar did not press the page's button");
     NSEvent* cmdz = key_event(win, NSEventTypeKeyDown, @"z", 6, NSEventModifierFlagCommand);
     expect(![win performKeyEquivalent:cmdz], "Cmd-Z not claimed by the web view (left to the host's menus)");
 
     // 2. the text field
-    click(win, element_point(wk, "#notes"));
+    click(win, element_point(wk, kTextSel));
     spin(0.2);
     expect([win firstResponder] == wk, "clicking the text field gave the web view key focus");
     key(win, @"a", 0);
@@ -212,7 +391,7 @@ int focus_checks(NSWindow* win, MapUITestHostView* hostv, WKWebView* wk, int mod
     key(win, str(NSLeftArrowFunctionKey), 123);
     key(win, @"X", 7);
     spin(0.2);
-    const std::string v = js(wk, "document.getElementById('notes').value");
+    const std::string v = js(wk, std::string("document.querySelector('") + kTextSel + "').value");
     expect(v == "aXb", ("typing and the left arrow edit the text field (got \"" + v + "\")").c_str());
     const int kd2 = hostv->keyDowns;
     key(win, @" ", 49);
@@ -230,8 +409,8 @@ int focus_checks(NSWindow* win, MapUITestHostView* hostv, WKWebView* wk, int mod
     spin(0.3);
     expect(hostv->keyDowns == kd3 + 1, "space bar after Esc reached the host view");
     // click elsewhere in the page
-    click(win, element_point(wk, "#notes"));
-    click(win, element_point(wk, "#knob"));
+    click(win, element_point(wk, kTextSel));
+    click(win, element_point(wk, kFocusKnobSel));
     spin(0.3);
     expect([win firstResponder] != wk || mode < 2, "a click on the knob after the field took key focus back");
     const int kd4 = hostv->keyDowns;
@@ -239,14 +418,14 @@ int focus_checks(NSWindow* win, MapUITestHostView* hostv, WKWebView* wk, int mod
     spin(0.3);
     expect(hostv->keyDowns == kd4 + 1, "space bar after clicking away from the field reached the host view");
     // click on the host outside the editor
-    click(win, element_point(wk, "#notes"));
-    click(win, NSMakePoint(1600, 100));   // window coordinates (y up): the host area below the editor
+    click(win, element_point(wk, kTextSel));
+    click(win, NSMakePoint(1650, 40));    // window coordinates (y up): the host area outside the editor
     spin(0.3);
     const std::string active = js(wk, "document.activeElement ? document.activeElement.id : ''");
     if (getenv("MAP_UI_TEST_DEBUG"))
         std::printf("  debug first responder %s, active element \"%s\"\n",
                     [NSStringFromClass([[win firstResponder] class]) UTF8String], active.c_str());
-    expect([win firstResponder] == hostv && active != "notes",
+    expect([win firstResponder] == hostv && active != std::string(kTextSel).substr(1),
            "a click on the host outside the editor blurred the field and gave the host its keys");
     return fails;
 }
@@ -275,14 +454,180 @@ struct Window {
     }
 };
 
+// ---- checks both formats share -----------------------------------------------------------------------------------
+std::string table_expected() {
+    using namespace mapvs;
+    std::string e;
+    auto num = [](double v) { char b[32]; std::snprintf(b, sizeof b, "%g", v); return std::string(b); };
+    auto range = [&](int id, const Range& r) { e += std::to_string(id) + ":range:" + num(r.min) + ":" + num(r.max) + ":" + num(r.def) + "|"; };
+    auto list = [&](int id, const char* const* names, int n, int def) {
+        e += std::to_string(id) + ":list:" + std::to_string(n) + ":" + std::to_string(def);
+        for (int i = 0; i < n; ++i) e += std::string(":") + names[i];
+        e += "|";
+    };
+    range(kDrive, kDriveRange); range(kBias, kBiasRange); range(mapvs::kOutput, kOutputRange);
+    list(kQuality, kQualityNames, kNumQualities, kQualityDefault);
+    e += std::to_string(kBypass) + ":bool|";
+    list(kValve, kValveNames, kNumValves, kValveDefault);
+    range(kBias6, kBias6Range);
+    list(kMode6, kMode6Names, kNumModes6, kMode6Default);
+    list(kFilter6, kFilter6Names, kNumFilters6, kFilter6Default);
+    return e;
+}
+
+void snapshot(WKWebView* wk, const std::string& path) {
+    if (path.empty()) return;
+    __block bool done_ = false;
+    bool* done = &done_;
+    NSString* out = [NSString stringWithUTF8String:path.c_str()];
+    [wk takeSnapshotWithConfiguration:nil completionHandler:^(NSImage* img, NSError*) {
+        if (img) {
+            CGImageRef cg = [img CGImageForProposedRect:nullptr context:nil hints:nil];
+            NSBitmapImageRep* rep = [[NSBitmapImageRep alloc] initWithCGImage:cg];
+            [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:out atomically:YES];
+            [rep release];
+        }
+        done_ = true;
+    }];
+    wait_for([&] { return *done; }, 5.0);
+    std::printf("  info  snapshot %s\n", path.c_str());
+}
+std::string g_snap_dir;
+
+// the page shows a view (and the host has resized the editor to it)
+void show_view(WKWebView* wk, const char* view) {
+    js(wk, std::string("gyre.setView('") + view + "')");
+    spin(0.5);
+}
+
+/* Everything that goes through the page and the bridge, for either format. probe records what the host saw. */
+void editor_checks(Window& w, WKWebView* wk, Probe& probe, const char* fmt) {
+    using namespace mapvs;
+    check(wait_for([&] { return [[wk title] isEqualToString:@"Gyre"]; }), "page served from memory (document.title)");
+    // synthetic NSEvents carry no hardware button state (WebKit's PointerEvent.buttons reads it): gyre.js documents this
+    wait_for([&] { return js(wk, "window.gyre ? (gyre.syntheticEvents = true, 'y') : 'n'") == "y"; });
+    check(wait_for([&] { return js(wk, "window.gyreHostFormat") == fmt; }), (std::string("page sees format ") + fmt).c_str());
+    check(wait_for([&] { return js(wk, "document.documentElement.classList.contains('ready') ? 'y' : 'n'") == "y"; }),
+          "page started (slots built, view shown)");
+    const std::string table = js(wk, "gyreTable.params.map(p => p.id + ':' + p.kind + (p.kind === 'range' ? ':' + p.min + ':' + "
+                                     "p.max + ':' + p.def : p.kind === 'list' ? ':' + p.items.length + ':' + p.def + ':' + "
+                                     "p.items.join(':') : '') + '|').join('')");
+    check(table == table_expected(), "the page's parameter table is map_params.h's (ids, kinds, ranges, defaults, names)",
+          table == table_expected() ? "" : table);
+    show_view(wk, "user");
+    snapshot(wk, g_snap_dir.empty() ? "" : g_snap_dir + "/" + fmt + "-user.png");
+
+    // host -> page
+    probe.set_norm(kDrive, 0.5);
+    check(wait_for([&] { return js(wk, "document.getElementById('u-drive-val').textContent") == "4.00×"; }),
+          "host automation (Drive 0.5) shown by the page (4.00×)");
+    probe.set_norm(kBias6, to_norm(kBias6Range, 0.3));
+    check(wait_for([&] { return js(wk, "document.getElementById('u-bias-val').textContent") == "0.300 mA"; }),
+          "host automation (6AS6 Bias 0.3 mA) shown by the page");
+
+    // page -> host: one gesture
+    probe.reset({kDrive});
+    drag(w.win, element_point(wk, kDriveSel), 40);
+    spin(0.2);
+    int b = 0, p = 0, e = 0;
+    for (const Ev& x : probe.log) { b += x.type == 'b'; p += x.type == 'p'; e += x.type == 'e'; }
+    check(b == 1 && e == 1 && p > 0 && gesture_violation(probe.log).empty() && probe.log.front().id == kDrive,
+          "knob drag: one begin, performs, one end, all on Drive");
+    check(probe.norm(kDrive) > 0.5, "knob drag raised Drive on the host");
+    const double d = probe.norm(kDrive);
+    js(wk, "gyre_set(0, NaN); gyre_set(0, 7); gyre_set(99, 0.5); gyre_set(0, -1); gyre_set(-1, 0.5)");
+    spin(0.3);
+    check(probe.norm(kDrive) == d, "NaN, out-of-range values and unknown ids from the page are ignored");
+
+    // the native gesture guard (map_webui.h): pairing holds whatever the page sends
+    probe.reset({kDrive, kBypass, int(mapvs::kOutput)});
+    js(wk, "gyre_begin(0); gyre_set(0, 0.3); gyre_begin(4); gyre_set(4, 1); gyre_end(4); gyre_set(2, 0.5); gyre_end(7); "
+           "gyre_end(0); gyre_begin(0); gyre_begin(0); gyre_set(0, 0.31); gyre_ready()");
+    spin(0.4);
+    std::string seq;
+    for (const Ev& x : probe.log) if (x.type != 'p') seq += std::string(1, x.type) + std::to_string(x.id) + " ";
+    check(gesture_violation(probe.log).empty() && seq == "b0 e0 b4 e4 b2 e2 b0 e0 ",
+          "gesture guard: a begin on another id ends the open one, a set outside a gesture is wrapped, stray ends and "
+          "repeated begins are ignored, a page reload ends the open gesture", seq);
+    probe.set_norm(kBypass, 0.0);
+    spin(0.2);
+
+    // the #105 Bypass -> Drive bug (Live 12, VST 3), focus modes 2 and 3
+    for (int mode : {2, 3}) bypass_drive_checks(w.win, wk, probe, mode, kDriveSel, kBypassSel, kDrive, kBypass);
+    if (getenv("MAP_UI_TEST_BUG_ONLY")) return;         // a quick run of the #105 regression alone
+
+    // dev view
+    show_view(wk, "dev");
+    snapshot(wk, g_snap_dir.empty() ? "" : g_snap_dir + "/" + fmt + "-dev.png");
+    // T: the bias knob never goes above the cap (the engine caps it too)
+    probe.set_norm(kMode6, index_to_norm(kT, kNumModes6));
+    probe.set_norm(kBias6, to_norm(kBias6Range, 0.45));
+    spin(0.3);
+    drag(w.win, element_point(wk, kFocusKnobSel), 120);
+    spin(0.2);
+    const double cap = to_norm(kBias6Range, kTBiasCapMa);
+    check(probe.norm(kBias6) <= cap + 1e-9 && probe.norm(kBias6) > to_norm(kBias6Range, 0.45),
+          "T: dragging the 6AS6 Bias up stops at the 0.5 mA cap", fmt_d("bias6 norm %.4f", probe.norm(kBias6)));
+    probe.set_norm(kMode6, index_to_norm(kP1, kNumModes6));
+    spin(0.2);
+
+    // A / B: slots are full parameter snapshots; switching applies the other slot as host edits
+    probe.set_norm(kDrive, 0.25);
+    spin(0.3);
+    click(w.win, element_point(wk, "#copy-ab"));
+    click(w.win, element_point(wk, "#ab-b"));
+    check(js(wk, "gyre.state.listening") == "B" && std::abs(probe.norm(kDrive) - 0.25) < 1e-9,
+          "A/B: copy A -> B, listen to B: nothing changes");
+    probe.set_norm(kDrive, 0.75);
+    probe.set_norm(kMode6, index_to_norm(kT, kNumModes6));
+    spin(0.3);
+    probe.reset({kDrive, kMode6});
+    click(w.win, element_point(wk, "#ab-a"));
+    spin(0.3);
+    const bool back_a = std::abs(probe.norm(kDrive) - 0.25) < 1e-9 && index_from_norm(probe.norm(kMode6), kNumModes6) == kP1;
+    const bool paired = gesture_violation(probe.log).empty();
+    click(w.win, element_point(wk, "#ab-b"));
+    spin(0.3);
+    const bool back_b = std::abs(probe.norm(kDrive) - 0.75) < 1e-9 && index_from_norm(probe.norm(kMode6), kNumModes6) == kT;
+    click(w.win, element_point(wk, "#swap"));
+    spin(0.3);
+    const bool swapped = js(wk, "gyre.state.listening") == "B" && std::abs(probe.norm(kDrive) - 0.25) < 1e-9;
+    check(back_a && back_b && paired && swapped,
+          "A/B: edits while listening to B stay in B; A and B switch Drive and Mode as host gestures; swap exchanges them");
+    click(w.win, element_point(wk, "#ab-a"));
+    probe.set_norm(kMode6, index_to_norm(kP1, kNumModes6));
+    spin(0.2);
+
+    // keyboard focus (dev view: it has the text fields)
+    for (int mode = 0; mode <= 3; ++mode) {
+        const int f = focus_checks(w.win, w.host, wk, mode);
+        if (mode < 3) std::printf("  -> mode %d: %d of the checks above did not hold\n", mode, f);
+    }
+    js(wk, "gyre_focusMode(3)");
+}
+
 // ---- VST 3 -------------------------------------------------------------------------------------------------------
 class TestHandler : public IComponentHandler {
 public:
     int begins = 0, performs = 0, ends = 0;
     double last = -1;
-    tresult PLUGIN_API beginEdit(Vst::ParamID) override { ++begins; return kResultOk; }
-    tresult PLUGIN_API performEdit(Vst::ParamID, ParamValue v) override { ++performs; last = v; return kResultOk; }
-    tresult PLUGIN_API endEdit(Vst::ParamID) override { ++ends; return kResultOk; }
+    Probe* probe = nullptr;
+    tresult PLUGIN_API beginEdit(Vst::ParamID id) override {
+        ++begins;
+        if (probe) probe->begin(int(id));
+        return kResultOk;
+    }
+    tresult PLUGIN_API performEdit(Vst::ParamID id, ParamValue v) override {
+        ++performs;
+        last = v;
+        if (probe) probe->perform(int(id), v);
+        return kResultOk;
+    }
+    tresult PLUGIN_API endEdit(Vst::ParamID id) override {
+        ++ends;
+        if (probe) probe->end(int(id));
+        return kResultOk;
+    }
     tresult PLUGIN_API restartComponent(int32) override { return kResultOk; }
     tresult PLUGIN_API queryInterface(const TUID, void**) override { return kNoInterface; }
     uint32 PLUGIN_API addRef() override { return 1; }
@@ -333,47 +678,88 @@ int run_vst3(const std::string& path) {
         WKWebView* wk = find_webview(w.host);
         check(wk != nil, "a WKWebView is in the host view");
         if (!wk) return 1;
-        check(wait_for([&] { return [[wk title] isEqualToString:@"Gyre focus spike"]; }),
-              "page served from memory (document.title)");
-        check(wait_for([&] { return js(wk, "window.gyreHostFormat") == "VST3"; }), "page sees format VST3");
-
-        // host -> page
-        ctrl->setParamNormalized(mapvs::kDrive, 0.5);
-        check(wait_for([&] { return js(wk, "document.getElementById('kval').textContent") == "4.00×"; }),
-              "host automation (setParamNormalized Drive 0.5) shown by the page (4.00×)");
-        // page -> host
-        const int b0 = handler.begins;
-        drag(w.win, element_point(wk, "#knob"), 40);
-        check(handler.begins == b0 + 1 && handler.ends == handler.begins && handler.performs > 0,
-              "knob drag: one beginEdit / performEdit... / endEdit gesture");
-        check(handler.last > 0.5 && std::abs(ctrl->getParamNormalized(mapvs::kDrive) - handler.last) < 1e-12,
-              "knob drag raised Drive, and the controller holds the edited value");
-        js(wk, "gyre_set(0, NaN); gyre_set(0, 7); gyre_set(99, 0.5); gyre_set(0, -1)");
-        spin(0.2);
-        check(std::abs(ctrl->getParamNormalized(mapvs::kDrive) - handler.last) < 1e-12,
-              "NaN and out-of-range values from the page are ignored");
+        Probe probe;
+        probe.norm = [ctrl](int id) { return ctrl->getParamNormalized(Vst::ParamID(id)); };
+        probe.set_norm = [ctrl](int id, double v) { ctrl->setParamNormalized(Vst::ParamID(id), v); };
+        handler.probe = &probe;
+        editor_checks(w, wk, probe, "VST3");
+        handler.probe = nullptr;
 
         // resize: the page asks, the host (frame) calls onSize
-        const std::string ok = js(wk, "gyre_resize(1140, 600).then(r => window.__r = r); 0");
+        const int r0 = frame.resizes;
+        js(wk, "gyre_resize(1140, 600).then(r => window.__r = r); 0");
         spin(0.3);
         const std::string res = js(wk, "String(window.__r)");
-        check(res == "true" && frame.resizes == 1 && NSWidth([find_webview(w.host) frame]) == 1140,
+        check(res == "true" && frame.resizes == r0 + 1 && NSWidth([find_webview(w.host) frame]) == 1140,
               "page resize request -> IPlugFrame::resizeView -> onSize (1140 x 600)");
-        ViewRect big(0, 0, 5000, 5000);
+        ViewRect big(0, 0, 5000, 5000), small(0, 0, 10, 10);
         view->checkSizeConstraint(&big);
-        check(big.getWidth() == 1520 && big.getHeight() == 800, "checkSizeConstraint clamps to 200 %");
-        js(wk, "devicePixelRatio");
+        view->checkSizeConstraint(&small);
+        check(big.getWidth() == 2400 && big.getHeight() == 1600 && small.getWidth() == 750 && small.getHeight() == 450,
+              "checkSizeConstraint: 75 % of the user view to 200 % of the dev view");
         std::printf("  info  devicePixelRatio %s (backing scale %.1f)\n", js(wk, "String(devicePixelRatio)").c_str(),
                     [w.win backingScaleFactor]);
-        (void)ok;
 
-        int fails3 = 0;
-        for (int mode = 0; mode <= 3; ++mode) {
-            const int f = focus_checks(w.win, w.host, wk, mode);
-            if (mode == 3) fails3 = f;
-            else std::printf("  -> mode %d: %d of the checks above did not hold\n", mode, f);
+        // meters end to end: run the processor like a host, hand its output parameters to the controller
+        {
+            FUnknownPtr<IAudioProcessor> proc(comp);
+            SpeakerArrangement st = SpeakerArr::kStereo;
+            proc->setBusArrangements(&st, 1, &st, 1);
+            comp->activateBus(kAudio, kInput, 0, true);
+            comp->activateBus(kAudio, kOutput, 0, true);
+            ProcessSetup setup{kRealtime, kSample32, 512, 48000.0};
+            proc->setupProcessing(setup);
+            comp->setActive(true);
+            proc->setProcessing(true);
+            HostProcessData data;
+            data.prepare(*comp, 512, kSample32);
+            ParameterChanges outs(64);
+            data.outputParameterChanges = &outs;
+            long ph = 0;
+            int forwarded = 0;
+            for (int blk = 0; blk < 200; ++blk) {
+                for (int c = 0; c < 2; ++c)
+                    for (int i = 0; i < 512; ++i)
+                        data.inputs[0].channelBuffers32[c][i] = float(0.5 * std::sin(2.0 * M_PI * 440.0 * double(ph + i) / 48000.0));
+                ph += 512;
+                data.numSamples = 512;
+                outs.clearQueue();
+                proc->process(data);
+                for (int32 q = 0; q < outs.getParameterCount(); ++q) {
+                    IParamValueQueue* qu = outs.getParameterData(q);
+                    int32 off = 0;
+                    ParamValue v = 0;
+                    if (qu && qu->getPointCount() > 0 && qu->getPoint(qu->getPointCount() - 1, off, v) == kResultTrue) {
+                        ctrl->setParamNormalized(qu->getParameterId(), v);
+                        ++forwarded;
+                    }
+                }
+                if (blk % 8 == 0) spin(0.01);
+            }
+            if (getenv("MAP_UI_TEST_DEBUG"))
+                for (Vst::ParamID id = mapvs::kMeterParamBase; id < mapvs::kMeterParamEnd; ++id)
+                    std::printf("  debug meter param %u = %.17g\n", unsigned(id), ctrl->getParamNormalized(id));
+            const bool got = wait_for([&] { return js(wk, "gyre.state.meters && gyre.state.meters.a.fs === 48000 && "
+                                                          "gyre.state.meters.pk[0] > 0.01 && gyre.state.meters.in[0] > 0.49 && "
+                                                          "gyre.state.meters.s.samples > 0 ? 'y' : 'n'") == "y"; });
+            check(forwarded > 0 && got, "meters: processor output parameters -> controller -> page (48 kHz, output peak, "
+                                        "input peak 0.5, solver samples)",
+                  js(wk, "JSON.stringify(gyre.state.meters)").substr(0, 220));
+            proc->setProcessing(false);
+            comp->setActive(false);
+            data.unprepare();
         }
-        (void)fails3;
+        // the UI state outlives the editor: reopen in the dev view
+        show_view(wk, "dev");
+        spin(0.4);
+        view->removed();
+        view = owned(ctrl->createView(ViewType::kEditor));
+        view->setFrame(&frame);
+        view->attached((__bridge void*)w.host, kPlatformTypeNSView);
+        wk = find_webview(w.host);
+        check(wk && wait_for([&] { return js(wk, "gyre.state.view") == "dev"; }), "closing and reopening keeps the view (UI state per instance)");
+        show_view(wk, "user");
+        spin(0.4);
         js(wk, "gyre_focusMode(3)");
         view->removed();
     }
@@ -418,12 +804,31 @@ OSType fourcc(const char* s) {
 
 struct Gestures {
     int begins = 0, ends = 0, changes = 0;
+    Probe* probe = nullptr;
 };
-void gesture_cb(void* ref, void*, const AudioUnitEvent* e, UInt64, AudioUnitParameterValue) {
+void gesture_cb(void* ref, void*, const AudioUnitEvent* e, UInt64, AudioUnitParameterValue value) {
     auto* g = static_cast<Gestures*>(ref);
-    if (e->mEventType == kAudioUnitEvent_BeginParameterChangeGesture) ++g->begins;
-    if (e->mEventType == kAudioUnitEvent_EndParameterChangeGesture) ++g->ends;
-    if (e->mEventType == kAudioUnitEvent_ParameterValueChange) ++g->changes;
+    const int id = int(e->mArgument.mParameter.mParameterID);
+    if (e->mEventType == kAudioUnitEvent_BeginParameterChangeGesture) {
+        if (id == mapvs::kDrive) ++g->begins;
+        if (g->probe) g->probe->begin(id);
+    }
+    if (e->mEventType == kAudioUnitEvent_EndParameterChangeGesture) {
+        if (id == mapvs::kDrive) ++g->ends;
+        if (g->probe) g->probe->end(id);
+    }
+    if (e->mEventType == kAudioUnitEvent_ParameterValueChange) {
+        if (id == mapvs::kDrive) ++g->changes;
+        if (g->probe) g->probe->perform(id, mapvs::param_to_norm(std::uint32_t(id), double(value)));
+    }
+}
+
+OSStatus au_input(void*, AudioUnitRenderActionFlags*, const AudioTimeStamp* ts, UInt32, UInt32 frames, AudioBufferList* io) {
+    for (UInt32 c = 0; c < io->mNumberBuffers; ++c) {
+        auto* d = static_cast<float*>(io->mBuffers[c].mData);
+        for (UInt32 i = 0; i < frames; ++i) d[i] = float(0.5 * std::sin(2.0 * M_PI * 440.0 * (ts->mSampleTime + i) / 44100.0));
+    }
+    return noErr;
 }
 
 NSView* au_view(AudioUnit au) {
@@ -466,8 +871,10 @@ int run_au() {
                                  kAudioUnitEvent_ParameterValueChange}) {
         AudioUnitEvent e{};
         e.mEventType = t;
-        e.mArgument.mParameter = {au, mapvs::kDrive, kAudioUnitScope_Global, 0};
-        AUEventListenerAddEventType(listener, nullptr, &e);
+        for (AudioUnitParameterID id = 0; id < mapvs::kNumParams; ++id) {
+            e.mArgument.mParameter = {au, id, kAudioUnitScope_Global, 0};
+            AUEventListenerAddEventType(listener, nullptr, &e);
+        }
     }
 
     Window w;
@@ -479,32 +886,63 @@ int run_au() {
         WKWebView* wk = find_webview(v);
         check(wk != nil, "a WKWebView is in the view");
         if (!wk) return 1;
-        check(wait_for([&] { return [[wk title] isEqualToString:@"Gyre focus spike"]; }),
-              "page served from memory (document.title)");
-        check(wait_for([&] { return js(wk, "window.gyreHostFormat") == "AU"; }), "page sees format AU");
-        const AudioUnitParameter p{au, mapvs::kDrive, kAudioUnitScope_Global, 0};
-        AUParameterSet(nullptr, nullptr, &p, 4.0f, 0);   // host automation
-        check(wait_for([&] { return js(wk, "document.getElementById('kval').textContent") == "4.00×"; }),
-              "host automation (AUParameterSet Drive 4) shown by the page (4.00×)");
-        const int b0 = g.begins;
-        drag(w.win, element_point(wk, "#knob"), 40);
-        spin(0.2);
-        AudioUnitParameterValue drive = 0;
-        AudioUnitGetParameter(au, mapvs::kDrive, kAudioUnitScope_Global, 0, &drive);
-        check(g.begins == b0 + 1 && g.ends == g.begins, "knob drag: one begin / end gesture");
-        check(drive > 4.0f, "knob drag raised Drive on the AU");
-        js(wk, "gyre_set(0, NaN); gyre_set(0, 7); gyre_set(0, -1)");
-        spin(0.2);
-        AudioUnitParameterValue drive2 = 0;
-        AudioUnitGetParameter(au, mapvs::kDrive, kAudioUnitScope_Global, 0, &drive2);
-        check(drive2 == drive, "NaN and out-of-range values from the page are ignored");
+        Probe probe;
+        probe.norm = [au](int id) {
+            AudioUnitParameterValue x = 0;
+            AudioUnitGetParameter(au, AudioUnitParameterID(id), kAudioUnitScope_Global, 0, &x);
+            return mapvs::param_to_norm(std::uint32_t(id), double(x));
+        };
+        probe.set_norm = [au](int id, double n) {     // host automation / undo: a parameter set, listeners notified
+            const AudioUnitParameter p{au, AudioUnitParameterID(id), kAudioUnitScope_Global, 0};
+            AUParameterSet(nullptr, nullptr, &p, AudioUnitParameterValue(mapvs::param_to_plain(std::uint32_t(id), n)), 0);
+        };
+        g.probe = &probe;
+        editor_checks(w, wk, probe, "AU");
+        g.probe = nullptr;
         js(wk, "gyre_resize(1140, 600)");
         spin(0.3);
         check(NSWidth([v frame]) == 1140 && NSHeight([v frame]) == 600, "page resize request -> view frame 1140 x 600");
-        for (int mode = 0; mode <= 3; ++mode) {
-            const int f = focus_checks(w.win, w.host, wk, mode);
-            if (mode < 3) std::printf("  -> mode %d: %d of the checks above did not hold\n", mode, f);
+
+        // meters end to end: render like a host; the view reads them through the AU's meter property
+        {
+            UInt32 maxf = 512;
+            AudioUnitSetProperty(au, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, 0, &maxf, sizeof maxf);
+            AURenderCallbackStruct cb{au_input, nullptr};
+            AudioUnitSetProperty(au, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &cb, sizeof cb);
+            const OSStatus ini = AudioUnitInitialize(au);
+            Float64 fs = 0;
+            UInt32 sz = sizeof fs;
+            AudioUnitGetProperty(au, kAudioUnitProperty_SampleRate, kAudioUnitScope_Output, 0, &fs, &sz);
+            std::vector<float> l(512), r(512);
+            struct { UInt32 n; AudioBuffer b[2]; } abl{2, {{1, 512 * 4, l.data()}, {1, 512 * 4, r.data()}}};
+            AudioTimeStamp ts{};
+            ts.mFlags = kAudioTimeStampSampleTimeValid;
+            for (int blk = 0; blk < 200 && ini == noErr; ++blk) {
+                AudioUnitRenderActionFlags fl = 0;
+                abl.b[0].mData = l.data(); abl.b[1].mData = r.data();
+                AudioUnitRender(au, &fl, &ts, 0, 512, reinterpret_cast<AudioBufferList*>(&abl));
+                ts.mSampleTime += 512;
+                if (blk % 8 == 0) spin(0.01);
+            }
+            char want[320];
+            std::snprintf(want, sizeof want, "gyre.state.meters && gyre.state.meters.a.fs === %.0f && gyre.state.meters.pk[0] > 0.01 && "
+                                             "gyre.state.meters.in[0] > 0.49 && gyre.state.meters.s.samples > 0 ? 'y' : 'n'", fs);
+            const bool got = ini == noErr && wait_for([&] { return js(wk, want) == "y"; });
+            check(got, "meters: render -> engine snapshot -> AU meter property -> page (output peak, input peak 0.5, solver samples)",
+                  js(wk, "JSON.stringify(gyre.state.meters)").substr(0, 220));
+            AudioUnitUninitialize(au);
         }
+        // the UI state outlives the view: reopen in the dev view
+        show_view(wk, "dev");
+        spin(0.4);
+        [v removeFromSuperview];
+        [v release];
+        v = au_view(au);
+        [w.host addSubview:v];
+        wk = find_webview(v);
+        check(wk && wait_for([&] { return js(wk, "gyre.state.view") == "dev"; }), "closing and reopening keeps the view (UI state per instance)");
+        show_view(wk, "user");
+        spin(0.4);
         js(wk, "gyre_focusMode(3)");
         [v removeFromSuperview];
         [v release];
@@ -548,6 +986,7 @@ int main(int argc, char** argv) {
         for (int i = 1; i < argc; ++i) {
             if (std::string(argv[i]) == "--au") au = true;
             else if (std::string(argv[i]) == "--cycles" && i + 1 < argc) g_cycles = std::atoi(argv[++i]);
+            else if (std::string(argv[i]) == "--snap" && i + 1 < argc) g_snap_dir = argv[++i];
             else vst3 = argv[i];
         }
         std::setvbuf(stdout, nullptr, _IOLBF, 0);

@@ -237,7 +237,7 @@ void Engine::reset_audio_state() noexcept {
         for (double& v : ch) v = 0.0;
     for (auto& ch : wet_)
         for (double& v : ch) v = 0.0;
-    for (int c = 0; c < 2; ++c) m_peak_[c] = m_in_peak_[c] = m_sumsq_[c] = 0.0;
+    for (int c = 0; c < 2; ++c) m_peak_[c] = m_in_peak_[c] = m_sumsq_[c] = m_in_sumsq_[c] = 0.0;
     m_count_ = 0;
 }
 
@@ -319,6 +319,8 @@ void Engine::process_chunk(const float* const* in, float* const* out, int nch, i
         ring_[1][w] = std::isfinite(xr) ? xr : 0.0;
         m_in_peak_[0] = std::max(m_in_peak_[0], std::fabs(ring_[0][w]));   // meters: the finite input
         m_in_peak_[1] = std::max(m_in_peak_[1], std::fabs(ring_[1][w]));
+        m_in_sumsq_[0] += ring_[0][w] * ring_[0][w];
+        m_in_sumsq_[1] += ring_[1][w] * ring_[1][w];
         const double d = drive_.next();
         bufL_[i] = xl * d;                              // NaN / inf stay non-finite: the cores replace them by 0
         bufR_[i] = xr * d;
@@ -401,12 +403,14 @@ void Engine::publish_meters(int nch) noexcept {
         m.peak[c] = float(m_peak_[c]);
         m.rms[c] = float(std::sqrt(m_sumsq_[c] / double(m_count_)));
         m.in_peak[c] = float(m_in_peak_[c]);
-        m_peak_[c] = m_in_peak_[c] = m_sumsq_[c] = 0.0;
+        m.in_rms[c] = float(std::sqrt(m_in_sumsq_[c] / double(m_count_)));
+        m_peak_[c] = m_in_peak_[c] = m_sumsq_[c] = m_in_sumsq_[c] = 0.0;
     }
     if (nch < 2) {                                      // mono: the right meter shows the one channel
         m.peak[1] = m.peak[0];
         m.rms[1] = m.rms[0];
         m.in_peak[1] = m.in_peak[0];
+        m.in_rms[1] = m.in_rms[0];
     }
     m_count_ = 0;
     const Slot& s = *slot_[active_];

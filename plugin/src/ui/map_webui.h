@@ -13,10 +13,27 @@
  *   gyre_begin(id) / gyre_set(id, normalized) / gyre_end(id)   one edit gesture, sent to the host through
  *                                                              Callbacks (VST 3 begin/perform/endEdit,
  *                                                              AU AUParameterSet + gesture events)
- *   gyre_ready()                                               page loaded: resend every parameter
+ *   gyre_ready()                                               page loaded: resend every parameter and the meters
  *   gyre_textFocus(bool)                                       a text input took or lost focus (key-focus policy)
- *   gyre_focusMode(int)                                        key-focus spike: pick the mitigation level
+ *   gyre_focusMode(int)                                        pick the key-focus mitigation level (dev view)
  *   gyre_resize(w, h)                                          the page asks for a new editor size
+ *   gyre_drag(bool)                                            a control drag opened / closed in the page: a mouse-
+ *                                                              down while one is open means its mouse-up was lost,
+ *                                                              so the drag is ended (gyre.endDrag()) before WebKit
+ *                                                              gets the click
+ *   gyre_uiState() / gyre_setUiState(string)                   the page's own state (view, size, A/B slots), kept
+ *                                                              per plugin instance, not in the saved session
+ *
+ * Gesture guard. The host sees at most one open edit gesture from the editor at a time, and every begin has exactly one
+ * end on the same id (#105: a lost mouse-up once left a Drive gesture open in Live 12, VST 3). So:
+ *   begin(id) while another id is open       the open one is ended first
+ *   begin(id) while id is already open       ignored
+ *   set(id) with no gesture open on id       wrapped in its own begin / end (and any other open gesture ended first)
+ *   end(id) when id is not open              ignored
+ *   page reload (gyre_ready), destruction    the open gesture is ended
+ * Values from the page that are NaN or outside [0, 1], and unknown ids, are dropped before any of this.
+ *
+ * Meters. Callbacks::poll_meters fills a Meters (map_meters.h) on the main thread; the timer sends each new window.
  *
  * Keyboard focus (the #105 spike). A focused WKWebView can swallow the host's keys (space bar, computer-keyboard
  * MIDI). FocusMode selects the mitigations from the #105 plan; each level includes the ones before it:
@@ -29,6 +46,8 @@
  */
 #ifndef MAP_WEBUI_H
 #define MAP_WEBUI_H
+
+#include "../map_meters.h"
 
 #include <cstddef>
 #include <functional>
@@ -58,12 +77,18 @@ struct Callbacks {                  // all called on the main thread
     // the page asks for a new size (logical points); return true if the host accepted it. The host then calls
     // set_size() (VST 3 onSize) or the view frame changes (AU).
     std::function<bool(int w, int h)> request_resize;
+    // the latest meter window (false: none, e.g. not processing); called by the ~30 Hz timer
+    std::function<bool(Meters& m)> poll_meters;
+    // the page's UI state, kept by the plugin instance for as long as it lives (closing the editor keeps it)
+    std::function<std::string()> get_ui_state;
+    std::function<void(const std::string&)> set_ui_state;
 };
 
 class WebEditor {
 public:
     // Creates the NSView (and the WKWebView inside it) at w x h points. format names the host format for the page
-    // ("VST3" or "AU"). The page is served from kResources at "/".
+    // ("VST3" or "AU"). The page is served from kResources at "/"; before its scripts run it gets window.gyreHostFormat
+    // and window.gyreTable (params_json(), map_ui_params.h).
     WebEditor(Callbacks cb, int w, int h, const char* format);
     ~WebEditor();
     WebEditor(const WebEditor&) = delete;

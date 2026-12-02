@@ -1,0 +1,826 @@
+/* gyre.js -- Gyre's editor (#105): the controls, the host bridge, meters, A/B and the views.
+ *
+ * The plugin injects, before this runs:
+ *   window.gyreTable       the parameter table, built from map_params.h (map_ui_params.h): ids, ranges, lists, defaults
+ *   window.gyreHostFormat  "VST3" or "AU"
+ *   gyre_begin / gyre_set / gyre_end / gyre_ready / gyre_textFocus / gyre_focusMode / gyre_resize / gyre_uiState /
+ *   gyre_setUiState        bound native functions (map_webui.h)
+ * and calls gyre.onHost({p: [[id, normalized]...], m: {...meters}, keys: {...}}) about 30 times a second.
+ * Without the plugin (a desktop browser) a mock host stands in, so the page can be reviewed without a DAW.
+ *
+ * Edits. Every control edit is one host gesture: begin, set..., end (the native gesture guard enforces that too). A
+ * drag ends on pointerup / pointercancel / lostpointercapture, and also when a move arrives with the button no longer
+ * held, on any pointerdown elsewhere, and on window blur. The #105 Bypass -> Drive bug: when the web view never got
+ * the drag's mouse-up (seen in Live 12, VST 3), the knob kept the pointer, and moving to the Power / Bypass button
+ * dragged Drive down to 0 inside the still-open gesture. Now:
+ *   a move with no button held (PointerEvent.buttons, which WebKit takes from the hardware) ends the drag;
+ *   a new mouse-down while a drag is open ends it first (the native side calls gyre.endDrag() before WebKit gets the
+ *   click, map_webui.mm), so the click reaches the control under the pointer, not the captured knob.
+ * gyre.syntheticEvents (tests only): the synthetic host's NSEvents carry no hardware button state, so the buttons
+ * check is off there; the mouse-down path is what the test exercises.
+ */
+"use strict";
+(function () {
+  // ---- parameter table -------------------------------------------------------------------------------------------
+  const MOCK_TABLE = {
+    params: [
+      { id: 0, key: "drive", name: "Drive", kind: "range", min: 0, max: 8, def: 1, unit: "x", path: "shared" },
+      { id: 1, key: "bias12", name: "12AX7 Bias", kind: "range", min: 0.5, max: 2, def: 1, unit: "x Rk", path: "12ax7" },
+      { id: 2, key: "output", name: "Output", kind: "range", min: 0, max: 4, def: 1, unit: "x", path: "shared" },
+      { id: 3, key: "quality", name: "Quality", kind: "list", items: ["Eco (4x; 6AS6 8x)", "Standard (8x)", "HQ (16x)"], def: 1, path: "shared" },
+      { id: 4, key: "bypass", name: "Bypass", kind: "bool", def: 0, path: "shared" },
+      { id: 5, key: "valve", name: "Valve", kind: "list", items: ["6AS6 DK", "12AX7 DK"], def: 0, path: "shared" },
+      { id: 6, key: "bias6", name: "6AS6 Bias", kind: "range", min: 0.1, max: 0.6, def: 0.45, unit: "mA", path: "6as6" },
+      { id: 7, key: "mode6", name: "6AS6 Mode", kind: "list", items: ["P1", "T", "P2 (experimental)"], def: 0, path: "6as6" },
+      { id: 8, key: "filter6", name: "6AS6 Filter", kind: "list", items: ["Off", "4k", "7k"], def: 0, path: "6as6" },
+    ],
+    meta: { product: "Gyre", version: "0.1.0", tBiasCapMa: 0.5, numParams: 9, valve6AS6: 0, valve12AX7: 1, modeP1: 0, modeT: 1, modeP2: 2 },
+  };
+  const native = typeof window.gyre_set === "function";
+  const TABLE = window.gyreTable || MOCK_TABLE;
+  const META = TABLE.meta;
+  const PARAMS = TABLE.params;
+  const P = {};
+  for (const p of PARAMS) {
+    P[p.key] = p;
+    if (p.defNorm === undefined) p.defNorm = toNorm(p, p.def);
+  }
+  const ID = Object.fromEntries(PARAMS.map(p => [p.key, p.id]));
+  const byId = id => PARAMS.find(p => p.id === id);
+
+  // the same rules as map_params.h: ranges linear, lists to the nearest entry, booleans at 0.5
+  function clamp01(n) { return n > 0 ? (n < 1 ? n : 1) : 0; }
+  function count(p) { return p.items.length; }
+  function idxFromNorm(n, c) { return Math.min(c - 1, Math.max(0, Math.floor(clamp01(n) * (c - 1) + 0.5))); }
+  function toPlain(p, n) {
+    if (p.kind === "range") return p.min + clamp01(n) * (p.max - p.min);
+    if (p.kind === "list") return idxFromNorm(n, count(p));
+    return clamp01(n) >= 0.5 ? 1 : 0;
+  }
+  function toNorm(p, v) {
+    if (p.kind === "range") return clamp01((v - p.min) / (p.max - p.min));
+    if (p.kind === "list") return count(p) > 1 ? Math.min(count(p) - 1, Math.max(0, v)) / (count(p) - 1) : 0;
+    return v ? 1 : 0;
+  }
+  const fmtX = v => v.toFixed(2) + "×";
+  function display(p, n) {
+    const v = toPlain(p, n);
+    if (p.key === "bias6") return v.toFixed(3) + " mA";
+    if (p.key === "bias12") return v.toFixed(2) + " × Rk";
+    if (p.kind === "range") return fmtX(v);
+    if (p.kind === "list") return p.items[v];
+    return v ? "on" : "off";
+  }
+
+  // ---- host bridge -------------------------------------------------------------------------------------------------
+  const mock = native ? null : (() => {                // a browser only: never inside the plugin
+    const norm = PARAMS.map(p => p.defNorm);
+    let ui = "", w = 0;
+    const send = m => setTimeout(() => window.gyre && gyre.onHost(m), 0);
+    setInterval(() => {
+      const t = performance.now() / 1000, a = 0.25 + 0.2 * Math.sin(t * 1.3);
+      send({ m: { w: ++w, pk: [a * 1.4, a * 1.3], rms: [a, a * 0.9], in: [a, a], inr: [a * 0.7, a * 0.7],
+                  s: { samples: w * 12800, it: w * 25600, max: 4, nc: 0, rs: 0, ol: 0, rec: 0, nfi: 0, nfo: 0 },
+                  a: { valve: toPlain(P.valve, norm[ID.valve]), quality: toPlain(P.quality, norm[ID.quality]),
+                       mode: toPlain(P.mode6, norm[ID.mode6]), bias6: toPlain(P.bias6, norm[ID.bias6]), exp: 0, lat: 82, fs: 48000 } } });
+    }, 33);
+    return {
+      begin() {}, end() {},
+      set(id, n) { norm[id] = n; send({ p: [[id, n]] }); },
+      ready() { send({ p: norm.map((n, i) => [i, n]), keys: { forwarded: 0, mode: 3, text: false } }); },
+      textFocus() {}, drag() {}, focusMode(m) { send({ keys: { forwarded: 0, mode: m, text: false } }); },
+      resize: async () => false,
+      uiState: async () => ui, setUiState(s) { ui = s; },
+    };
+  })();
+  const host = native ? {
+    begin: id => gyre_begin(id), set: (id, n) => gyre_set(id, n), end: id => gyre_end(id),
+    ready: () => gyre_ready(), textFocus: f => gyre_textFocus(f ? 1 : 0), focusMode: m => gyre_focusMode(m),
+    drag: on => gyre_drag(on ? 1 : 0),
+    resize: (w, h) => gyre_resize(w, h), uiState: () => gyre_uiState(), setUiState: s => gyre_setUiState(s),
+  } : mock;
+
+  // ---- state ---------------------------------------------------------------------------------------------------------
+  const VIEWS = { user: [1000, 600], dev: [1200, 800] };
+  const ZOOMS = [0.75, 1, 1.25, 1.5, 2];
+  const AB_IDS = PARAMS.filter(p => p.key !== "bypass").map(p => p.id);   // a slot: every parameter but Bypass
+  const S = {
+    norm: PARAMS.map(p => p.defNorm),
+    meters: null,
+    keys: { forwarded: 0, mode: 3, text: false },
+    view: "user", zoom: 1, msrc: "out",
+    slots: { A: null, B: null }, listening: "A", notes: { A: "", B: "" },
+    applying: false,
+  };
+  const subs = [];                                      // render callbacks, run on every change
+  const onChange = f => subs.push(f);
+  function changed() { for (const f of subs) f(); }
+  const plain = key => toPlain(P[key], S.norm[ID[key]]);
+
+  // ---- edits: one gesture each, the native guard enforces the pairing too ---------------------------------------
+  const edit = {
+    begin(id) { host.begin(id); },
+    set(id, n) {
+      n = clamp01(n);
+      S.norm[id] = n;
+      host.set(id, n);
+      syncSlot(id);
+      changed();
+    },
+    end(id) { host.end(id); saveSoon(); },
+    oneShot(id, n) { edit.begin(id); edit.set(id, n); edit.end(id); },
+  };
+
+  // ---- drag (the #105 bug fix lives here) -------------------------------------------------------------------------
+  let activeDrag = null;                                // {el, finish, id: () => the parameter it edits (-1: none)}
+  function endActiveDrag() { if (activeDrag) activeDrag.finish(); }
+  // any press somewhere else ends a drag first (its gesture ends before the next one begins)
+  window.addEventListener("pointerdown", e => {
+    // the element under the pointer: with capture still held, e.target would be the captured control
+    const under = document.elementFromPoint(e.clientX, e.clientY);
+    if (activeDrag && !activeDrag.el.contains(under)) activeDrag.finish();
+  }, true);
+  window.addEventListener("blur", endActiveDrag);
+  document.addEventListener("visibilitychange", endActiveDrag);
+  function makeDrag(el, h) {
+    let a = null;
+    const finish = () => {
+      if (!a) return;
+      const id = a.pointerId;
+      a = null;
+      if (activeDrag && activeDrag.el === el) { activeDrag = null; host.drag(false); }
+      try { el.releasePointerCapture(id); } catch (_) { /* already released */ }
+      h.end();
+    };
+    el.addEventListener("pointerdown", e => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      if (a) finish();
+      endActiveDrag();
+      a = { pointerId: e.pointerId, x: e.clientX, y: e.clientY };
+      activeDrag = { el, finish, id: h.id || (() => -1) };
+      host.drag(true);
+      try { el.setPointerCapture(e.pointerId); } catch (_) { /* not capturable */ }
+      h.start(e);
+    });
+    el.addEventListener("pointermove", e => {
+      if (!a || e.pointerId !== a.pointerId) return;
+      if ((e.buttons & 1) === 0 && !window.gyre.syntheticEvents) { finish(); return; }   // button up: the mouse-up was lost
+      h.move(e, (e.clientX - a.x) / scale, (e.clientY - a.y) / scale);
+    });
+    for (const t of ["pointerup", "pointercancel", "lostpointercapture"])
+      el.addEventListener(t, e => { if (a && e.pointerId === a.pointerId) finish(); });
+  }
+
+  // ---- SVG helpers (from the mockups' gyre.js) ---------------------------------------------------------------------
+  const NS = "http://www.w3.org/2000/svg";
+  const A0 = -135, A1 = 135;
+  const rad = d => (d - 90) * Math.PI / 180;
+  const pt = (cx, cy, r, d) => [cx + r * Math.cos(rad(d)), cy + r * Math.sin(rad(d))];
+  function el(tag, attrs, parent) {
+    const e = document.createElementNS(NS, tag);
+    for (const k in attrs) e.setAttribute(k, attrs[k]);
+    if (parent) parent.appendChild(e);
+    return e;
+  }
+  function arc(cx, cy, r, d0, d1) {
+    const [x0, y0] = pt(cx, cy, r, d0), [x1, y1] = pt(cx, cy, r, d1);
+    return `M${x0},${y0} A${r},${r} 0 ${d1 - d0 > 180 ? 1 : 0} 1 ${x1},${y1}`;
+  }
+  const h = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+
+  /* Knob bound to a parameter: vertical drag (Shift: fine), double-click: the default, wheel: small steps.
+     o: {param: () => param object, size, ticks, minor, labels, limit: n -> n (e.g. the T cap), zone: () => [z0, z1] | null} */
+  function Knob(root, o) {
+    const size = o.size, labels = o.labels || [], nt = o.ticks || labels.length || 11, minor = o.minor || 0;
+    const pad = labels.length ? 25 : 14, W = size + pad * 2, c = W / 2, rT = size / 2 + 8;
+    root.style.width = W + "px"; root.style.height = W + "px";
+    const svg = el("svg", { width: W, height: W, viewBox: `0 0 ${W} ${W}`, class: "ring" }, root);
+    const zone = el("path", { class: "zone", d: "" }, svg);
+    if (minor) for (let i = 0; i <= minor; i++) {
+      const d = A0 + 270 * i / minor, [x0, y0] = pt(c, c, rT - 1, d), [x1, y1] = pt(c, c, rT + 2, d);
+      el("line", { x1: x0, y1: y0, x2: x1, y2: y1, class: "tick minor" }, svg);
+    }
+    const lab = [];
+    for (let i = 0; i < nt; i++) {
+      const d = A0 + 270 * i / (nt - 1), [x0, y0] = pt(c, c, rT - 1, d), [x1, y1] = pt(c, c, rT + 5, d);
+      el("line", { x1: x0, y1: y0, x2: x1, y2: y1, class: "tick" }, svg);
+      const [lx, ly] = pt(c, c, rT + 13, d);
+      const t = el("text", { x: lx, y: ly + 3.5, class: "tl" }, svg);
+      t.textContent = labels[i] || "";
+      lab.push(t);
+    }
+    const va = el("path", { class: "va", d: "" }, svg);
+    const body = h("div", "kbody");
+    body.style.width = body.style.height = size + "px";
+    body.style.left = body.style.top = pad + "px";
+    body.innerHTML = `<div class="skirt"></div><div class="cap"><i></i></div>`;
+    root.appendChild(body);
+    const cap = body.querySelector(".cap");
+    let shown = -1, start = 0;
+    const id = () => o.param().id;
+    const limit = n => (o.limit ? o.limit(n) : clamp01(n));
+    makeDrag(body, {
+      id,
+      start() { start = S.norm[id()]; edit.begin(id()); },
+      move(e, dx, dy) { edit.set(id(), limit(start - dy / (e.shiftKey ? 800 : 200))); },
+      end() { edit.end(id()); },
+    });
+    body.addEventListener("dblclick", () => edit.oneShot(id(), limit(o.param().defNorm)));
+    let wheelOpen = false, wheelTimer = 0;
+    body.addEventListener("wheel", e => {
+      e.preventDefault();
+      if (activeDrag) return;
+      if (!wheelOpen) { edit.begin(id()); wheelOpen = true; }
+      edit.set(id(), limit(S.norm[id()] - e.deltaY / 2000));
+      clearTimeout(wheelTimer);
+      wheelTimer = setTimeout(() => { wheelOpen = false; edit.end(id()); }, 250);   // one gesture per wheel burst
+    }, { passive: false });
+    return {
+      el: root,
+      set(n, force) {
+        if (n === shown && !force) return;
+        shown = n;
+        cap.style.transform = `rotate(${A0 + 270 * n}deg)`;
+        va.setAttribute("d", n > 0.002 ? arc(c, c, size / 2 + 3.5, A0, A0 + 270 * n + 0.01) : "");
+        const z = o.zone ? o.zone() : null;
+        zone.setAttribute("d", z ? arc(c, c, rT + 1, A0 + z[0] * 270, A0 + z[1] * 270) : "");
+      },
+      labels(ls) { lab.forEach((t, i) => { t.textContent = ls[i] || ""; }); },
+    };
+  }
+
+  /* Chicken-head selector: o: {labels, subs, span, size, pick: i -> void}. set(i or -1 for none). */
+  function Selector(root, o) {
+    const size = o.size, labels = o.labels, n = labels.length, span = o.span || 90, subsT = o.subs || [];
+    const W = size + 150, H = size + 70, cx = W / 2, cy = H / 2 + 12, r = size / 2 + 10;
+    root.style.width = W + "px"; root.style.height = H + "px";
+    const svg = el("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}`, class: "ring" }, root);
+    const ticks = [], texts = [];
+    const ang = i => (n === 1 ? 0 : -span / 2 + span * i / (n - 1));
+    labels.forEach((L, i) => {
+      const d = ang(i);
+      const [x0, y0] = pt(cx, cy, r - 2, d), [x1, y1] = pt(cx, cy, r + 6, d);
+      ticks.push(el("line", { x1: x0, y1: y0, x2: x1, y2: y1, class: "tick" }, svg));
+      const [lx, ly] = pt(cx, cy, r + 20, d);
+      const anchor = Math.abs(d) < 12 ? "middle" : d < 0 ? "end" : "start";
+      const t = el("text", { x: lx, y: ly + (subsT[i] ? -2 : 3), class: "sl", "text-anchor": anchor, "data-i": i }, svg);
+      t.textContent = L;
+      t.addEventListener("click", () => o.pick(i));
+      texts.push(t);
+      if (subsT[i]) { const u = el("text", { x: lx, y: ly + 10, class: "ss", "text-anchor": anchor }, svg); u.textContent = subsT[i]; }
+    });
+    const body = h("div", "kbody chicken");
+    body.style.width = body.style.height = size + "px";
+    body.style.left = (cx - size / 2) + "px"; body.style.top = (cy - size / 2) + "px";
+    body.innerHTML = `<div class="skirt"></div><div class="chead"><i></i></div><div class="hub"></div>`;
+    root.appendChild(body);
+    const head = body.querySelector(".chead");
+    let pos = -1;
+    body.addEventListener("click", () => o.pick(pos < 0 ? 0 : (pos + 1) % n));
+    return {
+      el: root,
+      set(i) {
+        pos = i;
+        head.style.transform = `rotate(${i < 0 ? 0 : ang(i)}deg)`;
+        head.style.opacity = i < 0 ? 0.45 : 1;
+        ticks.forEach((t, k) => t.classList.toggle("on", k === i));
+        texts.forEach((t, k) => t.classList.toggle("on", k === i));
+      },
+    };
+  }
+
+  /* Segmented buttons: items [{label (html), value, cls, disabled, title}], pick(value). set(value). */
+  function Seg(root, items, pick) {
+    root.innerHTML = "";
+    const bs = items.map(it => {
+      const b = h("b");
+      b.innerHTML = it.label;
+      if (it.cls) b.className = it.cls;
+      if (it.disabled) b.classList.add("dis");
+      if (it.title) b.title = it.title;
+      b.dataset.value = String(it.value);
+      b.addEventListener("click", () => { if (!it.disabled) pick(it.value); });
+      root.appendChild(b);
+      return b;
+    });
+    return { set(v) { bs.forEach((b, i) => b.classList.toggle("on", items[i].value === v)); } };
+  }
+
+  /* Horizontal slider (dev view), bound to a range parameter, or to a slot value when standby. */
+  function Slider(root, o) {
+    root.classList.add("slider");
+    root.innerHTML = `<div class="tr"></div><div class="fi"></div><div class="th"></div><div class="sc">${o.scale.map(s => `<span>${s}</span>`).join("")}</div>`;
+    const fi = root.querySelector(".fi"), th = root.querySelector(".th");
+    let start = 0;
+    makeDrag(root, {
+      id: o.id,
+      start(e) {
+        const r = root.getBoundingClientRect();
+        start = clamp01((e.clientX - r.left) / r.width);
+        o.begin(); o.set(start);
+      },
+      move(e, dx) { o.set(clamp01(start + dx / (root.getBoundingClientRect().width / scale))); },
+      end() { o.end(); },
+    });
+    root.addEventListener("dblclick", () => { o.begin(); o.set(o.def()); o.end(); });
+    return { set(n) { fi.style.width = (n * 100) + "%"; th.style.left = (n * 100) + "%"; } };
+  }
+
+  // ---- VU and peak ladder -------------------------------------------------------------------------------------------
+  const VU_REF_DBFS = -18;                              // 0 VU = -18 dBFS RMS (display calibration, not a hardware one)
+  function Vu(m) {
+    const W = +m.dataset.w, H = +m.dataset.h;
+    const cx = W / 2, cy = H + 38, R = H + 2;
+    const v = x => Math.pow(10, x / 20), lo = v(-20), hi = v(3);
+    const ang = x => -47 + 94 * (v(x) - lo) / (hi - lo);
+    const svg = el("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}`, class: "vuface" }, m);
+    const defs = el("defs", {}, svg);
+    const g = el("radialGradient", { id: "vuglow", cx: "50%", cy: "78%", r: "75%" }, defs);
+    el("stop", { offset: "0%", "stop-color": "#ffe9b8" }, g);
+    el("stop", { offset: "55%", "stop-color": "#f1cf8c" }, g);
+    el("stop", { offset: "100%", "stop-color": "#b98a48" }, g);
+    el("rect", { x: 0, y: 0, width: W, height: H, fill: "url(#vuglow)" }, svg);
+    el("path", { d: arc(cx, cy, R - 46, ang(-20), ang(3)), class: "vu-band" }, svg);
+    el("path", { d: arc(cx, cy, R - 46, ang(0), ang(3)), class: "vu-red" }, svg);
+    const marks = [-20, -10, -7, -5, -3, -2, -1, 0, 1, 2, 3];
+    for (let x = -20; x <= 3; x += 1) {
+      if (x < -10 && x % 5) continue;
+      const big = marks.includes(x), d = ang(x);
+      const [x0, y0] = pt(cx, cy, R - 46, d), [x1, y1] = pt(cx, cy, R - (big ? 34 : 39), d);
+      el("line", { x1: x0, y1: y0, x2: x1, y2: y1, class: "vu-tick" + (x >= 0 ? " red" : "") }, svg);
+      if (big) {
+        const [lx, ly] = pt(cx, cy, R - 24, d);
+        const t = el("text", { x: lx, y: ly + 4, class: "vu-num" + (x >= 0 ? " red" : "") }, svg);
+        t.textContent = x > 0 ? "+" + x : x;
+      }
+    }
+    const t1 = el("text", { x: cx, y: H - 30, class: "vu-word" }, svg); t1.textContent = "VU";
+    const tag = el("text", { x: W - 22, y: H - 16, class: "vu-small" }, svg); tag.textContent = "OUT";
+    const t3 = el("text", { x: 22, y: H - 16, class: "vu-small l" }, svg); t3.textContent = "GYRE";
+    const sh = el("line", { class: "vu-needle-sh" }, svg), nd = el("line", { class: "vu-needle" }, svg);
+    el("ellipse", { cx: cx, cy: H + 6, rx: 34, ry: 22, class: "vu-pivot" }, svg);
+    let db = -40;
+    function draw() {
+      const d = ang(Math.max(-22, Math.min(3.4, db)));
+      const [nx, ny] = pt(cx, cy, R - 18, d), [bx, by] = pt(cx, cy, 52, d);
+      sh.setAttribute("x1", bx + 1.5); sh.setAttribute("y1", by + 2); sh.setAttribute("x2", nx + 1.5); sh.setAttribute("y2", ny + 2);
+      nd.setAttribute("x1", bx); nd.setAttribute("y1", by); nd.setAttribute("x2", nx); nd.setAttribute("y2", ny);
+    }
+    draw();
+    return {
+      tag(s) { tag.textContent = s; },
+      // VU ballistics in the page: ~300 ms to 99 % on the RMS level in dB
+      step(rms, dt) {
+        const target = rms > 0 ? 20 * Math.log10(rms) - VU_REF_DBFS : -40;
+        db += (Math.max(-40, target) - db) * (1 - Math.exp(-dt / 0.065));
+        draw();
+      },
+    };
+  }
+  const LADDER_DB = [-48, -42, -36, -30, -24, -20, -16, -12, -9, -6, -4, -3, -2, -1, 0, 3];
+  function Ladder(root) {
+    const chs = [0, 1].map(() => {
+      const ch = h("div", "ch");
+      const leds = LADDER_DB.map(() => { const i = h("i"); ch.appendChild(i); return i; });
+      root.appendChild(ch);
+      return leds;
+    });
+    const hold = [-120, -120];
+    return {
+      step(pk, dt) {
+        for (let c = 0; c < 2; c++) {
+          const d = pk[c] > 0 ? 20 * Math.log10(pk[c]) : -120;
+          hold[c] = Math.max(d, hold[c] - 20 * dt);          // falls 20 dB/s
+          chs[c].forEach((i, k) => {
+            const lit = hold[c] >= LADDER_DB[k];
+            i.className = lit ? (LADDER_DB[k] >= 0 ? "r" : LADDER_DB[k] >= -6 ? "y" : "g") : "";
+          });
+        }
+        return hold;
+      },
+    };
+  }
+
+  // ---- user view ------------------------------------------------------------------------------------------------------
+  const $ = id => document.getElementById(id);
+  const legacy = () => plain("valve") === META.valve12AX7;
+  const tMode = () => plain("mode6") === META.modeT;
+  const capNorm = () => toNorm(P.bias6, META.tBiasCapMa);
+  // T: never above the cap (the engine caps it too); P1 / P2: the whole range
+  const bias6Limit = n => clamp01(tMode() ? Math.min(n, capNorm()) : n);
+  const bias6Zone = () => (tMode() ? [capNorm(), 1] : null);
+
+  const uDrive = Knob($("u-drive"), { param: () => P.drive, size: 176, ticks: 9, minor: 40, labels: "0|1|2|3|4|5|6|7|8".split("|") });
+  const uBias = Knob($("u-bias"), {
+    param: () => (legacy() ? P.bias12 : P.bias6), size: 74, ticks: 6,
+    labels: ["0.1", "0.2", "0.3", "0.4", "0.5", "0.6"],
+    limit: n => (legacy() ? clamp01(n) : bias6Limit(n)), zone: () => (legacy() ? null : bias6Zone()),
+  });
+  const uOutput = Knob($("u-output"), { param: () => P.output, size: 74, ticks: 5, minor: 20, labels: "0|1|2|3|4".split("|") });
+  // Character: the two supported 6AS6 wirings (P2 is dev only)
+  const uChar = Selector($("u-char"), {
+    size: 96, span: 80, labels: ["TRIODE", "PENTODE"], subs: ["6AS6 T", "6AS6 P1"],
+    pick: i => edit.oneShot(ID.mode6, toNorm(P.mode6, i === 0 ? META.modeT : META.modeP1)),
+  });
+  // Filter: the mockup's order (open, soft, dark) = Off, 7k, 4k
+  const FILTER_ORDER = [0, 2, 1];
+  const uFilter = Selector($("u-filter"), {
+    size: 62, span: 90, labels: ["OFF", "7k", "4k"], subs: ["open", "soft", "dark"],
+    pick: i => edit.oneShot(ID.filter6, toNorm(P.filter6, FILTER_ORDER[i])),
+  });
+  const vu = Vu($("vu"));
+  const ladder = Ladder($("ladder"));
+  const msrcItems = [{ label: "In", value: "in" }, { label: "Out", value: "out" }];
+  const uMsrc = Seg($("u-msrc"), msrcItems, v => { S.msrc = v; changed(); saveSoon(); });
+  $("power").addEventListener("click", () => edit.oneShot(ID.bypass, S.norm[ID.bypass] >= 0.5 ? 0 : 1));
+
+  onChange(() => {
+    uDrive.set(S.norm[ID.drive]);
+    $("u-drive-val").textContent = display(P.drive, S.norm[ID.drive]);
+    uOutput.set(S.norm[ID.output]);
+    $("u-output-val").textContent = display(P.output, S.norm[ID.output]);
+    const leg = legacy(), mode = plain("mode6");
+    if (leg) {
+      uBias.labels(["0.5", "", "1", "", "1.5", "2"]);
+      uBias.set(S.norm[ID.bias12], true);
+      $("u-bias-val").textContent = "12AX7 · " + display(P.bias12, S.norm[ID.bias12]);
+    } else {
+      uBias.labels(["0.1", "0.2", "0.3", "0.4", "0.5", "0.6"]);
+      uBias.set(S.norm[ID.bias6], true);
+      const set = plain("bias6"), run = tMode() ? Math.min(set, META.tBiasCapMa) : set;
+      $("u-bias-val").textContent = run.toFixed(3) + " mA" + (run < set ? " (T cap)" : "");
+    }
+    uChar.set(leg ? -1 : mode === META.modeT ? 0 : mode === META.modeP1 ? 1 : -1);
+    $("u-char").classList.toggle("off", leg);
+    $("u-char-note").textContent = leg ? "inactive: legacy 12AX7 engine (Settings)"
+      : mode === META.modeP2 ? "P2 set in the dev view (experimental)" : "6AS6 wiring";
+    uFilter.set(leg ? -1 : FILTER_ORDER.indexOf(plain("filter6")));
+    $("u-filter-cell").classList.toggle("off", leg);
+    const byp = S.norm[ID.bypass] >= 0.5;
+    $("lamp").classList.toggle("off", byp);
+    $("power").classList.toggle("byp", byp);
+    uMsrc.set(S.msrc);
+    vu.tag(S.msrc === "in" ? "IN" : "OUT");
+  });
+
+  // ---- settings popover and about ---------------------------------------------------------------------------------
+  const sQuality = Seg($("s-quality"), [
+    { label: "Eco", value: 0, title: "12AX7: 4×. The 6AS6 path has no eco and runs Standard 8× (#113)" },
+    { label: "Standard 8×", value: 1 }, { label: "HQ 16×", value: 2 },
+  ], v => edit.oneShot(ID.quality, toNorm(P.quality, v)));
+  const sValve = Seg($("s-valve"), [{ label: "6AS6", value: META.valve6AS6 }, { label: "Legacy 12AX7", value: META.valve12AX7 }],
+    v => edit.oneShot(ID.valve, toNorm(P.valve, v)));
+  const sZoom = Seg($("s-zoom"), ZOOMS.map(z => ({ label: Math.round(z * 100) + "%", value: z })), z => { S.zoom = z; requestSize(); saveSoon(); changed(); });
+  const sMsrc = Seg($("s-msrc"), [{ label: "Out", value: "out" }, { label: "In", value: "in" }], v => { S.msrc = v; changed(); saveSoon(); });
+  function openPop(on) { $("pop").classList.toggle("open", on); $("scrim").classList.toggle("open", on); $("gear").classList.toggle("active", on); }
+  $("gear").addEventListener("click", () => openPop(!$("pop").classList.contains("open")));
+  $("scrim").addEventListener("click", () => { openPop(false); $("about").classList.remove("open"); });
+  $("s-dev").addEventListener("click", () => { openPop(false); setView("dev"); });
+  $("s-about").addEventListener("click", () => { openPop(false); $("about").classList.add("open"); $("scrim").classList.add("open"); });
+  $("about-x").addEventListener("click", () => { $("about").classList.remove("open"); $("scrim").classList.remove("open"); });
+  $("about-ver").textContent = META.version;
+  const resamplerText = valve => (valve === META.valve12AX7 ? "shipped FIR" : "k140");
+  onChange(() => {
+    const q = plain("quality");
+    sQuality.set(q);
+    $("s-quality-note").innerHTML = legacy() ? "12AX7: Eco 4×, Standard 8×, HQ 16×."
+      : "6AS6: Standard 8× is the v0.1 default (#143). Eco runs Standard here (no eco on this path, #113); HQ 16× costs about twice the CPU.";
+    sValve.set(plain("valve"));
+    sZoom.set(S.zoom);
+    sMsrc.set(S.msrc);
+    $("s-rs").innerHTML = `${resamplerText(plain("valve"))} <small>(fixed in v0.1: 6AS6 k140, 12AX7 shipped)</small>`;
+    const m = S.meters;
+    $("s-lat").innerHTML = m ? `${m.a.lat} samples <small>reported to the host at ${(m.a.fs / 1000).toFixed(1)} kHz</small>` : "— <small>(not processing)</small>";
+  });
+
+  // ---- dev view: A/B slots --------------------------------------------------------------------------------------------
+  const snapshot = () => Object.fromEntries(AB_IDS.map(id => [id, S.norm[id]]));
+  const slotVal = (slot, id) => (slot === S.listening ? S.norm[id] : S.slots[slot][id]);
+  function syncSlot(id) { if (!S.applying && S.slots[S.listening] && id !== ID.bypass) S.slots[S.listening][id] = S.norm[id]; }
+  // switch: the other slot's values go to the host as edits; valve / quality changes rebuild in the engine's worker
+  // and switch with its crossfade (no second engine in v0.1)
+  function applySlot(slot) {
+    S.applying = true;
+    for (const id of AB_IDS) if (S.slots[slot][id] !== S.norm[id]) edit.oneShot(id, S.slots[slot][id]);
+    S.applying = false;
+  }
+  function listen(slot) {
+    if (slot === S.listening) return;
+    S.slots[S.listening] = snapshot();
+    S.listening = slot;
+    applySlot(slot);
+    changed(); saveSoon();
+  }
+  $("ab-a").addEventListener("click", () => listen("A"));
+  $("ab-b").addEventListener("click", () => listen("B"));
+  $("copy-ab").addEventListener("click", () => { S.slots.A = S.listening === "A" ? snapshot() : S.slots.A; S.slots.B = { ...S.slots.A }; if (S.listening === "B") applySlot("B"); changed(); saveSoon(); });
+  $("copy-ba").addEventListener("click", () => { S.slots.B = S.listening === "B" ? snapshot() : S.slots.B; S.slots.A = { ...S.slots.B }; if (S.listening === "A") applySlot("A"); changed(); saveSoon(); });
+  $("swap").addEventListener("click", () => {
+    S.slots[S.listening] = snapshot();
+    const a = S.slots.A; S.slots.A = S.slots.B; S.slots.B = a;
+    applySlot(S.listening);
+    changed(); saveSoon();
+  });
+
+  function slotEdit(slot) {
+    // the listening slot edits the host; the standby slot edits its snapshot only
+    const live = () => slot === S.listening;
+    return {
+      begin: id => { if (live()) edit.begin(id); },
+      set: (id, n) => { if (live()) edit.set(id, n); else { S.slots[slot][id] = clamp01(n); changed(); saveSoon(); } },
+      end: id => { if (live()) edit.end(id); },
+      one: (id, n) => { if (live()) edit.oneShot(id, n); else { S.slots[slot][id] = clamp01(n); changed(); saveSoon(); } },
+    };
+  }
+  const summary = slot => {
+    const v = id => toPlain(byId(id), slotVal(slot, id));
+    if (v(ID.valve) === META.valve12AX7) return `12AX7 · ${["Eco 4×", "Std 8×", "HQ 16×"][v(ID.quality)]}`;
+    return `6AS6 · ${["P1", "T", "P2"][v(ID.mode6)]} · ${v(ID.quality) === 2 ? "HQ 16×" : "Std 8×"}`;
+  };
+
+  function buildSlot(slot) {
+    const root = $("slot-" + slot.toLowerCase());
+    const E = slotEdit(slot);
+    root.innerHTML = `<div class="slot-h"><span class="L">${slot}</span><span class="ti"></span><span class="sum"></span></div>`;
+    const rows = [];
+    const row = (k, build, opts = {}) => {
+      const r = h("div", "row" + (opts.later ? " later" : ""));
+      r.appendChild(h("span", "k", k));
+      const v = h("div", "v");
+      r.appendChild(v);
+      root.appendChild(r);
+      const upd = build(v, r);
+      rows.push({ r, upd, id: opts.id, path: opts.path });
+      return r;
+    };
+    const listSeg = (id, labels, extra = {}) => (v) => {
+      const p = byId(id);
+      const items = labels.map((l, i) => ({ label: l, value: i, cls: (extra.cls || [])[i] }));
+      const seg = h("div", "seg sm");
+      v.appendChild(seg);
+      const s = Seg(seg, items, i => E.one(id, toNorm(p, i)));
+      if (extra.note) v.appendChild(h("span", "note", extra.note));
+      return () => s.set(toPlain(p, slotVal(slot, id)));
+    };
+    row("Valve", listSeg(ID.valve, ["6AS6 DK", "12AX7 DK"]), { id: ID.valve });
+    row("Mode", listSeg(ID.mode6, ["P1", "T", 'P2 <span class="badge exp">exp</span>'], { note: "P2: experimental (#123)" }), { id: ID.mode6, path: "6as6" });
+    row("Bias", (v) => {
+      const box = h("div", "biasrow");
+      const k = h("div", "knob dark");
+      k.id = `${slot.toLowerCase()}-bias6`;
+      box.appendChild(k);
+      const ro = h("div");
+      const rd = h("div", "readout"), nt = h("div", "note");
+      ro.appendChild(rd); ro.appendChild(nt); box.appendChild(ro);
+      v.appendChild(box);
+      const t = () => toPlain(P.mode6, slotVal(slot, ID.mode6)) === META.modeT;
+      const lim = n => clamp01(t() ? Math.min(n, capNorm()) : n);
+      // a small knob that edits this slot (live: the host; standby: the snapshot)
+      const kn = Knob(k, { param: () => P.bias6, size: 34, ticks: 11, limit: lim, zone: () => (t() ? [capNorm(), 1] : null) });
+      // the Knob edits the host directly; for a standby slot, route its drag to the snapshot instead
+      return () => {
+        const n = slotVal(slot, ID.bias6), set = toPlain(P.bias6, n), run = t() ? Math.min(set, META.tBiasCapMa) : set;
+        kn.set(n, true);
+        k.style.pointerEvents = slot === S.listening ? "" : "none";
+        rd.innerHTML = `${run.toFixed(3)} <small>mA Ik</small>` + (run < set ? ` <small>(set ${set.toFixed(3)})</small>` : "");
+        nt.textContent = t() ? "T ≤ 0.5 mA (cap)" : "0.1 – 0.6 mA";
+      };
+    }, { id: ID.bias6, path: "6as6" });
+    row("12AX7 Bias", (v) => {
+      const rd = h("span", "readout"); rd.style.width = "70px";
+      const sl = h("div");
+      v.appendChild(rd); v.appendChild(sl);
+      const s = Slider(sl, { id: () => (slot === S.listening ? ID.bias : -1), scale: ["0.5", "1", "1.5", "2"], begin: () => E.begin(ID.bias), set: n => E.set(ID.bias, n), end: () => E.end(ID.bias), def: () => P.bias12.defNorm });
+      return () => { const n = slotVal(slot, ID.bias); s.set(n); rd.textContent = display(P.bias12, n); };
+    }, { id: ID.bias, path: "12ax7" });
+    row("Grid I", (v) => { v.innerHTML = `<div class="seg sm"><b class="on dis">On · h 1</b><b class="dis">Off</b></div><span class="note">fixed in v0.1 (#131)</span>`; return () => {}; }, { later: true, path: "6as6" });
+    row("Quality", listSeg(ID.quality, ["Eco", "Std 8×", "HQ 16×"], { note: "" }), { id: ID.quality });
+    row("Filter", listSeg(ID.filter6, ["Off", "4k", "7k"], { note: "12 dB/oct LP" }), { id: ID.filter6, path: "6as6" });
+    row("Resampler", (v) => { const n = h("span", "note"); v.appendChild(n); return () => { n.textContent = `${resamplerText(toPlain(P.valve, slotVal(slot, ID.valve)))} · fixed in v0.1 (no parameter)`; }; }, { later: true });
+    const sliderRow = (name, p, scale) => row(name, (v) => {
+      const rd = h("span", "readout"); rd.style.width = "48px";
+      const sl = h("div");
+      v.appendChild(rd); v.appendChild(sl);
+      const s = Slider(sl, { id: () => (slot === S.listening ? p.id : -1), scale, begin: () => E.begin(p.id), set: n => E.set(p.id, n), end: () => E.end(p.id), def: () => p.defNorm });
+      sl.id = `${slot.toLowerCase()}-${p.key}`;
+      return () => { const n = slotVal(slot, p.id); s.set(n); rd.textContent = display(p, n); };
+    }, { id: p.id });
+    sliderRow("Drive", P.drive, ["0", "2", "4", "6", "8"]);
+    sliderRow("Output", P.output, ["0", "1", "2", "3", "4"]);
+    row("Solver", (v) => { v.innerHTML = `<div class="seg sm"><b class="on dis">Nodal DK</b><b class="dis">WDF <span class="badge plan">planned</span></b></div>`; return () => {}; }, { later: true });
+    row("Anti-alias", (v) => { v.innerHTML = `<div class="seg sm"><b class="on dis">Oversampling</b><b class="dis">ADAA <span class="badge plan">#136</span></b></div>`; return () => {}; }, { later: true });
+    const foot = h("div", "slot-f");
+    const notes = document.createElement("input");
+    notes.type = "text"; notes.className = "notes-in"; notes.id = `notes-${slot.toLowerCase()}`;
+    notes.placeholder = `Notes · slot ${slot}…`; notes.spellcheck = false; notes.autocomplete = "off";
+    notes.addEventListener("input", () => { S.notes[slot] = notes.value; saveSoon(); });
+    foot.appendChild(notes);
+    root.appendChild(foot);
+    const ti = root.querySelector(".ti"), sum = root.querySelector(".sum");
+    return () => {
+      const other = slot === "A" ? "B" : "A";
+      const leg = toPlain(P.valve, slotVal(slot, ID.valve)) === META.valve12AX7;
+      root.classList.toggle("listening", slot === S.listening);
+      ti.textContent = `Slot ${slot} · ${slot === S.listening ? "listening" : "standby"}`;
+      sum.textContent = summary(slot);
+      for (const x of rows) {
+        x.upd();
+        x.r.classList.toggle("off", (x.path === "6as6" && leg) || (x.path === "12ax7" && !leg));
+        const diff = x.id !== undefined && S.slots[other] && slotVal(slot, x.id) !== slotVal(other, x.id);
+        x.r.classList.toggle("diff", slot === "B" && diff);
+      }
+      if (document.activeElement !== notes) notes.value = S.notes[slot] || "";
+    };
+  }
+  const updA = buildSlot("A"), updB = buildSlot("B");
+  const focusSeg = Seg($("focusseg"), [0, 1, 2, 3].map(m => ({ label: String(m), value: m })), m => host.focusMode(m));
+  onChange(() => {
+    if (!S.slots.A) return;
+    updA(); updB();
+    $("ab-a").classList.toggle("on", S.listening === "A");
+    $("ab-b").classList.toggle("on", S.listening === "B");
+    $("ab-a-sum").textContent = summary("A");
+    $("ab-b-sum").textContent = summary("B");
+    $("listen-l").textContent = S.listening;
+    $("listen-l").classList.toggle("b", S.listening === "B");
+    focusSeg.set(S.keys.mode);
+  });
+
+  // dev view diagnostics
+  const lvl = $("lvl");
+  const LV = ["IN L", "IN R", "OUT L", "OUT R"].map(n => {
+    lvl.appendChild(h("span", "", n));
+    const bar = h("div", "bar"), i = h("i");
+    bar.appendChild(i); lvl.appendChild(bar);
+    const db = h("span", "db", "—"); lvl.appendChild(db);
+    return { i, db };
+  });
+  const dbs = x => (x > 0 ? 20 * Math.log10(x) : -Infinity);
+  const dbTxt = x => (x > 0 ? dbs(x).toFixed(1) : "−∞");
+  const barW = x => Math.max(0, Math.min(100, (dbs(x) + 60) / 66 * 100));   // -60 .. +6 dBFS
+  function kv(root, pairs) {
+    root.innerHTML = "";
+    for (const [k, v, cls] of pairs) { root.appendChild(h("span", "", k)); root.appendChild(h("span", cls || "", v)); }
+  }
+  const OS = (valve, q) => (valve === META.valve12AX7 ? [4, 8, 16][q] : q === 2 ? 16 : 8);
+  function renderDiag() {
+    const m = S.meters;
+    if (!m) {
+      kv($("solver"), [["status", "no audio processed yet", "dim"]]);
+      kv($("engine"), [["status", "not processing", "dim"]]);
+      return;
+    }
+    [m.in[0], m.in[1], m.pk[0], m.pk[1]].forEach((x, k) => {
+      LV[k].i.style.width = barW(x) + "%";
+      LV[k].db.textContent = dbTxt(x) + " / " + dbTxt(k < 2 ? m.inr[k] : m.rms[k - 2]);
+    });
+    const s = m.s, a = m.a;
+    kv($("solver"), [
+      ["Newton it / sample, mean", s.samples ? (s.it / s.samples).toFixed(3) : "—"],
+      ["max of one sample", String(s.max)],
+      ["bound", a.valve === META.valve12AX7 ? "50 (cap)" : "≤ 150 (3 × 50)", "dim"],
+      ["non-converged", String(s.nc), s.nc ? "warn" : ""],
+      ["restarted (grid path)", a.valve === META.valve12AX7 ? "—" : String(s.rs)],
+      ["out of law", a.valve === META.valve12AX7 ? "—" : String(s.ol), s.ol ? "warn" : ""],
+      ["non-finite in / out", `${s.nfi} / ${s.nfo}`, s.nfi || s.nfo ? "warn" : ""],
+      ["recoveries", String(s.rec), s.rec ? "warn" : ""],
+    ]);
+    const os = OS(a.valve, a.quality);
+    kv($("engine"), [
+      ["valve", a.valve === META.valve12AX7 ? "12AX7 DK" : "6AS6 DK"],
+      ["mode · bias", a.valve === META.valve12AX7 ? "—" : `${["P1", "T", "P2"][a.mode]} · ${a.bias6.toFixed(3)} mA` + (a.exp ? " · experimental" : ""), a.exp ? "warn" : ""],
+      ["oversampling", os + "×"],
+      ["internal rate", a.fs ? (a.fs * os / 1000).toFixed(1) + " kHz" : "—"],
+      ["resampler", resamplerText(a.valve)],
+      ["latency (reported)", `${a.lat} smp @ ${(a.fs / 1000).toFixed(1)} kHz`],
+      ["CPU, % of one core", "planned (M1 timing: #143)", "dim"],
+    ]);
+  }
+
+  // ---- footer ------------------------------------------------------------------------------------------------------
+  $("f-ver").textContent = `v${META.version} test build · inspired by classic valve distortion units`;
+  onChange(() => {
+    const leg = legacy(), q = plain("quality");
+    $("f-path").textContent = leg ? "12AX7 DK (legacy)" : `6AS6 · ${["P1", "T", "P2 exp"][plain("mode6")]}`;
+    $("f-q").textContent = leg ? ["Eco 4×", "Standard 8×", "HQ 16×"][q] : q === 2 ? "HQ 16×" : "Standard 8×";
+    $("f-rs").textContent = resamplerText(plain("valve"));
+    const m = S.meters;
+    $("f-rate").innerHTML = m ? `${(m.a.fs / 1000).toFixed(1)} kHz · latency <b>${m.a.lat} smp</b>` : "not processing";
+    const dot = $("f-dot");
+    dot.classList.toggle("off", S.norm[ID.bypass] >= 0.5);
+    dot.classList.toggle("warn", !leg && plain("mode6") === META.modeP2);
+    renderDiag();
+  });
+
+  // ---- views, size, scale -------------------------------------------------------------------------------------------
+  let scale = 1;
+  const plugin = $("plugin"), root = $("root");
+  const viewSeg = $("viewseg");
+  viewSeg.querySelectorAll("b").forEach(b => b.addEventListener("click", () => setView(b.dataset.view)));
+  function layout() {
+    const [bw, bh] = VIEWS[S.view];
+    scale = Math.min(innerWidth / bw, innerHeight / bh) || 1;
+    root.style.transform = `translate(${Math.max(0, (innerWidth - bw * scale) / 2)}px, ${Math.max(0, (innerHeight - bh * scale) / 2)}px) scale(${scale})`;
+  }
+  function requestSize() {
+    const [bw, bh] = VIEWS[S.view];
+    return host.resize(Math.round(bw * S.zoom), Math.round(bh * S.zoom));
+  }
+  function setView(v) {
+    if (!VIEWS[v]) return;
+    S.view = v;
+    plugin.classList.toggle("user", v === "user");
+    plugin.classList.toggle("dev", v === "dev");
+    viewSeg.querySelectorAll("b").forEach(b => b.classList.toggle("on", b.dataset.view === v));
+    $("tagline").textContent = v === "dev" ? "Valve distortion · lab bench" : "Valve distortion";
+    $("pname").innerHTML = v === "dev" ? "Dev session <small>· A/B scratch, not a preset</small>" : "Init <small>· code defaults (presets: #144)</small>";
+    layout();
+    requestSize();
+    changed();
+    saveSoon();
+  }
+  addEventListener("resize", layout);
+
+  // ---- meters animation ----------------------------------------------------------------------------------------------
+  let lastT = performance.now();
+  function frame(t) {
+    const dt = Math.min(0.1, (t - lastT) / 1000);
+    lastT = t;
+    const m = S.meters;
+    const src = S.msrc === "in";
+    const rms = m ? Math.max(src ? m.inr[0] : m.rms[0], src ? m.inr[1] : m.rms[1]) : 0;
+    vu.step(rms, dt);
+    const hold = ladder.step(m ? (src ? m.in : m.pk) : [0, 0], dt);
+    $("u-peak-val").textContent = Math.max(hold[0], hold[1]) > -120 ? Math.max(hold[0], hold[1]).toFixed(1) + " dBFS" : "";
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  // ---- UI state (per plugin instance; not in the saved session) -----------------------------------------------------
+  let saveTimer = 0;
+  function saveSoon() {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      if (S.slots.A) S.slots[S.listening] = snapshot();
+      host.setUiState(JSON.stringify({ v: 1, view: S.view, zoom: S.zoom, msrc: S.msrc, slots: S.slots, listening: S.listening, notes: S.notes }));
+    }, 200);
+  }
+
+  // ---- text focus (key-focus policy, map_webui.h) ------------------------------------------------------------------
+  const isText = e => e && (e.tagName === "TEXTAREA" || (e.tagName === "INPUT" && e.type === "text") || e.isContentEditable);
+  document.addEventListener("pointerdown", e => {
+    if (isText(e.target)) { host.textFocus(true); setTimeout(() => e.target.focus(), 0); }
+    else if (isText(document.activeElement)) document.activeElement.blur();
+  }, true);
+  document.addEventListener("focusin", e => { if (isText(e.target)) host.textFocus(true); });
+  document.addEventListener("focusout", e => { if (isText(e.target) && !isText(e.relatedTarget)) host.textFocus(false); });
+  document.addEventListener("keydown", e => { if (e.key === "Escape" && isText(e.target)) e.target.blur(); });
+
+  // ---- host -> page ------------------------------------------------------------------------------------------------
+  window.gyre = {
+    onHost(msg) {
+      if (msg.p) for (const [id, n] of msg.p) {
+        if (id < 0 || id >= PARAMS.length || !(n >= 0 && n <= 1)) continue;
+        if (activeDrag && id === activeDrag.id()) continue;   // the drag owns the value; the echo would fight it
+        S.norm[id] = n;
+        syncSlot(id);
+      }
+      if (msg.m) S.meters = msg.m;
+      if (msg.keys) S.keys = msg.keys;
+      if (msg.p || msg.keys || msg.m) changed();
+    },
+    blurText() { if (isText(document.activeElement)) document.activeElement.blur(); },
+    endDrag: endActiveDrag,
+    syntheticEvents: false,
+    // for tests and the inspector
+    state: S, param: id => S.norm[id], setView, plain,
+  };
+
+  // ---- start ----------------------------------------------------------------------------------------------------------
+  (async () => {
+    let st = null;
+    try { const s = await host.uiState(); st = s ? JSON.parse(s) : null; } catch (_) { st = null; }
+    if (st && st.v === 1) {
+      if (ZOOMS.includes(st.zoom)) S.zoom = st.zoom;
+      if (st.msrc === "in" || st.msrc === "out") S.msrc = st.msrc;
+      if (st.slots && st.slots.A && st.slots.B) S.slots = st.slots;
+      if (st.listening === "A" || st.listening === "B") S.listening = st.listening;
+      if (st.notes) S.notes = st.notes;
+    }
+    await host.ready();
+    // the first parameter push arrives on the next tick; then the slots start from the live values
+    setTimeout(() => {
+      if (!S.slots.A || !S.slots.B) S.slots = { A: snapshot(), B: snapshot() };
+      S.slots[S.listening] = snapshot();
+      // a browser review can open a view or panel by URL hash (#dev, #settings, #about); the plugin never navigates
+      const hash = native ? "" : location.hash.slice(1);
+      setView(hash === "dev" ? "dev" : st && VIEWS[st.view] ? st.view : "user");
+      if (hash === "settings") openPop(true);
+      if (hash === "about") { $("about").classList.add("open"); $("scrim").classList.add("open"); }
+      document.documentElement.classList.add("ready");
+    }, 80);
+    layout();
+    changed();
+  })();
+})();

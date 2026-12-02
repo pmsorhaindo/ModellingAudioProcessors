@@ -771,8 +771,9 @@ int main() {
                   double(torn.load())));
         check(got && r.window >= wmin && r.window <= wmax && std::fabs(r.peak[0] - 0.5f) < 2e-3f &&
                   std::fabs(r.peak[1] - 0.25f) < 1e-3f && std::fabs(r.rms[0] - 0.5f / std::sqrt(2.0f)) < 3e-3f &&
-                  std::fabs(r.in_peak[0] - 0.5f) < 2e-3f && r.latency == m.latency_samples() && r.channels == 2,
-              vn + ": meters: window count, output peak / RMS and input peak of a 1 kHz sine through bypass",
+                  std::fabs(r.in_peak[0] - 0.5f) < 2e-3f && std::fabs(r.in_rms[1] - 0.25f / std::sqrt(2.0f)) < 2e-3f &&
+                  r.latency == m.latency_samples() && r.channels == 2,
+              vn + ": meters: window count, output peak / RMS and input peak / RMS of a 1 kHz sine through bypass",
               fmt("window %.0f, peak L %.5f, rms L %.5f", double(r.window), r.peak[0], r.rms[0]));
         check(got && r.samples > 0 && r.iterations >= r.samples && r.max_iterations > 0 && r.nonconverged == 0,
               vn + ": meters: the running stage's solver counters are published",

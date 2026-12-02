@@ -1,6 +1,7 @@
 /* map_webui.mm -- WebEditor (map_webui.h): choc's WKWebView in an NSView, with the #105 key-focus policy.
  *
- * Objective-C++, manual reference counting (no ARC), main thread only except WebEditor::set_param().
+ * Objective-C++, manual reference counting (no ARC), main thread only except WebEditor::set_param(). The gesture
+ * guard and the bridge are described in map_webui.h.
  *
  * Key focus. choc creates its WKWebView subclass at run time (choc_WebView.h, "CHOCWebView_" + a unique suffix), one
  * class per binary. We add or replace these methods on that class, once, and look up the per-view state through an
@@ -18,6 +19,7 @@
 #import <Cocoa/Cocoa.h>
 
 #include "map_webui.h"
+#include "map_ui_params.h"
 
 #include "choc/gui/choc_WebView.h"
 
@@ -45,6 +47,10 @@ struct WebEditor::Impl {
     std::unique_ptr<choc::ui::WebView> web;
     NSView* wk = nil;               // the WKWebView (owned by `web`)
 
+    // a control drag is open in the page (gyre_drag); a new mouse-down then means its mouse-up was lost (#105)
+    bool page_drag = false;
+    std::uint64_t lost_ups = 0;
+
     // key-focus state (main thread)
     FocusMode mode = kDefaultFocusMode;
     bool text_focus = false;
@@ -55,6 +61,29 @@ struct WebEditor::Impl {
     std::atomic<double> norm[kMaxParams];
     std::atomic<std::uint32_t> dirty{0};
     dispatch_source_t timer = nullptr;
+    std::uint64_t meter_window = 0;
+    bool meters_resend = true;
+
+    // gesture guard (main thread): the id of the one open edit gesture, or -1
+    int open_id = -1;
+    void g_begin(int id) {
+        if (open_id == id) return;
+        if (open_id >= 0) g_end(open_id);               // a lost end (e.g. a mouse-up the page never saw)
+        open_id = id;
+        if (cb.begin_edit) cb.begin_edit(id);
+    }
+    void g_end(int id) {
+        if (open_id != id) return;                      // stray end: nothing open on id
+        open_id = -1;
+        if (cb.end_edit) cb.end_edit(id);
+    }
+    void g_set(int id, double n) {
+        const bool wrap = open_id != id;                // an edit outside its gesture becomes a one-shot gesture
+        if (wrap) g_begin(id);
+        if (cb.perform_edit) cb.perform_edit(id, n);
+        if (wrap) g_end(id);
+    }
+    void meters_json(std::string& js);
 
     bool at_least(FocusMode m) const { return int(mode) >= int(m); }
     void tick();
@@ -107,6 +136,18 @@ BOOL wv_becomeFirstResponder(id self, SEL sel) {
     if (refuse_focus(state_of(self))) return NO;
     return call_super<BOOL>(self, sel);
 }
+/* #105 Bypass -> Drive: a host (Live 12, VST 3) can keep a drag's mouse-up from the web view. The page then still
+ * holds the pointer (capture), and WebKit sends the next click to the captured control: the click on Bypass moved Drive.
+ * Any mouse-down means the previous button press is over, so if the page still has a drag open, end it first: the
+ * JS runs before WebKit gets this event (same IPC queue, sent first), so the click goes to what is under the pointer. */
+void wv_mouseDown(id self, SEL sel, NSEvent* e) {
+    if (auto* s = state_of(self); s && s->page_drag) {
+        s->page_drag = false;
+        ++s->lost_ups;
+        if (s->web) s->web->evaluateJavascript("window.gyre && gyre.endDrag && gyre.endDrag()");
+    }
+    call_super<void>(self, sel, e);
+}
 BOOL wv_resignFirstResponder(id self, SEL sel) {
     const BOOL r = call_super<BOOL>(self, sel);
     if (r)
@@ -133,6 +174,7 @@ void install_methods(Class cls) {
     put(@selector(acceptsFirstResponder), (IMP)wv_acceptsFirstResponder);
     put(@selector(becomeFirstResponder), (IMP)wv_becomeFirstResponder);
     put(@selector(resignFirstResponder), (IMP)wv_resignFirstResponder);
+    put(@selector(mouseDown:), (IMP)wv_mouseDown);
 }
 
 double arg_number(const choc::value::ValueView& args, uint32_t i, double fallback) {
@@ -176,8 +218,32 @@ void WebEditor::Impl::tick() {
                       (unsigned long long)forwarded, int(mode), text_focus ? "true" : "false");
         js += buf;
     }
+    meters_json(js);
     if (js.empty() || !web) return;
     web->evaluateJavascript("window.gyre && gyre.onHost({" + js + "})");
+}
+
+void WebEditor::Impl::meters_json(std::string& js) {
+    Meters m;
+    if (!cb.poll_meters || !cb.poll_meters(m)) return;
+    if (m.window == meter_window && !meters_resend) return;
+    meter_window = m.window;
+    meters_resend = false;
+    auto f = [](double v) { return std::isfinite(v) ? v : 0.0; };   // NaN / inf never reach the JSON
+    char buf[1024];
+    std::snprintf(buf, sizeof buf,
+                  "%s\"m\":{\"w\":%llu,\"pk\":[%.6g,%.6g],\"rms\":[%.6g,%.6g],\"in\":[%.6g,%.6g],\"inr\":[%.6g,%.6g],"
+                  "\"s\":{\"samples\":%llu,\"it\":%llu,\"max\":%d,\"nc\":%llu,\"rs\":%llu,\"ol\":%llu,"
+                  "\"rec\":%llu,\"nfi\":%llu,\"nfo\":%llu},"
+                  "\"a\":{\"valve\":%d,\"quality\":%d,\"mode\":%d,\"bias6\":%.6g,\"exp\":%d,\"lat\":%d,"
+                  "\"fs\":%.9g}}",
+                  js.empty() ? "" : ",", (unsigned long long)m.window, f(m.peak[0]), f(m.peak[1]), f(m.rms[0]),
+                  f(m.rms[1]), f(m.in_peak[0]), f(m.in_peak[1]), f(m.in_rms[0]), f(m.in_rms[1]), (unsigned long long)m.samples,
+                  (unsigned long long)m.iterations, int(m.max_iterations), (unsigned long long)m.nonconverged,
+                  (unsigned long long)m.restarted, (unsigned long long)m.out_of_law, (unsigned long long)m.recoveries,
+                  (unsigned long long)m.nonfinite_in, (unsigned long long)m.nonfinite_out, int(m.valve), int(m.quality),
+                  int(m.mode6), f(m.bias6), int(m.experimental), int(m.latency), f(m.fs));
+    js += buf;
 }
 
 void WebEditor::Impl::page_text_focus(bool focused) {
@@ -254,29 +320,47 @@ WebEditor::WebEditor(Callbacks cb, int w, int h, const char* format) : impl_(std
     [s.container addSubview:s.wk];
 
     Impl* sp = &s;
-    s.web->addInitScript("window.gyreHostFormat = \"" + s.format + "\";");
-    s.web->bind("gyre_begin", [sp](const choc::value::ValueView& a) -> choc::value::Value {
+    s.web->addInitScript("window.gyreHostFormat = \"" + s.format + "\"; window.gyreTable = " + params_json() + ";");
+    // ids the plugin has (map_params.h); anything else from the page is dropped
+    auto valid_id = [](int id) { return id >= 0 && id < int(kNumParams) && id < kMaxParams; };
+    s.web->bind("gyre_begin", [sp, valid_id](const choc::value::ValueView& a) -> choc::value::Value {
         const int id = int(arg_number(a, 0, -1));
-        if (id >= 0 && id < kMaxParams && sp->cb.begin_edit) sp->cb.begin_edit(id);
+        if (valid_id(id)) sp->g_begin(id);
         return {};
     });
-    s.web->bind("gyre_set", [sp](const choc::value::ValueView& a) -> choc::value::Value {
+    s.web->bind("gyre_set", [sp, valid_id](const choc::value::ValueView& a) -> choc::value::Value {
         const int id = int(arg_number(a, 0, -1));
-        double n = arg_number(a, 1, -1.0);
-        if (id < 0 || id >= kMaxParams || !(n >= 0.0 && n <= 1.0)) return {};   // rejects NaN and out-of-range
-        if (sp->cb.perform_edit) sp->cb.perform_edit(id, n);
+        const double n = arg_number(a, 1, -1.0);
+        if (!valid_id(id) || !(n >= 0.0 && n <= 1.0)) return {};   // rejects NaN and out-of-range values
+        sp->g_set(id, n);
         return {};
     });
-    s.web->bind("gyre_end", [sp](const choc::value::ValueView& a) -> choc::value::Value {
+    s.web->bind("gyre_end", [sp, valid_id](const choc::value::ValueView& a) -> choc::value::Value {
         const int id = int(arg_number(a, 0, -1));
-        if (id >= 0 && id < kMaxParams && sp->cb.end_edit) sp->cb.end_edit(id);
+        if (valid_id(id)) sp->g_end(id);
         return {};
     });
     s.web->bind("gyre_ready", [sp](const choc::value::ValueView&) -> choc::value::Value {
+        if (sp->open_id >= 0) sp->g_end(sp->open_id);   // a reloaded page cannot end what the old one began
         if (sp->cb.get_norm)
             for (int i = 0; i < kMaxParams; ++i) sp->norm[i].store(sp->cb.get_norm(i), std::memory_order_relaxed);
         sp->dirty.fetch_or(~0u, std::memory_order_release);
         sp->forwarded_sent = ~std::uint64_t(0);
+        sp->meters_resend = true;
+        return {};
+    });
+    s.web->bind("gyre_drag", [sp](const choc::value::ValueView& a) -> choc::value::Value {
+        sp->page_drag = arg_number(a, 0, 0.0) != 0.0;
+        return {};
+    });
+    s.web->bind("gyre_uiState", [sp](const choc::value::ValueView&) -> choc::value::Value {
+        return choc::value::Value(sp->cb.get_ui_state ? sp->cb.get_ui_state() : std::string());
+    });
+    s.web->bind("gyre_setUiState", [sp](const choc::value::ValueView& a) -> choc::value::Value {
+        if (a.isArray() && a.size() > 0 && a[0].isString() && sp->cb.set_ui_state) {
+            const auto v = a[0].getString();
+            if (v.size() <= 65536) sp->cb.set_ui_state(std::string(v));
+        }
         return {};
     });
     s.web->bind("gyre_textFocus", [sp](const choc::value::ValueView& a) -> choc::value::Value {
@@ -309,6 +393,7 @@ WebEditor::WebEditor(Callbacks cb, int w, int h, const char* format) : impl_(std
 
 WebEditor::~WebEditor() {
     Impl& s = *impl_;
+    if (s.open_id >= 0) s.g_end(s.open_id);         // the host never keeps a gesture from a closed editor
     if (s.timer) {
         dispatch_source_cancel(s.timer);    // main thread: no handler is running, and none starts after this
         dispatch_release(s.timer);

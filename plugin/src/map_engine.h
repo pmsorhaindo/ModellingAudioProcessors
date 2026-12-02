@@ -239,7 +239,7 @@ private:
     // meters (#105): audio-thread accumulators, and the seqlock the audio thread alone writes
     static constexpr int kMeterWords = int(sizeof(Meters) / sizeof(std::uint64_t));
     static_assert(sizeof(Meters) % sizeof(std::uint64_t) == 0, "Meters is copied as 64-bit words");
-    double m_peak_[2] = {}, m_in_peak_[2] = {}, m_sumsq_[2] = {};
+    double m_peak_[2] = {}, m_in_peak_[2] = {}, m_sumsq_[2] = {}, m_in_sumsq_[2] = {};
     int m_count_ = 0, m_window_ = 0;
     std::uint64_t m_published_ = 0;
     std::atomic<std::uint32_t> meter_seq_{0};

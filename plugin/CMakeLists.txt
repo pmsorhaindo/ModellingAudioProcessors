@@ -124,8 +124,8 @@ target_link_libraries(map_engine PUBLIC Threads::Threads)
 # ---- web editor (#105): choc WebView + the page files, shared by both formats ---------------------------------
 # The page is served from memory (choc fetchResource), so the files under ui/ are compiled in: no file:// URLs and no
 # bundle resources to find at run time.
-set(MAP_UI_DIR "${CMAKE_CURRENT_SOURCE_DIR}/ui/spike")
-set(MAP_UI_FILES index.html)
+set(MAP_UI_DIR "${CMAKE_CURRENT_SOURCE_DIR}/ui")
+set(MAP_UI_FILES index.html gyre.css gyre.js assets/brushed-dark.jpg assets/knob-brass.jpg assets/knob-dark.jpg)
 set(_ui_deps "")
 foreach(_f IN LISTS MAP_UI_FILES)
     list(APPEND _ui_deps "${MAP_UI_DIR}/${_f}")
@@ -135,7 +135,8 @@ add_custom_command(OUTPUT "${MAP_UI_RESOURCES_CPP}"
     COMMAND "${CMAKE_COMMAND}" -DROOT=${MAP_UI_DIR} -DOUT=${MAP_UI_RESOURCES_CPP} "-DFILES=${MAP_UI_FILES}"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_resources.cmake"
     DEPENDS ${_ui_deps} "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_resources.cmake"
-    COMMENT "Embedding the web editor page")
+    COMMENT "Embedding the web editor page"
+    VERBATIM)
 add_library(map_webui STATIC src/ui/map_webui.mm src/ui/map_webui.h "${MAP_UI_RESOURCES_CPP}")
 target_include_directories(map_webui PUBLIC src/ui PRIVATE "${choc_SOURCE_DIR}")
 target_compile_features(map_webui PUBLIC cxx_std_17)

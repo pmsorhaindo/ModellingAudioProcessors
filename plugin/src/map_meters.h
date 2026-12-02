@@ -32,6 +32,7 @@ struct Meters {
     float peak[2] = {0, 0};             // output: max |sample| over the window, full scale = 1
     float rms[2] = {0, 0};              // output: RMS over the window
     float in_peak[2] = {0, 0};          // input: max |sample| over the window (non-finite samples count as 0)
+    float in_rms[2] = {0, 0};           // input: RMS over the window (non-finite samples count as 0)
     std::int32_t max_iterations = 0;    // solver: most Newton iterations of one sample, both channels
     std::int32_t valve = 0, quality = 0, mode6 = 0, latency = 0, channels = 0;
     std::int32_t experimental = 0;      // the running 6AS6 voice is outside the supported envelope (P2)
@@ -47,7 +48,8 @@ inline constexpr std::uint32_t kAUPropertyUIState = 64106;   // read / write: th
 // ---- VST 3 output parameters (read-only, hidden, not automatable, not saved) ---------------------------------------
 enum MeterParam : std::uint32_t {
     kMeterParamBase = 100,
-    kMeterPeakL = kMeterParamBase, kMeterPeakR, kMeterRmsL, kMeterRmsR, kMeterInPeakL, kMeterInPeakR,
+    kMeterPeakL = kMeterParamBase, kMeterPeakR, kMeterRmsL, kMeterRmsR, kMeterInPeakL, kMeterInPeakR, kMeterInRmsL,
+    kMeterInRmsR,
     kMeterSamples, kMeterIterations, kMeterMaxIterations, kMeterNonconverged, kMeterRestarted, kMeterOutOfLaw,
     kMeterRecoveries, kMeterNonfiniteIn, kMeterNonfiniteOut, kMeterState, kMeterBias6, kMeterWindow, kMeterLatency,
     kMeterFs, kMeterParamEnd

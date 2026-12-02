@@ -16,10 +16,13 @@
 #import <Cocoa/Cocoa.h>
 
 #include "../map_identity.h"
+#include "../map_meters.h"
 #include "../map_params.h"
 #include "../ui/map_webui.h"
 
+#include <cstring>
 #include <memory>
+#include <string>
 
 #ifndef MAP_OBJC_SUFFIX
 #error "MAP_OBJC_SUFFIX must be defined by the build (CMakeLists.txt)"
@@ -31,7 +34,7 @@
 
 namespace mapvs {
 
-inline constexpr int kAUEditorW = 760, kAUEditorH = 400;
+inline constexpr int kAUEditorW = 1000, kAUEditorH = 600;   // the user view at 100 % (the page asks for others)
 
 // owned by the view; main thread
 class AUEditor {
@@ -49,6 +52,28 @@ public:
         cb.request_resize = [this](int w, int h) {
             [outer_ setFrameSize:NSMakeSize(w, h)];     // the host follows the view's frame
             return true;
+        };
+        // meters and the UI state through the AU's custom properties (map_meters.h): plain bytes, so they also work
+        // when a host runs the AU out of process
+        cb.poll_meters = [this](Meters& m) {
+            UInt32 size = sizeof m;
+            return AudioUnitGetProperty(au_, kAUPropertyMeters, kAudioUnitScope_Global, 0, &m, &size) == noErr &&
+                   size == sizeof m;
+        };
+        cb.get_ui_state = [this]() -> std::string {
+            UInt32 size = 0;
+            Boolean writable = false;
+            if (AudioUnitGetPropertyInfo(au_, kAUPropertyUIState, kAudioUnitScope_Global, 0, &size, &writable) != noErr ||
+                size == 0 || size > 65537)
+                return {};
+            std::string buf(size, '\0');
+            if (AudioUnitGetProperty(au_, kAUPropertyUIState, kAudioUnitScope_Global, 0, buf.data(), &size) != noErr)
+                return {};
+            buf.resize(strnlen(buf.c_str(), size));
+            return buf;
+        };
+        cb.set_ui_state = [this](const std::string& st) {
+            AudioUnitSetProperty(au_, kAUPropertyUIState, kAudioUnitScope_Global, 0, st.c_str(), UInt32(st.size() + 1));
         };
         editor_ = std::make_unique<ui::WebEditor>(std::move(cb), kAUEditorW, kAUEditorH, "AU");
         NSView* v = (NSView*)editor_->view();
