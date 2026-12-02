@@ -224,7 +224,8 @@ private:
         put(kMeterBias6, encode_count(std::uint64_t(std::llround(m.bias6 * 1e6))));   // nA, exact
         put(kMeterLatency, encode_count(std::uint64_t(m.latency < 0 ? 0 : m.latency)));
         put(kMeterFs, encode_count(std::uint64_t(std::llround(m.fs))));
-        put(kMeterWindow, encode_count(m.window));          // last: the controller takes a window as complete here
+        put(kMeterRunning, m.running ? 1.0 : 0.0);
+        put(kMeterWindow, encode_count(m.window));          // a new window number: the editor's timer resends
     }
 
     // any thread; realtime-safe (atomics only). A NaN / inf value from a host is ignored: it is neither applied nor
@@ -400,6 +401,10 @@ public:
         m.bias6 = double(decode_count(v(kMeterBias6))) * 1e-6;
         m.latency = std::int32_t(decode_count(v(kMeterLatency)));
         m.fs = double(decode_count(v(kMeterFs)));
+        m.running = v(kMeterRunning) >= 0.5 ? 1 : 0;
+        // The values are separate parameters: a host may deliver one window's values across two ticks, so a frame
+        // here can mix two neighbouring windows. It is a display; the page tolerates that (no value is derived from
+        // two fields of one window except the solver mean, which is then off by at most one window's samples).
         return true;
     }
     std::string ui_state_;                              // the page's state, per instance (main thread)

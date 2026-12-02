@@ -45,7 +45,9 @@
  * and the output mean square, and at the end of each window publishes one Meters snapshot (with the running stage's
  * solver counters and the active configuration) through a single-writer seqlock: plain relaxed atomic stores between
  * two sequence stores, no allocation, lock or syscall. Any thread reads it with read_meters() (lock-free; it retries a
- * few times while a write is in progress and gives up rather than wait). The AU's view reads it through a custom
+ * few times while a write is in progress and gives up rather than wait). Window numbers rise for the engine's whole life
+ * (never reset by prepare()), and release() publishes a last "stopped" snapshot (running = 0, levels 0), so a reader
+ * never shows an old activation's levels as live. The AU's view reads it through a custom
  * property, the VST 3 processor turns each new window into read-only output parameters for its controller.
  */
 #ifndef MAP_ENGINE_H
@@ -198,6 +200,7 @@ private:
     void publish_6as6(const Slot& s) noexcept;
     void reset_audio_state() noexcept;
     void publish_meters(int nch) noexcept;
+    void write_meters(const Meters& m) noexcept;
     void start_worker();
     void stop_worker();
     void worker_main();

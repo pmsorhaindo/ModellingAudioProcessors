@@ -120,7 +120,8 @@ one page (`ui/index.html`, `gyre.css`, `gyre.js`, three small textures), from Oh
   internal rate, resampler, latency) and the key-focus mode.
 - **About**: Gyre MIT, VST 3 SDK MIT, AudioUnitSDK Apache-2.0, CHOC ISC (with its notice).
 - A/B slots, notes, the view, zoom and meter source are the page's **UI state**, kept per plugin instance (VST 3
-  controller; AU custom property 64106) for as long as it lives. They are not in the saved session, so the state
+  controller; AU custom property 64106) for as long as it lives, and saved on every change (closing the editor right
+  after a change keeps it). They are not in the saved session, so the state
   layout is unchanged.
 
 **Bridge** (`src/ui/map_webui.{h,mm}`, both formats):
@@ -130,15 +131,21 @@ one page (`ui/index.html`, `gyre.css`, `gyre.js`, three small textures), from Oh
 - Page edits are host edits: VST 3 `beginEdit` / `performEdit` / `endEdit`, AU gesture events and `AUParameterSet`.
   A **gesture guard** keeps the host's view consistent whatever the page sends: one open gesture at a time, every
   begin has one end on the same id (a begin on another id ends the open one, a set outside a gesture is wrapped in
-  its own, stray ends are ignored, a page reload or closing the editor ends the open gesture). Values that are NaN or
-  outside [0, 1], and unknown ids, are dropped.
+  its own, stray ends are ignored, a page reload or closing the editor ends the open gesture; the AU view ends it
+  while its event listener is still valid). Ids must be integers of the table, checked before any conversion: a
+  fraction, NaN, an infinity or a string is dropped, as are values that are NaN or outside [0, 1].
 - Host automation and state recall reach the page through `WebEditor::set_param` (relaxed atomics and a dirty mask,
   any thread); a ~30 Hz main-thread timer sends the changes and the latest meter window in one `evaluateJavascript`.
 - **Meters.** The engine publishes one snapshot per ~1/30 s window from the audio thread (input / output peak and
   RMS, the running stage's solver counters, the active configuration) through a single-writer seqlock: no
   allocation, lock or syscall (`engine_test` checks it with a reader thread running). The AU's view reads it through
   a custom property (64105); the VST 3 processor sends each new window as read-only, hidden output parameters
-  (IDs 100–121, `src/map_meters.h`), which the controller decodes. VU ballistics and the peak hold are in the page.
+  (IDs 100–122, `src/map_meters.h`), which the controller decodes. VU ballistics and the peak hold are in the page.
+  Window numbers rise for the engine's whole life (never reused by a reactivation), and releasing the engine
+  publishes a last "stopped" snapshot (levels 0, the solver counters kept as last known). The page treats levels as
+  live only while new windows arrive (250 ms): when a host stops processing, the needle and the ladder fall to
+  silence and the footer says "not processing". The VST 3 values are separate parameters, so a host may deliver one
+  window across two editor ticks; the display tolerates a frame that mixes two neighbouring windows.
 - **Key focus**: three mitigations, cumulative; mode 3 is the default, selectable in the dev view. (a) keys go to the
   next responder unless a page text input has focus, and Cmd shortcuts are left to the host's menus; (b) the web view
   refuses first responder on clicks, and the first click acts; (c) it takes key focus only while a page text input

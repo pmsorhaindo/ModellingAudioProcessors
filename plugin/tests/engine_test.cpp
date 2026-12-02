@@ -790,6 +790,49 @@ int main() {
         m.release();
     }
 
+    // 9b. meter lifecycle (PR #149 review): release retires the last window; window numbers never repeat across
+    // activations, also at another sample rate; a stale level is never published as running
+    {
+        Engine m;
+        Settings s;
+        set_all(m, s);
+        m.set_bypass(true);
+        auto sine = [](double fs, double a, std::vector<float>& L, std::vector<float>& R) {
+            const std::size_t n = std::size_t(0.3 * fs);
+            L.resize(n); R.resize(n);
+            for (std::size_t i = 0; i < n; ++i) L[i] = R[i] = float(a * std::sin(2.0 * dkcore::PI * 1000.0 * double(i) / fs));
+        };
+        std::vector<float> L, R, pL, pR;
+        m.prepare(48000.0);
+        sine(48000.0, 0.5, L, R);
+        run_engine(m, L, R, pL, pR, 2);
+        Engine::Meters a1, st, st2, b1;
+        const bool g1 = m.read_meters(a1);
+        m.release();
+        const bool gs = m.read_meters(st);
+        m.prepare(44100.0);
+        const bool gs2 = m.read_meters(st2);                // prepared, no audio yet: still the stopped snapshot
+        sine(44100.0, 0.25, L, R);
+        g_allocs = 0;
+        map_rt_clear();
+        run_engine(m, L, R, pL, pR, 2);
+        const bool rt_clean = g_allocs.load() == 0 && map_rt_count() == 0;
+        const bool g2 = m.read_meters(b1);
+        check(g1 && a1.running == 1 && a1.fs == 48000.0 && a1.peak[0] > 0.49f,
+              "meter lifecycle: a running window at 48 kHz", fmt("window %.0f, peak %.4f", double(a1.window), a1.peak[0]));
+        check(gs && st.running == 0 && st.window == a1.window + 1 && st.peak[0] == 0.0f && st.rms[0] == 0.0f &&
+                  st.in_peak[0] == 0.0f && st.samples == a1.samples,
+              "meter lifecycle: release() publishes a stopped snapshot (next window number, levels 0, last solver counters)");
+        check(gs2 && st2.window == st.window && st2.running == 0,
+              "meter lifecycle: after prepare() and before any audio, readers still see 'stopped', not the old level");
+        check(g2 && rt_clean && b1.running == 1 && b1.window > st.window && b1.fs == 44100.0 &&
+                  std::fabs(b1.peak[0] - 0.25f) < 2e-3f,
+              "meter lifecycle: reactivated at 44.1 kHz: new window numbers (never reused), the new rate and level; "
+              "no allocation / lock / syscall",
+              fmt("window %.0f (stopped was %.0f), peak %.4f", double(b1.window), double(st.window), b1.peak[0]));
+        m.release();
+    }
+
     // 10. the VST 3 meter encodings (map_meters.h): counts round-trip exactly, levels to 1e-9 relative, state codes
     {
         bool counts = true;

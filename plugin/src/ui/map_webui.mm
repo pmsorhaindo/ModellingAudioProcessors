@@ -177,6 +177,20 @@ void install_methods(Class cls) {
     put(@selector(mouseDown:), (IMP)wv_mouseDown);
 }
 
+/* An integer argument in [lo, hi], checked before any conversion (PR #149 review): a NaN, an infinity, a fraction
+ * (1.5 is not id 1), a value out of int's range or a non-number gives false. */
+bool arg_int(const choc::value::ValueView& args, uint32_t i, int lo, int hi, int& out) {
+    if (!args.isArray() || i >= args.size()) return false;
+    const auto v = args[i];
+    double d = 0.0;
+    if (v.isInt()) d = double(v.get<std::int64_t>());
+    else if (v.isFloat()) d = v.get<double>();
+    else return false;
+    if (!std::isfinite(d) || d != std::floor(d) || d < double(lo) || d > double(hi)) return false;
+    out = int(d);
+    return true;
+}
+
 double arg_number(const choc::value::ValueView& args, uint32_t i, double fallback) {
     if (!args.isArray() || i >= args.size()) return fallback;
     const auto v = args[i];
@@ -236,13 +250,13 @@ void WebEditor::Impl::meters_json(std::string& js) {
                   "\"s\":{\"samples\":%llu,\"it\":%llu,\"max\":%d,\"nc\":%llu,\"rs\":%llu,\"ol\":%llu,"
                   "\"rec\":%llu,\"nfi\":%llu,\"nfo\":%llu},"
                   "\"a\":{\"valve\":%d,\"quality\":%d,\"mode\":%d,\"bias6\":%.6g,\"exp\":%d,\"lat\":%d,"
-                  "\"fs\":%.9g}}",
+                  "\"fs\":%.9g},\"run\":%d}",
                   js.empty() ? "" : ",", (unsigned long long)m.window, f(m.peak[0]), f(m.peak[1]), f(m.rms[0]),
                   f(m.rms[1]), f(m.in_peak[0]), f(m.in_peak[1]), f(m.in_rms[0]), f(m.in_rms[1]), (unsigned long long)m.samples,
                   (unsigned long long)m.iterations, int(m.max_iterations), (unsigned long long)m.nonconverged,
                   (unsigned long long)m.restarted, (unsigned long long)m.out_of_law, (unsigned long long)m.recoveries,
                   (unsigned long long)m.nonfinite_in, (unsigned long long)m.nonfinite_out, int(m.valve), int(m.quality),
-                  int(m.mode6), f(m.bias6), int(m.experimental), int(m.latency), f(m.fs));
+                  int(m.mode6), f(m.bias6), int(m.experimental), int(m.latency), f(m.fs), int(m.running));
     js += buf;
 }
 
@@ -321,23 +335,24 @@ WebEditor::WebEditor(Callbacks cb, int w, int h, const char* format) : impl_(std
 
     Impl* sp = &s;
     s.web->addInitScript("window.gyreHostFormat = \"" + s.format + "\"; window.gyreTable = " + params_json() + ";");
-    // ids the plugin has (map_params.h); anything else from the page is dropped
-    auto valid_id = [](int id) { return id >= 0 && id < int(kNumParams) && id < kMaxParams; };
-    s.web->bind("gyre_begin", [sp, valid_id](const choc::value::ValueView& a) -> choc::value::Value {
-        const int id = int(arg_number(a, 0, -1));
-        if (valid_id(id)) sp->g_begin(id);
+    // ids the plugin has (map_params.h), as integers; anything else from the page (a fraction, NaN, inf, a string, an
+    // unknown id) is dropped before any conversion
+    constexpr int kLastId = int(kNumParams) - 1 < kMaxParams - 1 ? int(kNumParams) - 1 : kMaxParams - 1;
+    s.web->bind("gyre_begin", [sp](const choc::value::ValueView& a) -> choc::value::Value {
+        int id = 0;
+        if (arg_int(a, 0, 0, kLastId, id)) sp->g_begin(id);
         return {};
     });
-    s.web->bind("gyre_set", [sp, valid_id](const choc::value::ValueView& a) -> choc::value::Value {
-        const int id = int(arg_number(a, 0, -1));
+    s.web->bind("gyre_set", [sp](const choc::value::ValueView& a) -> choc::value::Value {
+        int id = 0;
         const double n = arg_number(a, 1, -1.0);
-        if (!valid_id(id) || !(n >= 0.0 && n <= 1.0)) return {};   // rejects NaN and out-of-range values
+        if (!arg_int(a, 0, 0, kLastId, id) || !(n >= 0.0 && n <= 1.0)) return {};   // NaN / out-of-range values too
         sp->g_set(id, n);
         return {};
     });
-    s.web->bind("gyre_end", [sp, valid_id](const choc::value::ValueView& a) -> choc::value::Value {
-        const int id = int(arg_number(a, 0, -1));
-        if (valid_id(id)) sp->g_end(id);
+    s.web->bind("gyre_end", [sp](const choc::value::ValueView& a) -> choc::value::Value {
+        int id = 0;
+        if (arg_int(a, 0, 0, kLastId, id)) sp->g_end(id);
         return {};
     });
     s.web->bind("gyre_ready", [sp](const choc::value::ValueView&) -> choc::value::Value {
@@ -350,7 +365,8 @@ WebEditor::WebEditor(Callbacks cb, int w, int h, const char* format) : impl_(std
         return {};
     });
     s.web->bind("gyre_drag", [sp](const choc::value::ValueView& a) -> choc::value::Value {
-        sp->page_drag = arg_number(a, 0, 0.0) != 0.0;
+        int on = 0;
+        if (arg_int(a, 0, 0, 1, on)) sp->page_drag = on == 1;
         return {};
     });
     s.web->bind("gyre_uiState", [sp](const choc::value::ValueView&) -> choc::value::Value {
@@ -364,12 +380,13 @@ WebEditor::WebEditor(Callbacks cb, int w, int h, const char* format) : impl_(std
         return {};
     });
     s.web->bind("gyre_textFocus", [sp](const choc::value::ValueView& a) -> choc::value::Value {
-        sp->page_text_focus(arg_number(a, 0, 0.0) != 0.0);
+        int on = 0;
+        if (arg_int(a, 0, 0, 1, on)) sp->page_text_focus(on == 1);
         return {};
     });
     s.web->bind("gyre_focusMode", [sp](const choc::value::ValueView& a) -> choc::value::Value {
-        int m = int(arg_number(a, 0, int(kDefaultFocusMode)));
-        m = m < 0 ? 0 : (m > 3 ? 3 : m);
+        int m = 0;
+        if (!arg_int(a, 0, 0, 3, m)) return {};
         if (sp->text_focus && sp->at_least(FocusMode::kTextFocus) && FocusMode(m) < FocusMode::kTextFocus)
             sp->restore_responder();
         sp->mode = FocusMode(m);
@@ -378,8 +395,8 @@ WebEditor::WebEditor(Callbacks cb, int w, int h, const char* format) : impl_(std
         return {};
     });
     s.web->bind("gyre_resize", [sp](const choc::value::ValueView& a) -> choc::value::Value {
-        const int rw = int(arg_number(a, 0, 0)), rh = int(arg_number(a, 1, 0));
-        if (rw < 100 || rh < 100 || rw > 4000 || rh > 4000) return choc::value::Value(false);
+        int rw = 0, rh = 0;
+        if (!arg_int(a, 0, 100, 4000, rw) || !arg_int(a, 1, 100, 4000, rh)) return choc::value::Value(false);
         return choc::value::Value(sp->cb.request_resize ? sp->cb.request_resize(rw, rh) : false);
     });
 

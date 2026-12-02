@@ -45,7 +45,13 @@
     P[p.key] = p;
     if (p.defNorm === undefined) p.defNorm = toNorm(p, p.def);
   }
-  const ID = Object.fromEntries(PARAMS.map(p => [p.key, p.id]));
+  // key -> id; an unknown key throws (a typo must not silently become `undefined`, PR #149 review)
+  const ID = new Proxy(Object.fromEntries(PARAMS.map(p => [p.key, p.id])), {
+    get(t, k) {
+      if (typeof k === "string" && !(k in t)) throw new Error("gyre: unknown parameter key " + k);
+      return t[k];
+    },
+  });
   const byId = id => PARAMS.find(p => p.id === id);
 
   // the same rules as map_params.h: ranges linear, lists to the nearest entry, booleans at 0.5
@@ -112,6 +118,12 @@
     slots: { A: null, B: null }, listening: "A", notes: { A: "", B: "" },
     applying: false,
   };
+  /* Meters are live while windows keep arriving: a host that stops rendering (transport stopped and suspended,
+     deactivated, offline) sends none, and then the level displays fall to silence instead of holding the last window.
+     The solver counters and the configuration stay, as the last known values. run === 0: the engine is not prepared. */
+  const METER_STALE_MS = 250;
+  S.meterAt = 0;
+  const metersLive = () => !!S.meters && S.meters.run !== 0 && performance.now() - S.meterAt < METER_STALE_MS;
   const subs = [];                                      // render callbacks, run on every change
   const onChange = f => subs.push(f);
   function changed() { for (const f of subs) f(); }
@@ -119,6 +131,8 @@
 
   // ---- edits: one gesture each, the native guard enforces the pairing too ---------------------------------------
   const edit = {
+    live: () => true,
+    value: id => S.norm[id],
     begin(id) { host.begin(id); },
     set(id, n) {
       n = clamp01(n);
@@ -190,7 +204,8 @@
   const h = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
 
   /* Knob bound to a parameter: vertical drag (Shift: fine), double-click: the default, wheel: small steps.
-     o: {param: () => param object, size, ticks, minor, labels, limit: n -> n (e.g. the T cap), zone: () => [z0, z1] | null} */
+     o: {param: () => param object, size, ticks, minor, labels, limit: n -> n (e.g. the T cap), zone: () => [z0, z1] | null,
+         target: where edits go (default `edit`, the host; a dev slot's editor routes a standby slot to its snapshot)} */
   function Knob(root, o) {
     const size = o.size, labels = o.labels || [], nt = o.ticks || labels.length || 11, minor = o.minor || 0;
     const pad = labels.length ? 25 : 14, W = size + pad * 2, c = W / 2, rT = size / 2 + 8;
@@ -219,22 +234,23 @@
     const cap = body.querySelector(".cap");
     let shown = -1, start = 0;
     const id = () => o.param().id;
+    const tg = o.target || edit;
     const limit = n => (o.limit ? o.limit(n) : clamp01(n));
     makeDrag(body, {
-      id,
-      start() { start = S.norm[id()]; edit.begin(id()); },
-      move(e, dx, dy) { edit.set(id(), limit(start - dy / (e.shiftKey ? 800 : 200))); },
-      end() { edit.end(id()); },
+      id: () => (tg.live() ? id() : -1),              // a standby slot's drag has no host value to protect
+      start() { start = tg.value(id()); tg.begin(id()); },
+      move(e, dx, dy) { tg.set(id(), limit(start - dy / (e.shiftKey ? 800 : 200))); },
+      end() { tg.end(id()); },
     });
-    body.addEventListener("dblclick", () => edit.oneShot(id(), limit(o.param().defNorm)));
+    body.addEventListener("dblclick", () => tg.oneShot(id(), limit(o.param().defNorm)));
     let wheelOpen = false, wheelTimer = 0;
     body.addEventListener("wheel", e => {
       e.preventDefault();
       if (activeDrag) return;
-      if (!wheelOpen) { edit.begin(id()); wheelOpen = true; }
-      edit.set(id(), limit(S.norm[id()] - e.deltaY / 2000));
+      if (!wheelOpen) { tg.begin(id()); wheelOpen = true; }
+      tg.set(id(), limit(tg.value(id()) - e.deltaY / 2000));
       clearTimeout(wheelTimer);
-      wheelTimer = setTimeout(() => { wheelOpen = false; edit.end(id()); }, 250);   // one gesture per wheel burst
+      wheelTimer = setTimeout(() => { wheelOpen = false; tg.end(id()); }, 250);   // one gesture per wheel burst
     }, { passive: false });
     return {
       el: root,
@@ -526,12 +542,16 @@
   function slotEdit(slot) {
     // the listening slot edits the host; the standby slot edits its snapshot only
     const live = () => slot === S.listening;
-    return {
+    const E = {
+      live,
+      value: id => slotVal(slot, id),
       begin: id => { if (live()) edit.begin(id); },
       set: (id, n) => { if (live()) edit.set(id, n); else { S.slots[slot][id] = clamp01(n); changed(); saveSoon(); } },
       end: id => { if (live()) edit.end(id); },
       one: (id, n) => { if (live()) edit.oneShot(id, n); else { S.slots[slot][id] = clamp01(n); changed(); saveSoon(); } },
     };
+    E.oneShot = E.one;
+    return E;
   }
   const summary = slot => {
     const v = id => toPlain(byId(id), slotVal(slot, id));
@@ -558,6 +578,7 @@
       const p = byId(id);
       const items = labels.map((l, i) => ({ label: l, value: i, cls: (extra.cls || [])[i] }));
       const seg = h("div", "seg sm");
+      seg.id = `${slot.toLowerCase()}-seg-${p.key}`;
       v.appendChild(seg);
       const s = Seg(seg, items, i => E.one(id, toNorm(p, i)));
       if (extra.note) v.appendChild(h("span", "note", extra.note));
@@ -576,13 +597,12 @@
       v.appendChild(box);
       const t = () => toPlain(P.mode6, slotVal(slot, ID.mode6)) === META.modeT;
       const lim = n => clamp01(t() ? Math.min(n, capNorm()) : n);
-      // a small knob that edits this slot (live: the host; standby: the snapshot)
-      const kn = Knob(k, { param: () => P.bias6, size: 34, ticks: 11, limit: lim, zone: () => (t() ? [capNorm(), 1] : null) });
-      // the Knob edits the host directly; for a standby slot, route its drag to the snapshot instead
+      // a small knob that edits this slot: listening, the host; standby, the slot's snapshot (the slot's own mode
+      // decides the T cap)
+      const kn = Knob(k, { param: () => P.bias6, size: 34, ticks: 11, limit: lim, zone: () => (t() ? [capNorm(), 1] : null), target: E });
       return () => {
         const n = slotVal(slot, ID.bias6), set = toPlain(P.bias6, n), run = t() ? Math.min(set, META.tBiasCapMa) : set;
         kn.set(n, true);
-        k.style.pointerEvents = slot === S.listening ? "" : "none";
         rd.innerHTML = `${run.toFixed(3)} <small>mA Ik</small>` + (run < set ? ` <small>(set ${set.toFixed(3)})</small>` : "");
         nt.textContent = t() ? "T ≤ 0.5 mA (cap)" : "0.1 – 0.6 mA";
       };
@@ -591,9 +611,10 @@
       const rd = h("span", "readout"); rd.style.width = "70px";
       const sl = h("div");
       v.appendChild(rd); v.appendChild(sl);
-      const s = Slider(sl, { id: () => (slot === S.listening ? ID.bias : -1), scale: ["0.5", "1", "1.5", "2"], begin: () => E.begin(ID.bias), set: n => E.set(ID.bias, n), end: () => E.end(ID.bias), def: () => P.bias12.defNorm });
-      return () => { const n = slotVal(slot, ID.bias); s.set(n); rd.textContent = display(P.bias12, n); };
-    }, { id: ID.bias, path: "12ax7" });
+      sl.id = `${slot.toLowerCase()}-bias12`;
+      const s = Slider(sl, { id: () => (slot === S.listening ? ID.bias12 : -1), scale: ["0.5", "1", "1.5", "2"], begin: () => E.begin(ID.bias12), set: n => E.set(ID.bias12, n), end: () => E.end(ID.bias12), def: () => P.bias12.defNorm });
+      return () => { const n = slotVal(slot, ID.bias12); s.set(n); rd.textContent = display(P.bias12, n); };
+    }, { id: ID.bias12, path: "12ax7" });
     row("Grid I", (v) => { v.innerHTML = `<div class="seg sm"><b class="on dis">On · h 1</b><b class="dis">Off</b></div><span class="note">fixed in v0.1 (#131)</span>`; return () => {}; }, { later: true, path: "6as6" });
     row("Quality", listSeg(ID.quality, ["Eco", "Std 8×", "HQ 16×"], { note: "" }), { id: ID.quality });
     row("Filter", listSeg(ID.filter6, ["Off", "4k", "7k"], { note: "12 dB/oct LP" }), { id: ID.filter6, path: "6as6" });
@@ -671,10 +692,12 @@
       kv($("engine"), [["status", "not processing", "dim"]]);
       return;
     }
+    const live = metersLive();
     [m.in[0], m.in[1], m.pk[0], m.pk[1]].forEach((x, k) => {
-      LV[k].i.style.width = barW(x) + "%";
-      LV[k].db.textContent = dbTxt(x) + " / " + dbTxt(k < 2 ? m.inr[k] : m.rms[k - 2]);
+      LV[k].i.style.width = (live ? barW(x) : 0) + "%";
+      LV[k].db.textContent = live ? dbTxt(x) + " / " + dbTxt(k < 2 ? m.inr[k] : m.rms[k - 2]) : "—";
     });
+    $("solver-src").textContent = live ? "since the stage's reset" : "last known (not processing)";
     const s = m.s, a = m.a;
     kv($("solver"), [
       ["Newton it / sample, mean", s.samples ? (s.it / s.samples).toFixed(3) : "—"],
@@ -688,6 +711,7 @@
     ]);
     const os = OS(a.valve, a.quality);
     kv($("engine"), [
+      ["status", live ? "processing" : m.run === 0 ? "stopped (not prepared)" : "no audio for a moment", live ? "" : "dim"],
       ["valve", a.valve === META.valve12AX7 ? "12AX7 DK" : "6AS6 DK"],
       ["mode · bias", a.valve === META.valve12AX7 ? "—" : `${["P1", "T", "P2"][a.mode]} · ${a.bias6.toFixed(3)} mA` + (a.exp ? " · experimental" : ""), a.exp ? "warn" : ""],
       ["oversampling", os + "×"],
@@ -706,7 +730,7 @@
     $("f-q").textContent = leg ? ["Eco 4×", "Standard 8×", "HQ 16×"][q] : q === 2 ? "HQ 16×" : "Standard 8×";
     $("f-rs").textContent = resamplerText(plain("valve"));
     const m = S.meters;
-    $("f-rate").innerHTML = m ? `${(m.a.fs / 1000).toFixed(1)} kHz · latency <b>${m.a.lat} smp</b>` : "not processing";
+    $("f-rate").innerHTML = m && metersLive() ? `${(m.a.fs / 1000).toFixed(1)} kHz · latency <b>${m.a.lat} smp</b>` : "not processing";
     const dot = $("f-dot");
     dot.classList.toggle("off", S.norm[ID.bypass] >= 0.5);
     dot.classList.toggle("warn", !leg && plain("mode6") === META.modeP2);
@@ -743,11 +767,13 @@
   addEventListener("resize", layout);
 
   // ---- meters animation ----------------------------------------------------------------------------------------------
-  let lastT = performance.now();
+  let lastT = performance.now(), wasLive = false;
   function frame(t) {
     const dt = Math.min(0.1, (t - lastT) / 1000);
     lastT = t;
-    const m = S.meters;
+    const live = metersLive();
+    if (live !== wasLive) { wasLive = live; changed(); }   // the cards and the footer follow live <-> stale
+    const m = live ? S.meters : null;               // stale or stopped: the needle and the ladder fall to silence
     const src = S.msrc === "in";
     const rms = m ? Math.max(src ? m.inr[0] : m.rms[0], src ? m.inr[1] : m.rms[1]) : 0;
     vu.step(rms, dt);
@@ -758,13 +784,12 @@
   requestAnimationFrame(frame);
 
   // ---- UI state (per plugin instance; not in the saved session) -----------------------------------------------------
-  let saveTimer = 0;
+  // Saved on every change, not after a delay: closing the editor right after a change must not lose it (only a change
+  // still in WebKit's message queue when the view goes away can be lost). The state is a few kB.
+  // The listening slot is already in step with the host (syncSlot on every edit and host change), so this never
+  // snapshots: a save in the middle of a slot switch must not catch half-applied values.
   function saveSoon() {
-    clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => {
-      if (S.slots.A) S.slots[S.listening] = snapshot();
-      host.setUiState(JSON.stringify({ v: 1, view: S.view, zoom: S.zoom, msrc: S.msrc, slots: S.slots, listening: S.listening, notes: S.notes }));
-    }, 200);
+    host.setUiState(JSON.stringify({ v: 1, view: S.view, zoom: S.zoom, msrc: S.msrc, slots: S.slots, listening: S.listening, notes: S.notes }));
   }
 
   // ---- text focus (key-focus policy, map_webui.h) ------------------------------------------------------------------
@@ -786,7 +811,10 @@
         S.norm[id] = n;
         syncSlot(id);
       }
-      if (msg.m) S.meters = msg.m;
+      if (msg.m) {
+        if (!S.meters || msg.m.w !== S.meters.w) S.meterAt = performance.now();
+        S.meters = msg.m;
+      }
       if (msg.keys) S.keys = msg.keys;
       if (msg.p || msg.keys || msg.m) changed();
     },
@@ -794,7 +822,7 @@
     endDrag: endActiveDrag,
     syntheticEvents: false,
     // for tests and the inspector
-    state: S, param: id => S.norm[id], setView, plain,
+    state: S, param: id => S.norm[id], setView, plain, metersLive,
   };
 
   // ---- start ----------------------------------------------------------------------------------------------------------

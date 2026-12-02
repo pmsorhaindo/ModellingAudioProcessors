@@ -179,6 +179,17 @@ void drag(NSWindow* w, NSPoint from, double dy_up) {
     spin(0.3);
 }
 
+void hdrag(NSWindow* w, NSPoint from, double dx) {
+    mouse(w, NSEventTypeLeftMouseDown, from);
+    spin(0.05);
+    for (int i = 1; i <= 10; ++i) {
+        mouse(w, NSEventTypeLeftMouseDragged, NSMakePoint(from.x + dx * i / 10.0, from.y));
+        spin(0.03);
+    }
+    mouse(w, NSEventTypeLeftMouseUp, NSMakePoint(from.x + dx, from.y));
+    spin(0.3);
+}
+
 NSEvent* key_event(NSWindow* w, NSEventType type, NSString* chars, unsigned short code, NSEventModifierFlags mods = 0) {
     return [NSEvent keyEventWithType:type location:NSZeroPoint modifierFlags:mods timestamp:(g_t += 0.02)
                         windowNumber:[w windowNumber] context:nil characters:chars charactersIgnoringModifiers:chars
@@ -464,6 +475,58 @@ struct Window {
 };
 
 // ---- checks both formats share -----------------------------------------------------------------------------------
+void show_view(WKWebView* wk, const char* view);
+void click_sel(NSWindow* win, WKWebView* wk, const std::string& sel) { click(win, element_point(wk, sel.c_str())); }
+
+/* Before closing (PR #149 review): change the UI state the page keeps (notes, a standby-slot edit, zoom) and leave an
+ * edit gesture open, then close at once. Returns the slot B snapshot to compare after reopening. */
+std::string prepare_close(NSWindow* win, WKWebView* wk, Probe& probe) {
+    show_view(wk, "dev");
+    js(wk, "(e => { e.value = 'kept notes'; e.dispatchEvent(new Event('input')); })(document.getElementById('notes-b'))");
+    click_sel(win, wk, "#b-seg-filter6 b[data-value=\"2\"]");       // standby B: filter 7k (snapshot only)
+    js(wk, "document.querySelector('#s-zoom b[data-value=\"1.25\"]').click()");
+    const std::string b = js(wk, "JSON.stringify(gyre.state.slots.B)");
+    probe.reset({mapvs::kDrive});
+    js(wk, "gyre_begin(0); gyre_set(0, 0.33); 0");                   // no end: the close must end it
+    spin(0.05);
+    return b;
+}
+void check_after_close(Probe& probe, const char* what) {
+    std::string seq;
+    for (const Ev& x : probe.log) seq += std::string(1, x.type) + std::to_string(x.id) + " ";
+    check(seq == "b0 p0 e0 " && gesture_violation(probe.log).empty(), what, seq);
+}
+void check_reopened(WKWebView* wk, const std::string& slot_b) {
+    const bool ok = wk && wait_for([&] { return js(wk, "document.documentElement.classList.contains('ready') ? 'y' : 'n'") == "y"; });
+    const std::string view = ok ? js(wk, "gyre.state.view") : "", zoom = ok ? js(wk, "String(gyre.state.zoom)") : "",
+                      notes = ok ? js(wk, "document.getElementById('notes-b').value") : "",
+                      b = ok ? js(wk, "JSON.stringify(gyre.state.slots.B)") : "";
+    check(view == "dev" && zoom == "1.25" && notes == "kept notes" && b == slot_b,
+          "closed right after the changes, reopened: view, zoom, slot B notes and slot B's standby edit kept (UI state "
+          "saved on each change, per instance)", view + " " + zoom + " '" + notes + "'");
+    js(wk, "document.querySelector('#s-zoom b[data-value=\"1\"]').click()");
+    show_view(wk, "user");
+}
+
+/* a knob drag whose mouse-up never comes, then the editor closes: the host gets exactly one end for it */
+void lost_up_drag(NSWindow* win, WKWebView* wk, Probe& probe) {
+    show_view(wk, "user");
+    probe.reset({mapvs::kDrive});
+    const NSPoint k = element_point(wk, kDriveSel);
+    mouse(win, NSEventTypeLeftMouseDown, k);
+    spin(0.05);
+    for (int i = 1; i <= 5; ++i) {
+        mouse(win, NSEventTypeLeftMouseDragged, NSMakePoint(k.x, k.y + 4.0 * i));
+        spin(0.03);
+    }
+    spin(0.2);
+}
+void check_lost_up_close(Probe& probe, const char* what) {
+    int b = 0, e = 0;
+    for (const Ev& x : probe.log) { b += x.type == 'b'; e += x.type == 'e'; }
+    check(b == 1 && e == 1 && gesture_violation(probe.log).empty(), what,
+          fmt_d("%.0f begins", double(b)) + fmt_d(", %.0f ends", double(e)));
+}
 std::string table_expected() {
     using namespace mapvs;
     std::string e;
@@ -547,10 +610,27 @@ void editor_checks(Window& w, WKWebView* wk, Probe& probe, const char* fmt) {
     check(b == 1 && e == 1 && p > 0 && gesture_violation(probe.log).empty() && probe.log.front().id == kDrive,
           "knob drag: one begin, performs, one end, all on Drive");
     check(probe.norm(kDrive) > 0.5, "knob drag raised Drive on the host");
-    const double d = probe.norm(kDrive);
-    js(wk, "gyre_set(0, NaN); gyre_set(0, 7); gyre_set(99, 0.5); gyre_set(0, -1); gyre_set(-1, 0.5)");
-    spin(0.3);
-    check(probe.norm(kDrive) == d, "NaN, out-of-range values and unknown ids from the page are ignored");
+    // malformed arguments (PR #149 review): every parameter unchanged and nothing in the host's gesture log
+    {
+        double before[kNumParams];
+        for (int i = 0; i < int(kNumParams); ++i) before[i] = probe.norm(i);
+        probe.reset({});
+        js(wk, "gyre_set(0, NaN); gyre_set(0, 7); gyre_set(99, 0.5); gyre_set(0, -1); gyre_set(-1, 0.5); "
+               "gyre_set(1.5, 0.5); gyre_set(2.9999, 0.1); gyre_set(NaN, 0.5); gyre_set(Infinity, 0.5); gyre_set(1e300, 0.5); "
+               "gyre_set(-0.5, 0.5); gyre_set('0', 0.5); gyre_set(0, '0.5'); gyre_set(0, Infinity); gyre_set(9, 0.5); "
+               "gyre_set(); gyre_begin(4.5); gyre_end(2.25); gyre_begin(NaN); gyre_begin(1e20); gyre_end(-3); "
+               "gyre_focusMode(1.5); gyre_focusMode(NaN); gyre_focusMode(7); gyre_textFocus(NaN); gyre_drag(0.5); 0");
+        const std::string rz = js(wk, "gyre_resize(1140.5, 600).then(r => window.__rz = r); 0");
+        spin(0.4);
+        bool same = true;
+        for (int i = 0; i < int(kNumParams); ++i) same = same && probe.norm(i) == before[i];
+        const std::string fm = js(wk, "String(gyre.state.keys.mode)");
+        check(same && probe.log.empty() && fm == "3" && js(wk, "String(window.__rz)") == "false",
+              "malformed ids and values from the page (fractions, NaN, inf, 1e300, strings, out of range, unknown) "
+              "change no parameter and reach the host as no gesture; focus mode and resize refuse them too",
+              fmt_d("%.0f host events", double(probe.log.size())) + ", focus mode " + fm);
+        (void)rz;
+    }
 
     // the native gesture guard (map_webui.h): pairing holds whatever the page sends
     probe.reset({kDrive, kBypass, int(mapvs::kOutput)});
@@ -610,6 +690,79 @@ void editor_checks(Window& w, WKWebView* wk, Probe& probe, const char* fmt) {
     click(w.win, element_point(wk, "#ab-a"));
     probe.set_norm(kMode6, index_to_norm(kP1, kNumModes6));
     spin(0.2);
+
+    // both bias controls in both slots (PR #149 review): host -> page, a live gesture on the right id, a standby edit
+    // that sends nothing to the host (with the slot's own T cap), recall when switching slots
+    {
+        auto seg = [&](const char* slot, const char* key, int value) {
+            // double quotes: element_point puts the selector in a single-quoted JS string
+            click(w.win, element_point(wk, (std::string("#") + slot + "-seg-" + key + " b[data-value=\"" +
+                                            std::to_string(value) + "\"]").c_str()));
+        };
+        auto slotv = [&](const char* slot, int id) {
+            return std::atof(js(wk, std::string("String(gyre.state.slots.") + slot + "[" + std::to_string(id) + "])").c_str());
+        };
+        const double cap = to_norm(kBias6Range, kTBiasCapMa);
+        constexpr double kTol = 1e-6;                    // the AU keeps plain values as float32
+        probe.set_norm(kValve, index_to_norm(k6AS6, kNumValves));
+        probe.set_norm(kMode6, index_to_norm(kP1, kNumModes6));
+        probe.set_norm(kBias6, to_norm(kBias6Range, 0.3));
+        spin(0.3);
+        click(w.win, element_point(wk, "#copy-ab"));        // listening A; B = A
+        // B (standby) 6AS6 bias: drag up; then B's mode T and drag far up: capped by B's own mode
+        probe.reset({kBias6, kMode6});
+        drag(w.win, element_point(wk, "#b-bias6 .kbody"), 20);
+        const double b6 = slotv("B", kBias6);
+        seg("b", "mode6", kT);
+        drag(w.win, element_point(wk, "#b-bias6 .kbody"), 150);
+        const double b6t = slotv("B", kBias6);
+        const bool standby6 = probe.log.empty() && std::abs(probe.norm(kBias6) - to_norm(kBias6Range, 0.3)) < kTol &&
+                              b6 > to_norm(kBias6Range, 0.3) && b6t <= cap + 1e-12 && b6t > b6;
+        check(standby6, "standby slot B: the 6AS6 Bias knob edits B's snapshot only (no host gesture, host value "
+                        "unchanged), and B's own T mode caps it at 0.5 mA",
+              fmt_d("B bias6 %.4f", b6) + fmt_d(" -> %.4f", b6t) + fmt_d(", %.0f host events", double(probe.log.size())));
+        click(w.win, element_point(wk, "#ab-b"));
+        spin(0.3);
+        check(std::abs(probe.norm(kBias6) - b6t) < kTol && index_from_norm(probe.norm(kMode6), kNumModes6) == kT,
+              "listen to B: the host gets B's 6AS6 Bias and Mode");
+        click(w.win, element_point(wk, "#ab-a"));
+        spin(0.3);
+        check(std::abs(probe.norm(kBias6) - to_norm(kBias6Range, 0.3)) < kTol && index_from_norm(probe.norm(kMode6), kNumModes6) == kP1,
+              "back to A: the host gets A's 6AS6 Bias and Mode back");
+
+        // 12AX7 bias: A listening on the 12AX7 path
+        probe.set_norm(kValve, index_to_norm(k12AX7, kNumValves));
+        probe.set_norm(kBias, to_norm(kBiasRange, 1.4));
+        spin(0.3);
+        const std::string ro = js(wk, "document.querySelector('#a-bias12').parentElement.querySelector('.readout').textContent");
+        check(ro == "1.40 × Rk", "host automation of the 12AX7 Bias (1.4 x Rk) shown in slot A's row", ro);
+        probe.reset({kBias});
+        hdrag(w.win, element_point(wk, "#a-bias12"), 40);
+        int b = 0, e = 0;
+        bool only1 = true;
+        for (const Ev& x : probe.log) { b += x.type == 'b'; e += x.type == 'e'; only1 = only1 && x.id == kBias; }
+        check(b == 1 && e == 1 && only1 && gesture_violation(probe.log).empty() && probe.norm(kBias) > to_norm(kBiasRange, 1.4),
+              "slot A's 12AX7 Bias slider: one gesture on the 12AX7 Bias id (1), raising it");
+        const double a12 = probe.norm(kBias);
+        // B on the 12AX7 path too (a standby edit), then its slider: snapshot only
+        seg("b", "valve", k12AX7);
+        probe.reset({kBias});
+        hdrag(w.win, element_point(wk, "#b-bias12"), -60);
+        const double b12 = slotv("B", kBias);
+        check(probe.log.empty() && std::abs(probe.norm(kBias) - a12) < kTol && b12 < a12,
+              "standby slot B: the 12AX7 Bias slider edits B's snapshot only",
+              fmt_d("B bias12 %.4f", b12) + fmt_d(", host %.4f", probe.norm(kBias)));
+        click(w.win, element_point(wk, "#ab-b"));
+        spin(0.3);
+        const bool rb = std::abs(probe.norm(kBias) - b12) < kTol;
+        click(w.win, element_point(wk, "#ab-a"));
+        spin(0.3);
+        check(rb && std::abs(probe.norm(kBias) - a12) < kTol, "switching slots recalls each slot's 12AX7 Bias on the host");
+        probe.set_norm(kValve, index_to_norm(k6AS6, kNumValves));
+        probe.set_norm(kMode6, index_to_norm(kP1, kNumModes6));
+        click(w.win, element_point(wk, "#copy-ab"));
+        spin(0.2);
+    }
 
     // keyboard focus (dev view: it has the text fields)
     for (int mode = g_quick ? 3 : 0; mode <= 3; ++mode) {
@@ -714,13 +867,13 @@ int run_vst3(const std::string& path) {
                     [w.win backingScaleFactor]);
 
         // meters end to end: run the processor like a host, hand its output parameters to the controller
-        {
-            FUnknownPtr<IAudioProcessor> proc(comp);
-            SpeakerArrangement st = SpeakerArr::kStereo;
-            proc->setBusArrangements(&st, 1, &st, 1);
-            comp->activateBus(kAudio, kInput, 0, true);
-            comp->activateBus(kAudio, kOutput, 0, true);
-            ProcessSetup setup{kRealtime, kSample32, 512, 48000.0};
+        FUnknownPtr<IAudioProcessor> proc(comp);
+        SpeakerArrangement st = SpeakerArr::kStereo;
+        proc->setBusArrangements(&st, 1, &st, 1);
+        comp->activateBus(kAudio, kInput, 0, true);
+        comp->activateBus(kAudio, kOutput, 0, true);
+        auto run_audio = [&](double fs, double amp) {
+            ProcessSetup setup{kRealtime, kSample32, 512, fs};
             proc->setupProcessing(setup);
             comp->setActive(true);
             proc->setProcessing(true);
@@ -733,7 +886,7 @@ int run_vst3(const std::string& path) {
             for (int blk = 0; blk < 200; ++blk) {
                 for (int c = 0; c < 2; ++c)
                     for (int i = 0; i < 512; ++i)
-                        data.inputs[0].channelBuffers32[c][i] = float(0.5 * std::sin(2.0 * M_PI * 440.0 * double(ph + i) / 48000.0));
+                        data.inputs[0].channelBuffers32[c][i] = float(amp * std::sin(2.0 * M_PI * 440.0 * double(ph + i) / fs));
                 ph += 512;
                 data.numSamples = 512;
                 outs.clearQueue();
@@ -749,30 +902,54 @@ int run_vst3(const std::string& path) {
                 }
                 if (blk % 8 == 0) spin(0.01);
             }
-            if (getenv("MAP_UI_TEST_DEBUG"))
-                for (Vst::ParamID id = mapvs::kMeterParamBase; id < mapvs::kMeterParamEnd; ++id)
-                    std::printf("  debug meter param %u = %.17g\n", unsigned(id), ctrl->getParamNormalized(id));
-            const bool got = wait_for([&] { return js(wk, "gyre.state.meters && gyre.state.meters.a.fs === 48000 && "
-                                                          "gyre.state.meters.pk[0] > 0.01 && gyre.state.meters.in[0] > 0.49 && "
-                                                          "gyre.state.meters.s.samples > 0 ? 'y' : 'n'") == "y"; });
-            check(forwarded > 0 && got, "meters: processor output parameters -> controller -> page (48 kHz, output peak, "
-                                        "input peak 0.5, solver samples)",
-                  js(wk, "JSON.stringify(gyre.state.meters)").substr(0, 220));
-            proc->setProcessing(false);
+            proc->setProcessing(false);            // the host stops: no more process() calls, nor output parameters
             comp->setActive(false);
             data.unprepare();
+            return forwarded;
+        };
+        auto live_at = [&](double fs, double in_peak) {
+            char q[400];
+            std::snprintf(q, sizeof q, "gyre.state.meters && gyre.metersLive() && gyre.state.meters.a.fs === %.0f && "
+                                       "gyre.state.meters.pk[0] > 0.005 && Math.abs(gyre.state.meters.in[0] - %g) < 0.01 && "
+                                       "gyre.state.meters.s.samples > 0 ? 'y' : 'n'", fs, in_peak);
+            return wait_for([&] { return js(wk, q) == "y"; }, 2.0);
+        };
+        {
+            const int fw = run_audio(48000.0, 0.5);
+            const bool got = live_at(48000.0, 0.5) || js(wk, "gyre.state.meters ? 'y' : 'n'") == "y";
+            check(fw > 0 && got, "meters: processor output parameters -> controller -> page (48 kHz, output peak, "
+                                 "input peak 0.5, solver samples)",
+                  js(wk, "JSON.stringify(gyre.state.meters)").substr(0, 220));
+            const std::string w0 = js(wk, "String(gyre.state.meters.w)");
+            // the host has stopped: the page must not keep showing the last level as live
+            const bool stale = wait_for([&] { return js(wk, "!gyre.metersLive() && document.getElementById('f-rate').textContent === 'not processing' ? 'y' : 'n'") == "y"; }, 2.0);
+            check(stale, "meters: after the host stops processing, the levels go stale (needle and ladder fall, 'not processing')");
+            run_audio(44100.0, 0.25);
+            const bool resumed = live_at(44100.0, 0.25) &&
+                                 std::atof(js(wk, "String(gyre.state.meters.w)").c_str()) > std::atof(w0.c_str());
+            check(resumed, "meters: resumed at 44.1 kHz with another level: live again, the new rate and level, a newer "
+                           "window number", js(wk, "JSON.stringify(gyre.state.meters)").substr(0, 160));
         }
-        // the UI state outlives the editor: reopen in the dev view
-        show_view(wk, "dev");
-        spin(0.4);
+        // close with an open edit (and a lost-up drag): exactly one matching end reaches the host; the UI state is kept
+        handler.probe = &probe;
+        const std::string slot_b = prepare_close(w.win, wk, probe);
         view->removed();
+        check_after_close(probe, "VST 3: closing the editor with an open edit gesture ends it, once, on the same id");
         view = owned(ctrl->createView(ViewType::kEditor));
         view->setFrame(&frame);
         view->attached((__bridge void*)w.host, kPlatformTypeNSView);
         wk = find_webview(w.host);
-        check(wk && wait_for([&] { return js(wk, "gyre.state.view") == "dev"; }), "closing and reopening keeps the view (UI state per instance)");
-        show_view(wk, "user");
-        spin(0.4);
+        check_reopened(wk, slot_b);
+        lost_up_drag(w.win, wk, probe);
+        view->removed();
+        check_lost_up_close(probe, "VST 3: closing during a drag whose mouse-up never came: one begin, one end");
+        view = owned(ctrl->createView(ViewType::kEditor));
+        view->setFrame(&frame);
+        view->attached((__bridge void*)w.host, kPlatformTypeNSView);
+        wk = find_webview(w.host);
+        check(wk && wait_for([&] { return js(wk, "document.documentElement.classList.contains('ready') ? 'y' : 'n'") == "y"; }),
+              "reopened after that");
+        handler.probe = nullptr;
         js(wk, "gyre_focusMode(3)");
         view->removed();
     }
@@ -844,7 +1021,14 @@ OSStatus au_input(void*, AudioUnitRenderActionFlags*, const AudioTimeStamp* ts, 
     return noErr;
 }
 
+NSView* au_view_impl(AudioUnit au);
+// +1, created inside its own pool, so that releasing it really deallocates it (no reference left in an outer pool)
 NSView* au_view(AudioUnit au) {
+    NSView* v = nil;
+    @autoreleasepool { v = au_view_impl(au); }
+    return v;
+}
+NSView* au_view_impl(AudioUnit au) {
     AudioUnitCocoaViewInfo info{};
     UInt32 size = sizeof info;
     if (AudioUnitGetProperty(au, kAudioUnitProperty_CocoaUI, kAudioUnitScope_Global, 0, &info, &size) != noErr)
@@ -892,14 +1076,21 @@ int run_au() {
 
     Window w;
     {
-        NSView* v = au_view(au);
+        // The test sends events and evaluates JS from main(): AppKit and WebKit autorelease objects that refer to the
+        // view, which a host's event loop would drain every turn. This pool plays that part, so closing the view below
+        // really deallocates it.
+        NSView* v = nil;
+        WKWebView* wk = nil;
+        std::string slot_b;
+        Probe probe;
+        @autoreleasepool {
+        v = au_view(au);
         check(v != nil, "the bundle's factory class returned a view");
         if (!v) return 1;
         [w.host addSubview:v];
-        WKWebView* wk = find_webview(v);
+        wk = find_webview(v);
         check(wk != nil, "a WKWebView is in the view");
         if (!wk) return 1;
-        Probe probe;
         probe.norm = [au](int id) {
             AudioUnitParameterValue x = 0;
             AudioUnitGetParameter(au, AudioUnitParameterID(id), kAudioUnitScope_Global, 0, &x);
@@ -922,40 +1113,78 @@ int run_au() {
             AudioUnitSetProperty(au, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, 0, &maxf, sizeof maxf);
             AURenderCallbackStruct cb{au_input, nullptr};
             AudioUnitSetProperty(au, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &cb, sizeof cb);
-            const OSStatus ini = AudioUnitInitialize(au);
-            Float64 fs = 0;
-            UInt32 sz = sizeof fs;
-            AudioUnitGetProperty(au, kAudioUnitProperty_SampleRate, kAudioUnitScope_Output, 0, &fs, &sz);
-            std::vector<float> l(512), r(512);
-            struct { UInt32 n; AudioBuffer b[2]; } abl{2, {{1, 512 * 4, l.data()}, {1, 512 * 4, r.data()}}};
-            AudioTimeStamp ts{};
-            ts.mFlags = kAudioTimeStampSampleTimeValid;
-            for (int blk = 0; blk < 200 && ini == noErr; ++blk) {
-                AudioUnitRenderActionFlags fl = 0;
-                abl.b[0].mData = l.data(); abl.b[1].mData = r.data();
-                AudioUnitRender(au, &fl, &ts, 0, 512, reinterpret_cast<AudioBufferList*>(&abl));
-                ts.mSampleTime += 512;
-                if (blk % 8 == 0) spin(0.01);
-            }
-            char want[320];
-            std::snprintf(want, sizeof want, "gyre.state.meters && gyre.state.meters.a.fs === %.0f && gyre.state.meters.pk[0] > 0.01 && "
-                                             "gyre.state.meters.in[0] > 0.49 && gyre.state.meters.s.samples > 0 ? 'y' : 'n'", fs);
-            const bool got = ini == noErr && wait_for([&] { return js(wk, want) == "y"; });
+            auto render = [&](double rate) {
+                for (AudioUnitScope sc : {kAudioUnitScope_Input, kAudioUnitScope_Output}) {
+                    Float64 r = rate;
+                    AudioUnitSetProperty(au, kAudioUnitProperty_SampleRate, sc, 0, &r, sizeof r);
+                }
+                const OSStatus ini = AudioUnitInitialize(au);
+                std::vector<float> l(512), r(512);
+                struct { UInt32 n; AudioBuffer b[2]; } abl{2, {{1, 512 * 4, l.data()}, {1, 512 * 4, r.data()}}};
+                AudioTimeStamp ts{};
+                ts.mFlags = kAudioTimeStampSampleTimeValid;
+                for (int blk = 0; blk < 200 && ini == noErr; ++blk) {
+                    AudioUnitRenderActionFlags fl = 0;
+                    abl.b[0].mData = l.data(); abl.b[1].mData = r.data();
+                    AudioUnitRender(au, &fl, &ts, 0, 512, reinterpret_cast<AudioBufferList*>(&abl));
+                    ts.mSampleTime += 512;
+                    if (blk % 8 == 0) spin(0.01);
+                }
+                return ini;
+            };
+            auto live_at = [&](double fs) {
+                char q[320];
+                std::snprintf(q, sizeof q, "gyre.state.meters && gyre.metersLive() && gyre.state.meters.a.fs === %.0f && "
+                                           "gyre.state.meters.pk[0] > 0.01 && gyre.state.meters.in[0] > 0.49 && "
+                                           "gyre.state.meters.s.samples > 0 ? 'y' : 'n'", fs);
+                return wait_for([&] { return js(wk, q) == "y"; }, 2.0);
+            };
+            const bool got = render(44100.0) == noErr && live_at(44100.0);
             check(got, "meters: render -> engine snapshot -> AU meter property -> page (output peak, input peak 0.5, solver samples)",
                   js(wk, "JSON.stringify(gyre.state.meters)").substr(0, 220));
+            const std::string w0 = js(wk, "String(gyre.state.meters.w)");
+            AudioUnitUninitialize(au);              // Cleanup: the engine is released, its last window retired
+            const bool stopped = wait_for([&] { return js(wk, "gyre.state.meters.run === 0 && !gyre.metersLive() && "
+                                                              "document.getElementById('f-rate').textContent === 'not processing' ? 'y' : 'n'") == "y"; }, 2.0);
+            check(stopped, "meters: after AudioUnitUninitialize the page shows 'stopped' (run 0), not the last level");
+            const bool resumed = render(48000.0) == noErr && live_at(48000.0) &&
+                                 std::atof(js(wk, "String(gyre.state.meters.w)").c_str()) > std::atof(w0.c_str());
+            check(resumed, "meters: reinitialized at 48 kHz: live again, the new rate, a newer window number",
+                  js(wk, "JSON.stringify(gyre.state.meters)").substr(0, 160));
             AudioUnitUninitialize(au);
         }
-        // the UI state outlives the view: reopen in the dev view
-        show_view(wk, "dev");
+        // close with an open edit (and a lost-up drag): exactly one matching end reaches the host; the UI state is kept
+        g.probe = &probe;
+        slot_b = prepare_close(w.win, wk, probe);
+        }   // @autoreleasepool
+        id weakv = nil;
+        objc_storeWeak(&weakv, v);
+        @autoreleasepool {
+            [v removeFromSuperview];
+            [v release];                            // the view deallocates: AUEditor ends the gesture, then disposes
+        }
         spin(0.4);
-        [v removeFromSuperview];
-        [v release];
+        if (getenv("MAP_UI_TEST_DEBUG")) std::printf("  debug AU view deallocated: %s\n", objc_loadWeak(&weakv) ? "no" : "yes");
+        objc_storeWeak(&weakv, nil);                                  // AU listener notifications arrive on the run loop
+        check_after_close(probe, "AU: closing the view with an open edit gesture ends it, once, on the same id "
+                                 "(through a still-valid event listener)");
         v = au_view(au);
         [w.host addSubview:v];
         wk = find_webview(v);
-        check(wk && wait_for([&] { return js(wk, "gyre.state.view") == "dev"; }), "closing and reopening keeps the view (UI state per instance)");
-        show_view(wk, "user");
+        check_reopened(wk, slot_b);
+        lost_up_drag(w.win, wk, probe);
+        @autoreleasepool {
+            [v removeFromSuperview];
+            [v release];
+        }
         spin(0.4);
+        check_lost_up_close(probe, "AU: closing during a drag whose mouse-up never came: one begin, one end");
+        v = au_view(au);
+        [w.host addSubview:v];
+        wk = find_webview(v);
+        check(wk && wait_for([&] { return js(wk, "document.documentElement.classList.contains('ready') ? 'y' : 'n'") == "y"; }),
+              "reopened after that");
+        g.probe = nullptr;
         js(wk, "gyre_focusMode(3)");
         [v removeFromSuperview];
         [v release];

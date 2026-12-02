@@ -171,7 +171,7 @@ bool Engine::prepare(double sample_rate) {
     bypass_len_ = seconds_to_samples(kBypassSeconds, fs_);
     switch_len_ = seconds_to_samples(kSwitchSeconds, fs_);
     m_window_ = std::max(1, seconds_to_samples(kMeterSeconds, fs_));
-    m_published_ = 0;
+    // m_published_ keeps counting across activations: window numbers are never reused (#105 review)
     reset_audio_state();
     reset_req_.store(false, std::memory_order_relaxed);
     prepared_.store(true, std::memory_order_release);
@@ -181,7 +181,16 @@ bool Engine::prepare(double sample_rate) {
 
 void Engine::release() {
     stop_worker();
-    prepared_.store(false, std::memory_order_relaxed);
+    const bool was = prepared_.exchange(false, std::memory_order_relaxed);
+    // Retire the last window (#105 review): readers see "stopped" rather than the last level as if live. No process()
+    // runs now (release() never overlaps it), so the seqlock still has one writer at a time.
+    Meters m;
+    if (was && read_meters(m)) {
+        m.window = ++m_published_;
+        m.running = 0;
+        for (int c = 0; c < 2; ++c) m.peak[c] = m.rms[c] = m.in_peak[c] = m.in_rms[c] = 0.0f;
+        write_meters(m);
+    }
 }
 
 std::uint64_t Engine::nonconverged_total() const {
@@ -446,6 +455,12 @@ void Engine::publish_meters(int nch) noexcept {
         m.bias6 = s.pen[0].bias();
         m.experimental = !s.pen[0].supported();
     }
+    m.running = 1;
+    write_meters(m);
+}
+
+// The one writer of the seqlock at a time: the audio thread (publish_meters), or release() while process() cannot run.
+void Engine::write_meters(const Meters& m) noexcept {
     std::uint64_t w[kMeterWords];
     std::memcpy(w, &m, sizeof m);
     const std::uint32_t seq = meter_seq_.load(std::memory_order_relaxed);

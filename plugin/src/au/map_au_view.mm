@@ -93,8 +93,13 @@ public:
         }
     }
     ~AUEditor() {
-        if (listener_) AUListenerDispose(listener_);   // synchronous: no callback after this returns
+        // The editor first: its destructor ends an open edit gesture (map_webui.h), and that end goes out through
+        // listener_, so the listener must still be valid then (PR #149 review). unique_ptr::reset() nulls editor_
+        // before the destructor runs, so on_event ignores anything delivered meanwhile. Then the listener (main thread,
+        // where its callbacks run: none can be running now).
         editor_.reset();
+        if (listener_) AUListenerDispose(listener_);
+        listener_ = nullptr;
     }
 
 private:

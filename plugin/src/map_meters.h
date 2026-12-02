@@ -18,7 +18,9 @@ namespace mapvs {
 
 // One window of the host-rate signal and the running stage's counters. Trivially copyable, a multiple of 8 bytes.
 struct Meters {
-    std::uint64_t window = 0;           // windows published since prepare() (0: none yet)
+    std::uint64_t window = 0;           // publication number: rises by one per snapshot for the engine's whole life,
+                                        // across release() / prepare(), so a reader never mistakes an old one for new
+                                        // (0: nothing published yet)
     std::uint64_t samples = 0;          // solver: internal-rate samples solved, both channels, since the stage's reset
     std::uint64_t iterations = 0;       // ... Newton iterations, summed
     std::uint64_t nonconverged = 0;     // ... samples that kept a best iterate
@@ -36,7 +38,8 @@ struct Meters {
     std::int32_t max_iterations = 0;    // solver: most Newton iterations of one sample, both channels
     std::int32_t valve = 0, quality = 0, mode6 = 0, latency = 0, channels = 0;
     std::int32_t experimental = 0;      // the running 6AS6 voice is outside the supported envelope (P2)
-    std::int32_t pad_ = 0;
+    std::int32_t running = 0;           // 1: a window of audio; 0: the engine was released (levels 0; the solver
+                                        // counters and the configuration are the last known)
 };
 static_assert(sizeof(Meters) % sizeof(std::uint64_t) == 0, "Meters is copied as 64-bit words");
 
@@ -52,7 +55,7 @@ enum MeterParam : std::uint32_t {
     kMeterInRmsR,
     kMeterSamples, kMeterIterations, kMeterMaxIterations, kMeterNonconverged, kMeterRestarted, kMeterOutOfLaw,
     kMeterRecoveries, kMeterNonfiniteIn, kMeterNonfiniteOut, kMeterState, kMeterBias6, kMeterWindow, kMeterLatency,
-    kMeterFs, kMeterParamEnd
+    kMeterFs, kMeterRunning, kMeterParamEnd
 };
 inline constexpr int kNumMeterParams = int(kMeterParamEnd - kMeterParamBase);
 
