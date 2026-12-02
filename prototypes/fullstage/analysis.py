@@ -40,10 +40,53 @@ def db_rel(h):
     return 20 * np.log10(np.maximum(h, 1e-30) / h[0])
 
 
+CYCLE_INTEGER_TOL = 1e-6      # samples: a period P = fs / f0 this close to an integer is that integer
+
+
+def integer_period(fs, f0):
+    p = fs / f0
+    return abs(p - round(p)) <= CYCLE_INTEGER_TOL
+
+
 def cycle_mean(x, fs, f0):
-    """One-cycle moving average (removes the 1 kHz content, leaves bias shift)."""
-    n = int(round(fs / f0))
-    return np.convolve(x, np.ones(n) / n, "same")
+    """One-cycle moving average (removes the f0 content and its harmonics, leaves the bias shift) at every sample.
+
+    Integer P = fs / f0 (the ngspice references at 1 MHz, the 48 kHz family): the n = P sample boxcar, zero-padded as
+    np.convolve(..., "same"), bit for bit as before #171. At sample i it averages samples i - P/2 .. i + P/2 - 1 (even
+    n), a window centred half a sample before i.
+    Non-integer P (#171: the 44.1 kHz family's internal rates, P = 176.4 / 352.8 / 705.6, ...): cycle_mean_at at the
+    samples, the mean over exactly one period with the same centring and the same share of the record at its ends. The
+    rounded boxcar used before #171 is not one period there, so it let ~(P - round(P)) / P of the burst's fundamental
+    into the bias (up to 2.3e-3 of its amplitude at 176.4)."""
+    if integer_period(fs, f0):
+        n = int(round(fs / f0))
+        return np.convolve(x, np.ones(n) / n, "same")
+    return cycle_mean_at(x, fs, f0, np.arange(len(x)))
+
+
+def cycle_mean_at(x, fs, f0, u):
+    """The mean over exactly one period P = fs / f0 (samples) at positions u (samples, fractional allowed): the
+    integral over [u - 1/2 - P/2, u - 1/2 + P/2) of x's linear interpolant, held for half a sample at each end of the
+    record and zero beyond, over P. The window is centred half a sample early and holds exactly half a period of the
+    record at u = 0 and the whole first period at u = P/2, as the integer boxcar's (and the references') do, so the
+    first trajectory samples compare like with like (#169's edge samples). A tone at harmonic h of f0 leaves less than
+    h^2 / P^3 of its amplitude at P = 176.4 / 352.8 / 705.6, at or between samples (measured <= 0.64 h^2 / P^3: 1.2e-7
+    of the fundamental at 176.4; dk/tests/test_burst_metric.py).
+    spice/run_refs.burst_metrics reads a non-integer-P trajectory with it at the trajectory's own times (#171)."""
+    p = fs / f0
+    x = np.asarray(x, float)
+    n = len(x)
+    trap = np.concatenate(([0.0], np.cumsum(0.5 * (x[:-1] + x[1:]))))      # integral of the interpolant over [0, k]
+
+    def integral(v):        # over [-1/2, v), v clipped to the record's [-1/2, n - 1/2]
+        v = np.clip(v, -0.5, n - 0.5)
+        k = np.clip(np.floor(v).astype(int), 0, n - 2)
+        f = np.clip(v - k, 0.0, 1.0)
+        inside = 0.5 * x[0] + trap[k] + f * x[k] + 0.5 * f * f * (x[k + 1] - x[k])
+        return np.where(v < 0, (v + 0.5) * x[0], np.where(v > n - 1, 0.5 * x[0] + trap[-1] + (v - n + 1) * x[-1],
+                                                          inside))
+    u = np.asarray(u, float) - 0.5
+    return (integral(u + p / 2) - integral(u - p / 2)) / p
 
 
 def recovery_tau(t, b, t_end, rest):
@@ -160,9 +203,9 @@ def tail_tau(burst, window=None):
 #     tail after it.
 #   Where the shift builds up during the burst (the 12AX7's bypass cap; grid blocking), the 29.0 ms value is within
 #   0.17 % (12AX7) to 1.2 % (grid blocking) of the 29.5 ms one: the same bias, without the edge.
-# Known limit (#171): at 44.1 kHz-family rates the DK record's cycle_mean window is a rounded period (n = round(fs/f0)),
-# so some of the burst's fundamental leaks into every trajectory sample, alternating with the sample's phase. It is
-# part of those rates' larger shift errors (largest: 0.38 % at 4x, 44.1 kHz, against 0.043 % at 28.5 ms).
+# #171: before it, at 44.1 kHz-family rates the DK record's cycle_mean window was a rounded period (n = round(fs/f0)),
+# so some of the burst's fundamental leaked into every trajectory sample, alternating with the sample's phase: most of
+# those rates' larger shift errors (largest: 0.38 % at 4x, 44.1 kHz; 0.012 % with the exact one-period window).
 SHIFT_T = 29e-3
 
 

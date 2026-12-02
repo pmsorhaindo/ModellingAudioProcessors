@@ -34,7 +34,8 @@ import tempfile
 import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
-from analysis import load_wrdata, resample_uniform, harmonics, thd, db_rel, cycle_mean, recovery_tau  # noqa: E402 -- after the sys.path setup
+from analysis import (load_wrdata, resample_uniform, harmonics, thd, db_rel, cycle_mean, cycle_mean_at,  # noqa: E402
+                      integer_period, recovery_tau)    # after the sys.path setup
 from dk.circuit import VALUES  # noqa: E402 -- after the sys.path setup
 from spice import publish as P  # noqa: E402 -- after the sys.path setup
 from spice import ngspice as N  # noqa: E402 -- after the sys.path setup
@@ -295,6 +296,9 @@ def convergence_burst(model="dz", out="out_tight", variants=TIGHT):
 
 
 def burst_metrics(t, vgk, f0=1e3):
+    """The burst record of a uniformly sampled Vgk trace. traj_vgk: the cycle mean at each 0.5 ms grid time;
+    at an integer period (fs / f0) interpolated from analysis.cycle_mean as before #171, otherwise (#171) its window
+    evaluated at the grid time itself (analysis.cycle_mean_at)."""
     fs = 1.0 / (t[1] - t[0])
     b = cycle_mean(vgk, fs, f0)
     rest = float(np.mean(b[(t > 2e-3) & (t < 9e-3)]))
@@ -302,8 +306,9 @@ def burst_metrics(t, vgk, f0=1e3):
     i = np.argmin(b[m])
     tau = recovery_tau(t, b, 30.5e-3, rest)
     tg = np.arange(0.0, 0.119, 0.5e-3)          # trajectory on a 0.5 ms grid for shape comparison
+    traj = np.interp(tg, t, b) if integer_period(fs, f0) else cycle_mean_at(vgk, fs, f0, (tg - t[0]) * fs)
     return dict(rest_vgk=rest, min_vgk=float(b[m][i]), t_min=float(t[m][i]), recovery_tau_s=tau,
-                traj_t=tg.tolist(), traj_vgk=np.interp(tg, t, b).tolist())
+                traj_t=tg.tolist(), traj_vgk=traj.tolist())
 
 
 if __name__ == "__main__":
