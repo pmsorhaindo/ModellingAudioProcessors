@@ -149,3 +149,25 @@ the page) to record which mitigations were needed. The mode is kept per host pro
 **Go / no-go.** Go if every row passes in mode 3. If a host loses its keys in mode 3, note which check failed and
 what the two counters showed. That is a no-go for that host unless another mitigation fixes it. Do not switch
 frameworks without Michael's decision.
+
+## Phase 2 smoke in Live 12 (to run; not yet observed)
+
+The Phase 1 run above covered the spike page. The v0.1 editor (Phase 2) has only been exercised in the synthetic host
+(`map_ui_test`). Before #105's v0.1 acceptance ("usable at HiDPI on Michael's Mac in Ableton") can be claimed, someone
+has to run this on that Mac, in Live 12, AU and VST 3. Install as in the checklist above (`plugin/install.sh`).
+
+| # | check | AU | VST 3 |
+|---|---|---|---|
+| P1 | Open the editor: the user view at 100 %, sharp text and controls on the Retina display; the VU and peak ladder move with a playing clip | | |
+| P2 | Settings › Window 75 / 125 / 150 / 200 %: the plugin window follows and the page fills it; dev view (DEV in the header) opens at 1200 × 800 × zoom | | |
+| P3 | Drag Drive, release, click Power (Bypass) at once, five times: Drive does not move; undo undoes the Bypass click, then the Drive drag | | |
+| P4 | Space bar / transport, Cmd-Z, Tab and computer-keyboard MIDI (A S D F held, fast repeats) after dragging Drive and after clicking Power | | |
+| P5 | Dev view: type in slot A's notes (typing, arrows, Cmd-C / V); Esc, then space starts the transport | | |
+| P6 | Dev view A/B: copy A → B, change B's Mode to T and its Bias (standby), listen to B, then A: the sound and the knobs follow; no clicks beyond the engine's crossfade | | |
+| P7 | Stop the transport (and, VST 3, deactivate the device): the meters fall to silence and the footer says "not processing"; start again: they come back | | |
+| P8 | Save the set with Drive, Bias, Mode, Filter, Output and Valve moved; close Live; reopen: the audio parameters and the knobs are as saved (the A/B slots and notes are not saved in v0.1, by design) | | |
+| P9 | Close and reopen the plugin window ten times, once in the middle of a Drive drag: no crash, no stuck automation gesture (Live's undo history stays sane) | | |
+
+Defaults: the user view starts from the code defaults (`src/map_params.h`: 6AS6, Standard 8× from #143, P1, 0.45 mA,
+filter off, Drive 1, Output 1). The "agents' best-sound" initial setting is #144's to pick; the page reads every
+default from the parameter table, so #144's pick needs no editor change.
