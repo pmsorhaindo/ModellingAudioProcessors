@@ -1121,7 +1121,10 @@ are main + burst. A bare `--convergence dual/T` now skips the `TIGHT_NOT_RUN` ca
   doAnalyses: TRAN:  Timestep too small; time = 2.5252e-09, timestep = 4.97252e-19: trouble with node "in1"
   tran simulation(s) aborted
   ```
-  (T 0.25 mA, 0.05 V sine; the native arm64 build gives the same abort as #121's Rosetta one.) **Diagnosis** (scratch
+  (T 0.25 mA, 0.05 V sine; the native arm64 build gives the same abort as #121's Rosetta one.) Through the command
+  itself (`run_refs.py --convergence dual/T:0.1`, `dual/T:0.25`, `dual/T:0.35`, 2 Dec 2026): T 0.1 and 0.25 mA fail
+  in 1 s, every sine aborting as above; T 0.35 mA runs its 0.05 V sine and aborts the other three (6.5 min). `run()`
+  raises and nothing is published. The sine table's burst column is from scratch runs. **Diagnosis** (scratch
   runs of the generated netlists, first 1–5 ms; ngspice 41 source, `src/spicelib/analysis/`):
   - *It is the truncation-error (LTE) test, not Newton.* With the LTE test switched off (`.options trtol=1e9`, a
     diagnostic only) T 0.25 mA's TIGHT sine and burst run, so Newton converges at every step. `method=gear` and
