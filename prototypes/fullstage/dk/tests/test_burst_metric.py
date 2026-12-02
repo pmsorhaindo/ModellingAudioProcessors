@@ -446,3 +446,91 @@ def test_12ax7_tight_convergence_record_is_current():
         limit = R.TOOLCHAIN_TOL if name == "committed" else 1e-6
         assert all(b[k] < limit for k in ("min_rel", "straddle_min_rel", "tau_rel", "traj_rel")), (name, b)
         assert b["tau_tested"], name
+
+
+# --- #171: the one-cycle mean over exactly one period -----------------------------------------------------------------
+def _uniform_1mhz():
+    """fs as spice/run_refs.burst_metrics computes it for an ngspice reference (resample_uniform's 1 us grid)."""
+    t = np.arange(0.0, 0.12, 1.0 / 1e6)
+    return 1.0 / (t[1] - t[0])
+
+
+@pytest.mark.parametrize("fs", [_uniform_1mhz(), 48000.0, 192000.0, 384000.0, 768000.0, 96000.0 * 8])
+def test_cycle_mean_at_an_integer_period_is_the_boxcar_bit_for_bit(fs):
+    """Where fs / f0 is an integer (every ngspice reference, the 48 kHz family's internal rates) cycle_mean is the
+    n = fs / f0 sample boxcar it was before #171, bit for bit: the references and the 48 kHz records do not change."""
+    x = np.random.default_rng(171).standard_normal(20000) * 3.0 - 1.5
+    n = int(round(fs / 1e3))
+    assert np.array_equal(A.cycle_mean(x, fs, 1e3), np.convolve(x, np.ones(n) / n, "same"))
+
+
+def _tone(fs, h, phase, n=8000):
+    return np.sin(2 * np.pi * h * 1e3 * np.arange(n) / fs + phase)
+
+
+@pytest.mark.parametrize("fs", [176400.0, 352800.0, 705600.0])       # 44.1 kHz at 4x / 8x / 16x
+def test_cycle_mean_removes_a_tone_at_a_non_integer_period(fs):
+    """At the 44.1 kHz family's rates fs / f0 = P is not an integer. The one-period mean of a tone at harmonic h of f0
+    (any phase) is ~0: |mean| < h^2 / P^3 of its amplitude for h <= 10 (measured <= 0.64 h^2 / P^3: 1.2e-7 / 1.1e-8 /
+    1.8e-9 of the fundamental at P = 176.4 / 352.8 / 705.6), at the samples (cycle_mean) and between them
+    (cycle_mean_at). The rounded n = round(P) boxcar used before #171 leaks > 4e-4 of the fundamental there. A
+    constant passes unchanged; a ramp reads half a sample early, as the even integer boxcar's window does."""
+    p = fs / 1e3
+    n = int(round(p))
+    inner = slice(1000, -1000)                    # whole windows only (np.convolve's zero padding at the ends)
+    u = np.arange(1000.0, 7000.0, 37.3)           # between samples
+    for phase in np.linspace(0.0, 2 * np.pi, 37):
+        for h in (1, 2, 3, 5, 10):
+            x = _tone(fs, h, phase)
+            bound = h ** 2 / p ** 3
+            assert np.max(np.abs(A.cycle_mean(x, fs, 1e3)[inner])) < bound, (h, phase)
+            assert np.max(np.abs(A.cycle_mean_at(x, fs, 1e3, u))) < bound, (h, phase)
+    rounded = max(np.max(np.abs(np.convolve(_tone(fs, 1, ph), np.ones(n) / n, "same")[inner]))
+                  for ph in np.linspace(0.0, np.pi, 19))
+    assert rounded > 4e-4
+    dc = A.cycle_mean(np.full(8000, -1.75) + 4.0 * _tone(fs, 1, 0.3), fs, 1e3)[inner]
+    assert np.max(np.abs(dc + 1.75)) < 4.0 / p ** 3
+    ramp = np.arange(8000.0) * 1e-3
+    assert np.max(np.abs(A.cycle_mean(ramp, fs, 1e3)[inner] - (ramp[inner] - 0.5e-3))) < 1e-12
+    assert np.max(np.abs(A.cycle_mean_at(ramp, fs, 1e3, u) - (u - 0.5) * 1e-3)) < 1e-12
+
+
+@pytest.mark.parametrize("fs", [176400.0, 352800.0, 705600.0, 192000.0, _uniform_1mhz()])
+def test_cycle_mean_edge_windows_match_the_references(fs):
+    """The trace's first trajectory samples (#169's edge samples) hold the same share of signal at every rate, so the
+    44.1 kHz family's are compared like for like with the references' (1 MHz, even n): at 0.0 ms the window
+    [-0.5, 0.5) ms holds exactly half a period of the record, and at 0.5 ms the window [0, 1) ms exactly the first
+    period. Read on a record that is a constant from t = 0 (the stage at rest), through burst_metrics."""
+    from spice.run_refs import burst_metrics
+    t = np.arange(round(0.12 * fs)) / fs
+    tr = np.array(burst_metrics(t, np.full(len(t), -8.0))["traj_vgk"])
+    assert tr[0] == pytest.approx(-4.0, abs=1e-12) and tr[1] == pytest.approx(-8.0, abs=1e-12)
+    assert np.allclose(tr[1:], -8.0, rtol=0, atol=1e-11)
+
+
+@pytest.mark.parametrize("fs", [176400.0, 352800.0, 705600.0])
+def test_burst_shift_at_44k1_rates_is_the_bias(fs):
+    """burst_metrics at a 44.1 kHz-family internal rate: a 4 V 1 kHz burst (10-30 ms, shifted 1 rad as Vgk is) on a
+    -60 mV in-burst bias shift that decays after it. The 29.0 ms sample (window [28.5, 29.5) ms, wholly in the burst)
+    reads the shift to 1e-5 of it; the pre-#171 rounded window read part of the fundamental too (#171's leak)."""
+    from spice.run_refs import burst_metrics
+    from rerun_cycle_mean import burst_metrics_pre171
+    t = np.arange(round(0.12 * fs)) / fs
+    on = (t > 10e-3) & (t < 30e-3)
+    vgk = (-1.5 + on * (-0.06 + 4.0 * np.sin(2 * np.pi * 1e3 * t + 1.0))
+           - (t >= 30e-3) * 0.06 * np.exp(-(t - 30e-3) / 20e-3))
+    assert A.burst_shift(burst_metrics(t, vgk)) == pytest.approx(-0.06, rel=1e-5)
+    assert abs(A.burst_shift(burst_metrics_pre171(t, vgk)) / -0.06 - 1) > 1e-3
+
+
+@pytest.mark.parametrize("fs", [192000.0, 384000.0, 768000.0, _uniform_1mhz()])
+def test_rerun_reproduces_with_the_pre_171_burst_metrics(fs):
+    """rerun_cycle_mean checks each re-render against its committed record with burst_metrics_pre171, so that must be
+    burst_metrics as it was: at an integer period, where #171 changes nothing, the two agree bit for bit."""
+    from spice.run_refs import burst_metrics
+    from rerun_cycle_mean import burst_metrics_pre171
+    t = np.arange(round(0.12 * fs)) / fs
+    on = (t > 10e-3) & (t < 30e-3)
+    vgk = (-1.5 + on * (-0.06 + 4.0 * np.sin(2 * np.pi * 1e3 * t + 1.0))
+           - (t >= 30e-3) * 0.06 * np.exp(-(t - 30e-3) / 0.02))
+    assert json.dumps(burst_metrics_pre171(t, vgk)) == json.dumps(burst_metrics(t, vgk))
