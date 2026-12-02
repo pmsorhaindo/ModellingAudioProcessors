@@ -39,11 +39,20 @@
  *
  * Bypass (parameter or host bypass): a 10 ms crossfade to the dry input delayed by the reported latency, so the
  * bypassed signal lines up with the wet one. The stage keeps running while bypassed.
+ *
+ * Meters (#105). The audio thread accumulates, per window of about 1/30 s of host samples (closed at the first chunk
+ * boundary after it), the input and output peak
+ * and the output mean square, and at the end of each window publishes one Meters snapshot (with the running stage's
+ * solver counters and the active configuration) through a single-writer seqlock: plain relaxed atomic stores between
+ * two sequence stores, no allocation, lock or syscall. Any thread reads it with read_meters() (lock-free; it retries a
+ * few times while a write is in progress and gives up rather than wait). The AU's view reads it through a custom
+ * property, the VST 3 processor turns each new window into read-only output parameters for its controller.
  */
 #ifndef MAP_ENGINE_H
 #define MAP_ENGINE_H
 
 #include "dk6as6_core.h"   // includes dk_core.h
+#include "map_meters.h"
 #include "map_params.h"
 
 #include <atomic>
@@ -135,6 +144,11 @@ public:
     // the 6AS6 settings the engine builds for a config and filter position (also what the tests' reference uses)
     static dk6as6::Settings settings_6as6(const Config& c, int filter6);
 
+    // ---- meters (#105) -----------------------------------------------------------------------------------------
+    using Meters = mapvs::Meters;                    // map_meters.h
+    // any thread; lock-free. False if no window was published yet, or a write kept overlapping the read.
+    bool read_meters(Meters& out) const noexcept;
+
     // ---- audio thread -----------------------------------------------------------------------------------------
     // in[c], out[c] for c < nch (1 or 2; more are ignored). in and out may alias channel by channel. Any n.
     void process(const float* const* in, float* const* out, int nch, int n) noexcept;
@@ -183,6 +197,7 @@ private:
     void adopt(int slot) noexcept;
     void publish_6as6(const Slot& s) noexcept;
     void reset_audio_state() noexcept;
+    void publish_meters(int nch) noexcept;
     void start_worker();
     void stop_worker();
     void worker_main();
@@ -220,6 +235,15 @@ private:
     double ring_[kMaxChannels][kRing] = {};
     double wet_[kMaxChannels][kRing] = {};
     double bufL_[kChunk] = {}, bufR_[kChunk] = {};
+
+    // meters (#105): audio-thread accumulators, and the seqlock the audio thread alone writes
+    static constexpr int kMeterWords = int(sizeof(Meters) / sizeof(std::uint64_t));
+    static_assert(sizeof(Meters) % sizeof(std::uint64_t) == 0, "Meters is copied as 64-bit words");
+    double m_peak_[2] = {}, m_in_peak_[2] = {}, m_sumsq_[2] = {};
+    int m_count_ = 0, m_window_ = 0;
+    std::uint64_t m_published_ = 0;
+    std::atomic<std::uint32_t> meter_seq_{0};
+    std::atomic<std::uint64_t> meter_words_[kMeterWords] = {};
 
     // worker-side state (worker thread, or prepare() with the worker stopped)
     double fs_ = 0.0;

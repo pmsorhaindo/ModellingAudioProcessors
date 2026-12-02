@@ -719,6 +719,102 @@ int main() {
               "AU values: NaN -> the default, out of range -> clamped, list values rounded");
     }
 
+    // 9. meters (#105): process() with metering on still neither allocates nor locks, while another thread reads the
+    // seqlock snapshot all along; the values match the signal; NaN / inf input keeps them finite
+    for (int valve : {mapvs::k12AX7, mapvs::k6AS6}) {
+        const std::string vn = valve_name(valve);
+        Engine m;
+        Settings s;
+        s.valve = valve;
+        set_all(m, s);
+        m.set_bypass(true);                             // the output is the input, delayed: known peak and RMS
+        Engine::Meters none;
+        const bool before = m.read_meters(none);
+        m.prepare(s.fs);
+        const std::size_t n = std::size_t(0.5 * s.fs);
+        std::vector<float> L(n), R(n), pL, pR;
+        for (std::size_t i = 0; i < n; ++i) {
+            const double t = double(i) / s.fs;
+            L[i] = float(0.5 * std::sin(2.0 * dkcore::PI * 1000.0 * t));
+            R[i] = float(0.25 * std::sin(2.0 * dkcore::PI * 1000.0 * t));
+        }
+        std::atomic<bool> stop{false};
+        std::atomic<long> reads{0}, torn{0};
+        std::thread reader([&] {
+            std::uint64_t last = 0;
+            while (!stop.load(std::memory_order_relaxed)) {
+                Engine::Meters r;
+                if (!m.read_meters(r)) continue;
+                reads.fetch_add(1, std::memory_order_relaxed);
+                bool ok = r.window >= last && r.fs == s.fs && r.valve == valve;
+                for (int c = 0; c < 2; ++c)
+                    ok = ok && std::isfinite(r.peak[c]) && std::isfinite(r.rms[c]) && r.rms[c] <= r.peak[c] * 1.0001f + 1e-9f;
+                if (!ok) torn.fetch_add(1, std::memory_order_relaxed);
+                last = r.window;
+            }
+        });
+        g_allocs = 0;
+        map_rt_clear();
+        run_engine(m, L, R, pL, pR, 2, true);
+        stop.store(true);
+        reader.join();
+        const bool rt_clean = g_allocs.load() == 0 && map_rt_count() == 0;
+        Engine::Meters r;
+        const bool got = m.read_meters(r);
+        // a window closes at the first chunk boundary at or after 1/30 s: between n / (w + chunk) and n / w of them
+        const std::uint64_t w30 = std::uint64_t(std::lround(s.fs / 30.0));
+        const std::uint64_t wmin = std::uint64_t(n) / (w30 + Engine::kChunk), wmax = std::uint64_t(n) / w30;
+        check(!before && got && rt_clean && torn.load() == 0 && reads.load() > 0,
+              vn + ": meters: process() with metering on, a reader thread on the snapshot all along: no allocation, "
+                   "lock or syscall; every read consistent",
+              fmt("%.0f allocations, %.0f reads, %.0f inconsistent", double(g_allocs.load()), double(reads.load()),
+                  double(torn.load())));
+        check(got && r.window >= wmin && r.window <= wmax && std::fabs(r.peak[0] - 0.5f) < 2e-3f &&
+                  std::fabs(r.peak[1] - 0.25f) < 1e-3f && std::fabs(r.rms[0] - 0.5f / std::sqrt(2.0f)) < 3e-3f &&
+                  std::fabs(r.in_peak[0] - 0.5f) < 2e-3f && r.latency == m.latency_samples() && r.channels == 2,
+              vn + ": meters: window count, output peak / RMS and input peak of a 1 kHz sine through bypass",
+              fmt("window %.0f, peak L %.5f, rms L %.5f", double(r.window), r.peak[0], r.rms[0]));
+        check(got && r.samples > 0 && r.iterations >= r.samples && r.max_iterations > 0 && r.nonconverged == 0,
+              vn + ": meters: the running stage's solver counters are published",
+              fmt("%.0f samples, %.0f iterations, max %.0f", double(r.samples), double(r.iterations), r.max_iterations));
+        for (std::size_t i = 0; i < n; i += 97) L[i] = (i % 2) ? NAN : INFINITY;
+        m.set_bypass(false);
+        run_engine(m, L, R, pL, pR, 2);
+        Engine::Meters q;
+        const bool got2 = m.read_meters(q);
+        check(got2 && std::isfinite(q.peak[0]) && std::isfinite(q.rms[0]) && std::isfinite(q.in_peak[0]) &&
+                  q.in_peak[0] <= 0.5f + 1e-6f && q.nonfinite_in > 0,
+              vn + ": meters: NaN / inf input -> finite meters, counted by the solver (non-finite inputs)",
+              fmt("in peak %.4f, nonfinite in %.0f", q.in_peak[0], double(q.nonfinite_in)));
+        m.release();
+    }
+
+    // 10. the VST 3 meter encodings (map_meters.h): counts round-trip exactly, levels to 1e-9 relative, state codes
+    {
+        bool counts = true;
+        for (std::uint64_t n : {std::uint64_t(0), std::uint64_t(1), std::uint64_t(2), std::uint64_t(150),
+                                std::uint64_t(48000), std::uint64_t(123456789), std::uint64_t(1) << 40})
+            counts = counts && mapvs::decode_count(mapvs::encode_count(n)) == n;
+        for (std::uint64_t n = 1; n < (std::uint64_t(1) << 40); n = n * 3 + 7)
+            counts = counts && mapvs::decode_count(mapvs::encode_count(n)) == n;
+        bool levels = mapvs::encode_level(0.0) == 0.0 && mapvs::encode_level(NAN) == 0.0 &&
+                      mapvs::encode_level(INFINITY) == 1.0 && mapvs::encode_level(1e-9) == 0.0;
+        for (double x : {1e-5, 0.001, 0.5, 1.0, 3.9, 15.0})
+            levels = levels && std::fabs(mapvs::decode_level(mapvs::encode_level(x)) / x - 1.0) < 1e-9;
+        bool states = true;
+        for (int v = 0; v < 2; ++v)
+            for (int q = 0; q < 3; ++q)
+                for (int md = 0; md < 3; ++md)
+                    for (int x = 0; x < 2; ++x) {
+                        mapvs::Meters a, b;
+                        a.valve = v; a.quality = q; a.mode6 = md; a.experimental = x;
+                        mapvs::decode_state(mapvs::encode_state(a), b);
+                        states = states && b.valve == v && b.quality == q && b.mode6 == md && b.experimental == x;
+                    }
+        check(counts && levels && states, "VST 3 meter encodings: counts exact to 2^40, levels, state codes; NaN / inf "
+                                          "levels map to 0 / full");
+    }
+
     e.release();
     std::printf("%s (%d failed)\n", g_fail ? "FAIL" : "PASS", g_fail);
     return g_fail ? 1 : 0;
