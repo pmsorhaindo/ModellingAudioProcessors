@@ -5,7 +5,7 @@ The lab uses this in place of the EF86 stand-in. Needs Python with `../valvelab/
 ```bash
 datasheets/fetch_datasheets.sh      # PDFs are not redistributed; fetched and SHA256-checked
 mkdir -p plots
-python digitise.py && python fit.py && python heldout.py && python emit_spice.py && python ik_g3.py && python -m pytest -q tests
+python digitise.py && python fit.py && python heldout.py && python emit_spice.py && python ik_g3.py && python g3_refit.py && python -m pytest -q tests
 python bench_eval.py                # optional: per-evaluation timing (issue #55), machine-dependent
 ```
 The pipeline is deterministic: rerunning it from the fetched PDFs reproduces `data/` and `results/`
@@ -953,6 +953,147 @@ Three repeat runs on the same box gave the same ratios within ±0.03.
   - The saving would be one `pwr`, one `exp` and about ten arithmetic operations per evaluation, plus their
     derivatives. Not measured.
 
+## g3 cut-off refit (issue #123)
+**Status: study, not adopted.** `dual_control` (#55) stays the model in every mode, P2 included. `g3_refit.py` →
+`results/g3_refit.json` (about 10 s); `tests/test_g3_refit.py` reruns it and checks every number quoted here.
+What it does to the P2 stage is in `../fullstage/dk6as6/RESULTS.md`, "g3 cut-off refit and P2 (#123)".
+
+**Why.** The 6AS6 stage's P2 mode (#111; g3 to ground is our wiring hypothesis) runs with Vg3k = −Vk, so g3 is never
+above the cathode. At rest Vg1k = Vg3k = −4.25 to −5.26 V (0.6 to 0.1 mA), Vak 138–185 V and Vg2k ≈ 115 V. Up to 8 V of
+drive, Vg1k spans −8.1 to −3.2 V and Vg3k −12.3 to 0 V (`fullstage/dk6as6/modes.json`). PR #121 found that P2's
+frequency doubling at 2 V disappears with the #51 fit. The issue asks for a refit of that region from the Raytheon g3
+curves only, compared with #51 and #55, and for a decision on Ig3.
+
+**Region and data.** The region is every digitised Raytheon current point with Ec3 < 0, 1324 points. They all lie on
+the three graphs that vary g3. Nothing was re-digitised and nothing was added.
+
+| graph | Ib | Ic2 | role |
+|---|---|---|---|
+| p.8 bottom (vs Eb, Ec3 = −1…−14 V; Ec1 = −2 V, Ec2 = 120 V) | 763 | 28 | Ib fitted; Ic2 held out (#55 split) |
+| p.10 bottom (vs Ec3; Eb = 120 V, Ec1 = −2 V, Ec2 = 60–140 V) | 117 | 157 | Ib fitted; Ic2 held out (#55 split) |
+| p.11 top (vs Ec3; Eb = Ec2 = 120 V, Ec1 = 0…−5 V) | 109 | 150 | fitted |
+| pp. 11–13 gm(g1), gm(g3) vs Ec3 at Ec3 < 0 | 217 gm1, 287 gm3 | | held out (since #48) |
+
+- **Fit rows:** 1139, the region's share of the #55 fit set (`fit.R_FIT` + `fit.R_P8`).
+- **Held out:** 185 screen-current points (the region's share of `fit.R_SPLIT`) and the 504 gm points.
+- **P2's window:** the sheet points nearest P2 are those at Ec1 ≤ −3 V. There are 91: Ib at Ec1 = −3, −4 and −5 V
+  and Ic2 at −3 and −4 V, all on p.11 top at Eb = Ec2 = 120 V. The held-out gm graphs add 93 gm1 points (p.12
+  bottom) and 65 gm3 points (p.13 bottom) at Ec1 ≤ −3 V.
+- **P2's plate range** (Eb 130–200 V) is measured only on p.8 bottom, at Ec1 = −2 V (124 Ib points).
+- **Ic3:** the only g3-current data are the p.8 bottom Ic3 curves at Ec3 = +0.5, +1 and +2 V. None of them is in
+  the region.
+
+**Refit (`g3_refit`).** It uses the #55 model form, residual and bounds (`fit.py`: ln((I_model + I0)/(I_data + I0)),
+I0 = 0.02 mA, weight 1 per point).
+- **Free:** the g3-side parameters (MU3, V3C, S3, P3, RI, KR, XA), on the 1139 fit rows.
+- **Held at #55:** the Koren cathode current (MU, EX, KG1, KP), which the 2901 points at Ec3 ≥ 0 pin, plus FMAX and
+  KVB.
+- **Starts:** the #55 and #51 values, plus 12 random starts (seed 123). Both seeded starts and 10 of 12 random
+  starts reach the same minimum (within 10⁻⁶), and no parameter is on a bound. The cost goes from 15.30 at #55 to
+  13.52.
+
+**Four sensitivity variants** use the same residual:
+- `per_curve` weights each digitised curve equally.
+- `with_gm` adds the 504 gm points to the fit (log residual, G0 = 10 µmho, as `heldout.py`), so in that variant
+  they are not held out.
+- `p2_window` fits only the points nearest P2: the 91 window points plus p.8 bottom Ib at Eb 100–220 V, 293 points.
+- `cathode_free` also frees MU, EX, KG1, KP and FMAX.
+
+| param | MU | EX | KG1 | KP | FMAX | MU3 | V3C | S3 | P3 | RI | KVB | KR | XA |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| #51 (`refit_51`) | 30.14 | 1.494 | 697.6 | 149.5 | 0.7107 | 43.22 | -3.031 | 2.075 | 2.302 | 53.93 | 5.231 | (0) | (1) |
+| #55 (`dual_control`) | 30.12 | 1.490 | 696.5 | 149.6 | 0.7080 | 33.60 | -4.077 | 2.347 | 3.992 | 46.54 | 0.5 | 0.2737 | 0.5743 |
+| **`g3_refit`** | (#55) | | | | | 31.62 | -4.746 | 2.547 | 5.773 | 11.61 | (#55) | 0.3075 | 0.4905 |
+| `per_curve` | (#55) | | | | | 32.00 | -3.426 | 2.335 | 3.682 | 23.81 | (#55) | 0.2380 | 0.5179 |
+| `with_gm` | (#55) | | | | | 31.62 | -3.637 | 2.348 | 4.443 | 0.764 | (#55) | 0.2662 | 0.5261 |
+| `p2_window` | (#55) | | | | | 30.83 | -11.50 | 2.629 | 42.16 | 149.2 | (#55) | **0.95** | **0.2** |
+| `cathode_free` | 24.76 | 1.841 | 1733 | 145.0 | 0.6946 | 31.59 | -4.032 | 2.376 | 4.731 | 4.727 | (#55) | 0.2655 | 0.4959 |
+
+`p2_window` ends with KR and XA on their bounds (bold) and P3 = 42, so the points nearest P2 cannot determine the g3
+parameters on their own.
+
+**Errors in the region.** Each cell is RMS log error / median |relative error| / bias (mean relative error). The log
+error is fit.py's residual, ln((model + I0)/(sheet + I0)) with I0 = 0.02 mA. For gm, heldout.py's G0 = 10 µmho
+replaces I0. The data are `g3_refit.json` `errors`.
+
+| | n | #51 | #55 | **refit** | `per_curve` | `with_gm` | `p2_window` | `cathode_free` |
+|---|---|---|---|---|---|---|---|---|
+| **region, all** | 1324 | 0.213 / 11 % / +7 % | 0.163 / 8 % / +2 % | **0.153 / 8 % / +1 %** | 0.156 / 8 % / +3 % | 0.158 / 9 % / +1 % | 0.356 / 7 % / −6 % | 0.155 / 9 % / −1 % |
+| region, 0.1–0.6 mA | 209 | 0.354 / 16 % / +14 % | 0.275 / 19 % / +3 % | 0.244 / 20 % / −0 % | 0.243 / 17 % / +3 % | 0.235 / 16 % / −6 % | 0.702 / 29 % / −20 % | 0.235 / 19 % / −2 % |
+| p.8 bottom Ib | 763 | 0.233 / 11 % / +10 % | 0.161 / 8 % / +6 % | 0.146 / 8 % / +4 % | 0.155 / 9 % / +7 % | 0.151 / 10 % / +4 % | 0.395 / 7 % / −10 % | 0.144 / 8 % / +3 % |
+| p.10 bottom Ib | 117 | 0.270 / 12 % / −1 % | 0.268 / 10 % / +1 % | 0.232 / 11 % / −4 % | 0.237 / 10 % / −1 % | 0.231 / 11 % / −6 % | 0.493 / 15 % / +7 % | 0.216 / 13 % / −7 % |
+| p.11 top Ib | 109 | 0.150 / 8 % / −9 % | 0.126 / 6 % / −6 % | 0.179 / 9 % / −6 % | 0.154 / 7 % / −5 % | 0.197 / 10 % / −5 % | 0.362 / 9 % / −12 % | 0.133 / 7 % / −2 % |
+| p.11 top Ic2 | 150 | 0.170 / 16 % / +17 % | 0.070 / 5 % / +1 % | 0.081 / 5 % / +3 % | 0.072 / 5 % / +2 % | 0.080 / 6 % / +2 % | 0.124 / 8 % / +7 % | 0.098 / 7 % / +1 % |
+| held-out screen (p.10 bottom, p.8 bottom Ic2) | 185 | 0.132 / 11 % / +3 % | 0.160 / 10 % / −9 % | 0.147 / 10 % / −7 % | 0.147 / 9 % / −8 % | 0.150 / 9 % / −8 % | 0.148 / 8 % / −5 % | 0.194 / 12 % / −12 % |
+| held-out gm(g1), Ec3 < 0 | 217 | 0.426 / 16 % / +13 % | 0.420 / 15 % / +17 % | 0.402 / 17 % / +15 % | 0.398 / 15 % / +16 % | (fitted) 0.390 | 1.197 / 13 % / +15 % | 0.353 / 17 % / +11 % |
+| held-out gm(g3), Ec3 < 0 | 287 | 0.344 / 21 % / +17 % | 0.341 / 19 % / +18 % | 0.316 / 18 % / +13 % | 0.323 / 19 % / +16 % | (fitted) 0.301 | 0.490 / 21 % / +22 % | 0.330 / 20 % / +12 % |
+| **P2's window, Ec1 ≤ −3 V** | 91 | 0.170 / 11 % / +1 % | **0.142 / 7 % / −6 %** | 0.195 / 12 % / −7 % | 0.169 / 9 % / −6 % | 0.208 / 11 % / −8 % | (fitted) 0.088 / 6 % / +3 % | 0.153 / 10 % / +3 % |
+| &nbsp; of which Ib | 44 | 0.201 / 8 % / −13 % | 0.186 / 7 % / −11 % | 0.259 / 13 % / −18 % | 0.228 / 10 % / −15 % | 0.281 / 14 % / −19 % | 0.105 / 5 % / +2 % | 0.173 / 8 % / −7 % |
+| &nbsp; held-out gm(g1) there | 93 | 0.212 / 16 % / −17 % | 0.199 / 16 % / −16 % | 0.277 / 21 % / −22 % | 0.241 / 18 % / −19 % | (fitted) 0.295 | 0.139 / 10 % / −1 % | 0.205 / 18 % / −11 % |
+| &nbsp; held-out gm(g3) there | 65 | 0.271 / 19 % / +27 % | 0.267 / 15 % / +28 % | 0.253 / 17 % / +22 % | 0.264 / 19 % / +25 % | (fitted) 0.256 | 0.367 / 9 % / +39 % | 0.308 / 21 % / +35 % |
+| P2's plate range: p.8 bottom Ib, Eb 130–200 V | 124 | 0.143 / 7 % / −7 % | 0.085 / 4 % / +1 % | 0.089 / 4 % / +0 % | 0.097 / 4 % / +2 % | 0.080 / 5 % / −2 % | (fitted) 0.036 | 0.088 / 5 % / −1 % |
+| outside the region (Ec3 ≥ 0; P1, T) | 2901 | 0.108 / 5 % / +2 % | 0.107 / 6 % / +1 % | 0.124 / 7 % / +1 % | 0.116 / 6 % / +1 % | 0.122 / 7 % / +1 % | 0.170 / 6 % / +1 % | 0.175 / 12 % / −1 % |
+
+**The balance P2 depends on.** P2's small-signal gain is a small difference between two paths (fullstage RESULTS).
+The g1 path is gm(g1)·(1 − a), and the cathode path −(gm(g2) + gm(g3))·a, where a ≈ 0.84 is the cathode's share of
+the input. So P2's gain rests on gm(g3)/gm(g1) of the plate current at its operating point. The nearest sheet
+condition is Eb = Ec2 = 120 V, Ec1 = −4 V (p.12 bottom gm1, p.13 bottom gm3, p.11 top Ib; `gm3_over_gm1_at_Ec1_m4V`):
+
+| Ec3 | −1 V | −2 V | −3 V | −4 V | −4.5 V | −5 V |
+|---|---|---|---|---|---|---|
+| sheet gm3/gm1 (Ib, mA) | 0.041 (0.69) | 0.071 (0.61) | 0.110 (0.60) | 0.161 (0.48) | 0.189 (0.44) | 0.230 (0.40) |
+| #51 | 0.076 (0.64) | 0.117 (0.57) | 0.175 (0.47) | 0.253 (0.35) | 0.299 (0.29) | 0.348 (0.24) |
+| #55 | 0.077 (0.65) | 0.114 (0.57) | 0.168 (0.47) | 0.242 (0.36) | 0.288 (0.30) | 0.340 (0.25) |
+| refit | 0.088 (0.61) | 0.127 (0.53) | 0.182 (0.43) | 0.256 (0.32) | 0.302 (0.27) | 0.355 (0.21) |
+| `per_curve` / `with_gm` / `cathode_free` | 0.084–0.091 | 0.124–0.135 | 0.180–0.198 | 0.257–0.283 | 0.303–0.336 | 0.355–0.396 |
+| `p2_window` | 0.055 (0.68) | 0.081 (0.62) | 0.119 (0.55) | 0.176 (0.45) | 0.214 (0.40) | 0.260 (0.34) |
+
+**Findings.**
+- **#55 against #51.** Over the region #55 is better (RMS log 0.163 against 0.213), and it is better again at P2's
+  plate voltages (p.8 bottom at 130–200 V: 0.085 / +1 % against 0.143 / −7 %).
+  - At Eb = 120 V, Ec1 = −4 V the two fits agree to 3 % in Ib, so they differ in P2 through the plate term at P2's
+    140–190 V. #55's power-law term (XA = 0.57) follows p.8 bottom there; #51's linear Va/MU3 does not.
+  - In P2's window the two are close: 0.142 for #55 against 0.170 for #51.
+- **The refit improves the region, but not where P2 runs.**
+  - Over the region RMS log falls 0.163 → 0.153, and 0.275 → 0.244 at 0.1–0.6 mA. The held-out screen currents
+    improve (0.160 → 0.147), and so does held-out gm(g3) (0.341 → 0.316).
+  - In P2's window it is worse: currents 0.142 → 0.195 (Ib bias −11 → −18 %), held-out gm(g1) 0.199 → 0.277
+    (−16 → −22 %).
+  - The fit rows are dominated by p.8 bottom at Ec1 = −2 V (763 of 1139). Weighting per curve or adding the gm
+    curves does not change that conclusion: P2's window is 0.169 and 0.208.
+- **No fit to the region reproduces the sheet's gm(g3)/gm(g1) at P2's point.** At Ec1 = −4 V, Ec3 = −4…−5 V the sheet
+  gives 0.16–0.23. #51, #55, the refit and the three whole-region variants give 0.24–0.40, 1.5–1.7 times that.
+  - Only `p2_window` comes near (1.09–1.13×). Its parameters are on their bounds, it loses the rest of the region
+    (RMS log 0.356), and its held-out gm(g3) in the window is worse (+39 %).
+  - So with one parameter set this model form cannot match g1 against g3 at P2's point and the rest of the g3
+    cut-off region at once.
+- **The sheet is not precise enough there anyway.**
+  - Its graphs agree to 9–23 % at 0.4–0.7 mA (internal-consistency table).
+  - gm(g3) read off p.13 bottom and the slope of p.11 top's Ib differ by 12 % median, RMS log 0.34
+    (`heldout_checks.json`, `sheet_self_consistency`).
+  - At Ec1 = −4 V, Ec3 = 0, the p.12 top gm(g1) curve reads 1116 µmho. The slope of p.9 bottom's Ib between
+    −3.5 and −4.5 V gives about 911 µmho. The model gives 942.
+  - P2's gain is the difference of two paths about 10 % apart, so it needs the g1/g3 balance to a few per cent.
+    The sheets give it to 10–25 %.
+- **Ig3 / Ic3 is not needed** (#112: add it only if a v1 mode needs it).
+  - P2: Vg3k = −Vk ≤ 0 always, because Vk = Rk·Ik ≥ 0. A negative g3 collects no electrons, and the sheet has no
+    Ic3 data below Ec3 = +0.5 V.
+  - P1: g3 is the cathode.
+  - T: g3 is strapped to the plate, so a g3 current would only move current between the plate and the strap node
+    (fullstage RESULTS, "Where each mode sits in the fit").
+  - The solver is unchanged.
+
+**Decision (not adopted).**
+- The refit is not used for P2. It is worse than #55 in P2's own window on both the currents and the held-out
+  gm(g1), and no better on the g1/g3 balance P2 depends on.
+- It is not used for P1 or T either. Outside the region it costs 0.107 → 0.124, and they never enter the region
+  (P1 sits at Ec3 = 0).
+- The issue's premise was that a g3 refit would settle P2. It does not: the sheets cannot settle P2 at all. Across
+  parameter sets that fit the region as well as #55 or better, P2's small-signal gain and its 2 V doubling move by
+  several dB (fullstage RESULTS, "g3 cut-off refit and P2 (#123)").
+- What would settle it is measured data at P2's operating point: Ec1 = Ec3 ≈ −4…−5.3 V, Eb 140–190 V, Ec2 ≈ 115 V,
+  with gm(g1) and gm(g3) to a few per cent (follow-up issue #178).
+
 ## SPICE
 `results/6AS6_fit.inc` defines `.SUBCKT 6AS6_FIT P G2 G3 G1 K` using B-sources (ln, exp, atan, pwr, max) and the
 GE datasheet capacitances, with the #55 refit parameters. Since #55 it has the #53 KR/XA form. Node `ik0` holds the
@@ -987,6 +1128,9 @@ ngspice -b check_6as6.cir && python compare.py` → `spice_check.json`.
     (+20…+26 % at 405–420 V), and the Ec3 = −3 V toe at Eb = 15 V is 3.7× the sheet.
   - gm(g3) is too low for Ec3 > 0: −13 % at 0…+5 V and −65 % at ≥ +5 V (held-out p.13). It is too high below
     −6 V (+74 %).
+  - At Ec1 = −4 V, Ec3 = −4…−5 V (nearest P2's operating point) gm(g3)/gm(g1) is 1.5–1.7× the sheet's, and no
+    refit of the g3 cut-off region fixes that without losing the rest of it (#123,
+    [g3 cut-off refit](#g3-cut-off-refit-issue-123)).
 - **Source data:** "average characteristics" from manufacturers' sheets, not a measured valve. Raytheon and GE
   differ by about 10 % (production spread is far larger: Ib 2.5–9 mA, research note). The Raytheon graphs agree
   with each other to 2 % at a few mA but only 9–23 % at 0.4–0.7 mA.
@@ -996,7 +1140,8 @@ ngspice -b check_6as6.cir && python compare.py` → `spice_check.json`.
   - Digitised but in no fit (held-out checks only): the Raytheon pp. 11–13 gm curves, the p.10 bottom Ic2-vs-Ec3
     curves and the p.8 bottom Ic2 curves. The p.8 bottom Ib curves are in the fit since #51, and p.11 top Ic2 since
     #55.
-  - Ic3 (g3 current) is digitised, but the model has no g3 current.
+  - Ic3 (g3 current) is digitised, but the model has no g3 current. No v1 mode needs one: the data are at Ec3 =
+    +0.5…+2 V only, and P2 keeps g3 below the cathode ([g3 cut-off refit](#g3-cut-off-refit-issue-123)).
 - **Tests:** importing `fit.py` in the tests reruns all six fits, the #55 one with its 20 starts (about 20 s).
   They are deterministic. The tests
   check that the committed parameters and per-curve errors reproduce (including p.8 bottom), the error bounds, the
@@ -1027,3 +1172,8 @@ ngspice -b check_6as6.cir && python compare.py` → `spice_check.json`.
     - p.8 bottom Ib: < 0.2 overall, < 0.3 per curve and at low current.
     - per-curve test: at least 12 points (the p.8 bottom Ic2 curves are now in `per_curve_split`).
     - plate μ: MU3 is the local μ at 120 V, and the μ at 250 V is checked as in #53.
+  - `tests/test_g3_refit.py` (#123) checks that the region and its split are the #55 fit set's and held-out
+    points at Ec3 < 0, that the Ic3 data lie only at positive g3, and that `g3_refit.py` reproduces its record. It
+    checks the refit's convergence and the findings quoted in [g3 cut-off refit](#g3-cut-off-refit-issue-123):
+    better than #55 over the region, worse in P2's window, and every whole-region fit 1.4× or more off the sheet's
+    gm(g3)/gm(g1) at Ec1 = −4 V. No tolerance elsewhere changed.
