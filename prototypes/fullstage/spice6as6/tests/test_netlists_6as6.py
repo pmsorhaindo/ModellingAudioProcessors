@@ -526,6 +526,23 @@ def test_failed_analysis_stops_the_run(tmp_path, monkeypatch):
     assert os.path.exists(os.path.join(out, f"{R.case('dual', BIAS_MA)}_main_log.txt"))
 
 
+
+@pytest.mark.parametrize("how, status", [("exit 3", "exit 3"), ("kill -KILL $$", "killed by SIGKILL")])
+def test_failed_analysis_reports_its_status_and_log_tail(tmp_path, monkeypatch, how, status):
+    """#174: the stand-in failed twice in CI and its log was lost with the runner's tmp dir. The RuntimeError now
+    carries the exit status (or the signal that killed ngspice) and the last ngspice.LOG_TAIL_LINES lines of its log."""
+    fake = tmp_path / "ngspice"
+    fake.write_text(f'#!/bin/sh\ni=1; while [ $i -le 30 ]; do echo "line $i"; i=$((i+1)); done\n'
+                    f'echo "stand-in error" >&2\n{how}\n')
+    fake.chmod(0o755)
+    monkeypatch.setattr(R, "NGSPICE", str(fake))
+    out = str(tmp_path / "out")
+    with pytest.raises(RuntimeError, match="ngspice failed on main") as e:
+        R.run("dual", BIAS_MA, out=out, write=False)
+    msg = str(e.value)
+    assert f": {status}, see " in msg and f"{R.case('dual', BIAS_MA)}_main_log.txt" in msg
+    assert msg.endswith("\n  | line 30\n  | stand-in error") and "  | line 12\n" in msg and "line 11\n" not in msg
+
 # A stand-in ngspice for the publication tests (PR #128 review): writes parseable traces into every literal wrdata
 # target of the netlist it is given (cwd spice6as6/): the op point with Va = $FAKE_VA, a flat AC response, 1 kHz sines,
 # a burst; skips targets containing $FAKE_SKIP; exits $FAKE_BURST_STATUS on a burst netlist, else 0; first waits for

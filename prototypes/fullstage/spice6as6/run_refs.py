@@ -446,7 +446,8 @@ def run(model, bias, solver=SOLVER, out="out", write=True, mode=MODE, split=Fals
 
 def _caller(model, bias, out, c, st, solver, rk, mode):
     """one(name): write the netlist of analysis `name` of the run staged in `st` (wrdata into its directory), run
-    ngspice on it (its netlist removed afterwards), keep its log in <out>/<c>_<name>_log.txt, raise if it failed."""
+    ngspice on it (its netlist removed afterwards), keep its log in <out>/<c>_<name>_log.txt, raise if it failed (with
+    its exit status and the end of its log, ngspice.failure())."""
     o = os.path.join(HERE, out)
     stage = os.path.join(out, st.name)
 
@@ -456,8 +457,8 @@ def _caller(model, bias, out, c, st, solver, rk, mode):
         with P.netlist(fn, netlist(model, name, bias, out=stage, solver=solver, rk=rk, mode=mode)):
             code, log = ngspice(["-b", fn])         # the netlist is held (locked) while ngspice runs, then removed
         open(os.path.join(o, f"{c}_{tagn}_log.txt"), "w").write(log)
-        if code != 0:
-            raise RuntimeError(f"ngspice failed on {name} ({c}), see {o}/{c}_{tagn}_log.txt")
+        if code != 0:               # the status and the log's tail in the message: CI loses the log file (#174)
+            raise RuntimeError(N.failure(f"{name} ({c})", code, log, f"{o}/{c}_{tagn}_log.txt"))
     return one
 
 
