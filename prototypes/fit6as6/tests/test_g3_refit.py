@@ -47,22 +47,25 @@ def test_ic3_data_lie_only_at_positive_g3():
 
 
 def test_refit_reproduces():
-    """g3_refit.run() reproduces the committed record (refits ~10 s): parameters, restarts and every error. The
-    tolerances allow for fit_results.json being rewritten (last digits, platform-dependent) by an earlier import of
-    fit.py in the same session: the cost then moves by ~1e-7 relative, #55's own errors by ~1e-5."""
+    """g3_refit.run() reproduces the committed record (refits ~10 s): parameters, restarts and every error.
+    Tolerances: an earlier import of fit.py in the same session rewrites fit_results.json, whose last digits are
+    platform-dependent (#55's MU moves by 6e-8 relative between macOS and Linux). Perturbing every held #55
+    parameter by up to 1e-7 relative moves the refits' parameters by <= 2.3e-3 (with_gm's RI, a weakly determined
+    direction; the others <= 2.2e-4), their errors by <= 1.8e-4 and their costs by <= 1.1e-6 (measured for #123).
+    So: parameters to 5e-3, errors to 1e-3 (the README quotes 3-4 figures), costs to 5e-6."""
     new = json.loads(json.dumps(G.run()))
     for n in FITS:
         a, b = new["fits"][n], R["fits"][n]
         assert a["free"] == b["free"] and a["params_at_bound"] == b["params_at_bound"]
-        assert a["cost"] == pytest.approx(b["cost"], rel=1e-6)
+        assert a["cost"] == pytest.approx(b["cost"], rel=5e-6)
         assert a["seeded_same_minimum"] == b["seeded_same_minimum"]
         assert abs(a["random_same_minimum"] - b["random_same_minimum"]) <= 1      # platform rounding at a far start
         for k in b["params"]:
-            assert a["params"][k] == pytest.approx(b["params"][k], rel=1e-4, abs=1e-6), (n, k)
+            assert a["params"][k] == pytest.approx(b["params"][k], rel=5e-3, abs=1e-6), (n, k)
     for s, sub in R["errors"].items():
         for name, st in sub.items():
             for k, v in st.items():
-                assert new["errors"][s][name][k] == pytest.approx(v, rel=1e-4, abs=1e-6), (s, name, k)
+                assert new["errors"][s][name][k] == pytest.approx(v, rel=1e-3, abs=1e-6), (s, name, k)
 
 
 def test_refit_holds_the_rest_at_55_and_converges():
