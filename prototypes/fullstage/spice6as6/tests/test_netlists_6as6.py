@@ -196,6 +196,7 @@ def test_every_dual_reference_has_a_tight_status(mode, bias):
     """#125: every dual reference has a complete TIGHT record (made with run_refs.TIGHT against that reference, with a
     burst comparison) or a stated reason in run_refs.TIGHT_NOT_RUN, never both and never neither."""
     fn = R.convergence_file("dual", bias, mode)
+    assert ((mode, bias) in R.STEP_ONLY_CASES) == os.path.exists(R.convergence_file("dual", bias, mode, "step"))
     if (mode, bias) in R.TIGHT_NOT_RUN:
         assert not os.path.exists(fn), f"{fn} exists but TIGHT_NOT_RUN says it was not run"
         return
@@ -204,6 +205,30 @@ def test_every_dual_reference_has_a_tight_status(mode, bias):
     assert d.get("mode", "P1") == mode
     assert d["burst"] is not None and "note" not in d, f"{fn} is a partial record"
     assert set(d["harm_db"]) == set(R12.AMPS)
+
+
+def test_step_only_is_the_12ax7_time_step_check():
+    """#125: the weaker check is TIGHT's halved time step at SOLVER's tolerances, the 12AX7 study's TIGHT["step"]."""
+    assert R.STEP_ONLY == R12.TIGHT["step"] == dict(R12.SOLVER, tstep=R.TIGHT["tstep"], tmax=R.TIGHT["tmax"])
+    assert R.convergence_file("dual", 0.25, "T", "step").endswith("convergence_dual_T_0.25mA_step.json")
+
+
+@pytest.mark.parametrize("mode, bias", R.STEP_ONLY_CASES)
+def test_step_only_records_are_labelled_and_inside_crit(mode, bias):
+    """#125 (Michael, PR #176): T 0.1 / 0.25 / 0.35 mA, where TIGHT aborts at its first time steps, have a complete
+    time-step-only record, labelled as such (never full TIGHT), and the reference is converged in the time step to
+    within dk/validate.CRIT: op, AC, H2-H5 above its floor and the burst."""
+    from dk.validate import CRIT
+    assert (mode, bias) in R.TIGHT_NOT_RUN
+    d = json.load(open(R.convergence_file("dual", bias, mode, "step")))
+    assert d["solver"] == R.STEP_ONLY and d["variant"] == "step" and d["check"] == R.CHECK["step"]
+    assert d["model"] == "dual" and d["mode"] == mode and d["bias_ma"] == bias and set(d["harm_db"]) == set(R12.AMPS)
+    assert max(d["op_rel"].values()) < CRIT["op_rel"] and d["ac_max_db"] < CRIT["ac_db"]
+    assert all(abs(v["diff_db"]) < CRIT["harm_db"] for hs in d["harm_db"].values() for v in hs.values()
+               if v["ref_dBc"] > CRIT["harm_floor_dbc"])
+    b = d["burst"]
+    assert b["shift_rel"] < CRIT["burst_min_rel"] and b["traj_rel"] < CRIT["burst_traj_rel"]
+    assert b["tau_rel"] < CRIT["burst_tau_rel"]
 
 
 def test_tight_not_run_names_only_dual_references():
