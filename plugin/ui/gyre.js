@@ -10,15 +10,16 @@
  *
  * Edits. Every control edit is one host gesture: begin, set..., end (the native gesture guard enforces that too). A
  * drag ends on pointerup / pointercancel / lostpointercapture, and also when a move arrives with the button no longer
- * held, on any pointerdown elsewhere, and on window blur. The #105 Bypass -> Drive bug: when the web view never got
- * the drag's mouse-up (seen in Live 12, VST 3), the knob kept the pointer, and moving to the Power / Bypass button
- * dragged Drive down to 0 inside the still-open gesture. Now:
- *   a move with no button held (PointerEvent.buttons, which WebKit takes from the hardware) ends the drag;
- *   a new mouse-down while a drag is open ends it first (the native side calls gyre.endDrag() before WebKit gets the
- *   click, map_webui.mm), so the click reaches the control under the pointer, not the captured knob.
- * gyre.syntheticEvents (tests only): the synthetic host's NSEvents carry no hardware button state, so the buttons
- * check is off there; the mouse-down path is what the test exercises.
- */
+ * held, on any pointerdown elsewhere, and on window blur. The #105 Bypass -> Drive bug, and the Live 12 smoke's P3 / P4
+ * failures (Drive jumping to 8.00): a knob drag outlived the press that began it. When the web view never got the
+ * drag's mouse-up, the knob kept the pointer and ignored the host's values for Drive (an undo was not shown), and the
+ * next press elsewhere (Power, the host's menu bar) dragged Drive inside the stale drag, up to its top.
+ * Now a drag lives exactly as long as its press:
+ *   in the plugin, the native side reports every press and release before WebKit acts on them (gyre.nativePress /
+ *   gyre.nativeRelease, map_webui.mm), including a release the host sent anywhere else in its app; a drag belongs to
+ *   one press, and a move after that press is over, or during a later press, ends it instead of moving the control;
+ *   in a browser (mock host), PointerEvent.buttons says whether the button is still held.
+ * When a drag ends the native side resends the host's value, so whatever the host did meanwhile is shown. */
 "use strict";
 (function () {
   // ---- parameter table -------------------------------------------------------------------------------------------
@@ -94,7 +95,7 @@
       begin() {}, end() {},
       set(id, n) { norm[id] = n; send({ p: [[id, n]] }); },
       ready() { send({ p: norm.map((n, i) => [i, n]), keys: { forwarded: 0, mode: 3, text: false } }); },
-      textFocus() {}, drag() {}, focusMode(m) { send({ keys: { forwarded: 0, mode: m, text: false } }); },
+      textFocus() {}, drag() {}, log() {}, focusMode(m) { send({ keys: { forwarded: 0, mode: m, text: false } }); },
       resize: async () => false,
       uiState: async () => ui, setUiState(s) { ui = s; },
     };
@@ -102,7 +103,7 @@
   const host = native ? {
     begin: id => gyre_begin(id), set: (id, n) => gyre_set(id, n), end: id => gyre_end(id),
     ready: () => gyre_ready(), textFocus: f => gyre_textFocus(f ? 1 : 0), focusMode: m => gyre_focusMode(m),
-    drag: on => gyre_drag(on ? 1 : 0),
+    drag: on => gyre_drag(on ? 1 : 0), log: m => gyre_log(String(m)),
     resize: (w, h) => gyre_resize(w, h), uiState: () => gyre_uiState(), setUiState: s => gyre_setUiState(s),
   } : mock;
 
@@ -147,31 +148,37 @@
 
   // ---- drag (the #105 bug fix lives here) -------------------------------------------------------------------------
   let activeDrag = null;                                // {el, finish, id: () => the parameter it edits (-1: none)}
-  function endActiveDrag() { if (activeDrag) activeDrag.finish(); }
+  // the native press state (plugin only): set before WebKit dispatches the press / release it belongs to
+  const press = { id: 0, down: false };
+  function endActiveDrag(why) { if (activeDrag) activeDrag.finish(typeof why === "string" ? why : "blur"); }
   // any press somewhere else ends a drag first (its gesture ends before the next one begins)
   window.addEventListener("pointerdown", e => {
     // the element under the pointer: with capture still held, e.target would be the captured control
     const under = document.elementFromPoint(e.clientX, e.clientY);
-    if (activeDrag && !activeDrag.el.contains(under)) activeDrag.finish();
+    if (activeDrag && !activeDrag.el.contains(under)) activeDrag.finish("press elsewhere");
   }, true);
-  window.addEventListener("blur", endActiveDrag);
-  document.addEventListener("visibilitychange", endActiveDrag);
+  window.addEventListener("blur", () => endActiveDrag("window blur"));
+  document.addEventListener("visibilitychange", () => endActiveDrag("page hidden"));
   function makeDrag(el, h) {
     let a = null;
-    const finish = () => {
+    const finish = why => {
       if (!a) return;
       const id = a.pointerId;
       a = null;
       if (activeDrag && activeDrag.el === el) { activeDrag = null; host.drag(false); }
       try { el.releasePointerCapture(id); } catch (_) { /* already released */ }
       h.end();
+      if (why !== "pointerup") host.log("drag ended: " + why);
     };
+    // is this drag's press still the one held down? (plugin: the native press; browser: the button state)
+    const held = e => (native ? press.down && press.id === a.press : (e.buttons & 1) !== 0);
     el.addEventListener("pointerdown", e => {
       if (e.button !== 0) return;
       e.preventDefault();
-      if (a) finish();
-      endActiveDrag();
-      a = { pointerId: e.pointerId, x: e.clientX, y: e.clientY };
+      if (a) finish("new press");
+      endActiveDrag("new press");
+      if (native && !press.down) return;              // no native press behind it: nothing to drag
+      a = { pointerId: e.pointerId, x: e.clientX, y: e.clientY, press: press.id };
       activeDrag = { el, finish, id: h.id || (() => -1) };
       host.drag(true);
       try { el.setPointerCapture(e.pointerId); } catch (_) { /* not capturable */ }
@@ -179,11 +186,11 @@
     });
     el.addEventListener("pointermove", e => {
       if (!a || e.pointerId !== a.pointerId) return;
-      if ((e.buttons & 1) === 0 && !window.gyre.syntheticEvents) { finish(); return; }   // button up: the mouse-up was lost
+      if (!held(e)) { finish("move after the press ended"); return; }   // never move a control after its press
       h.move(e, (e.clientX - a.x) / scale, (e.clientY - a.y) / scale);
     });
     for (const t of ["pointerup", "pointercancel", "lostpointercapture"])
-      el.addEventListener(t, e => { if (a && e.pointerId === a.pointerId) finish(); });
+      el.addEventListener(t, e => { if (a && e.pointerId === a.pointerId) finish(t); });
   }
 
   // ---- SVG helpers (from the mockups' gyre.js) ---------------------------------------------------------------------
@@ -819,8 +826,10 @@
       if (msg.p || msg.keys || msg.m) changed();
     },
     blurText() { if (isText(document.activeElement)) document.activeElement.blur(); },
-    endDrag: endActiveDrag,
-    syntheticEvents: false,
+    endDrag: () => endActiveDrag("native"),
+    // the native side, before WebKit gets the event (map_webui.mm): a new press ends any drag; a release too
+    nativePress(id) { press.id = id; press.down = true; endActiveDrag("next press (its release was lost)"); },
+    nativeRelease() { press.down = false; endActiveDrag("native release (WebKit had not ended it)"); },
     // for tests and the inspector
     state: S, param: id => S.norm[id], setView, plain, metersLive,
   };

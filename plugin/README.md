@@ -150,13 +150,19 @@ one page (`ui/index.html`, `gyre.css`, `gyre.js`, three small textures), from Oh
   next responder unless a page text input has focus, and Cmd shortcuts are left to the host's menus; (b) the web view
   refuses first responder on clicks, and the first click acts; (c) it takes key focus only while a page text input
   has focus, and hands it back on blur (Esc, a click elsewhere in the page or in the host).
-- **Bypass → Drive (Live 12, VST 3; fixed).** A knob drag ended only on `pointerup`. When the web view never got the
-  drag's mouse-up, the knob kept pointer capture: the pointer moving to Bypass, or the click on it (which WebKit
-  sends to the captured knob), dragged Drive inside the still-open gesture, so undo went back to before the drag.
-  Now a move with no button held ends the drag (`PointerEvent.buttons`, the hardware state); a mouse-down while a
-  drag is open ends it natively before WebKit gets the click (`wv_mouseDown`), so the click reaches what is under the
-  pointer; a press elsewhere, window blur and page hide end it too. `map_ui_test` reproduces the lost mouse-up and
-  checks Drive, the edited ids, the gesture pairing and undo in focus modes 2 and 3, both formats.
+- **Drags live exactly as long as their press** (#105: Bypass → Drive in Live 12 VST 3; the Phase 2 smoke's P3 / P4,
+  Drive jumping to 8.00 and the page missing an undo). A knob drag that outlived its press ignored the host's values
+  for that control and moved with the next press elsewhere. Now:
+  - every press and release in the web view reaches the page before WebKit acts on it (`gyre.nativePress` /
+    `gyre.nativeRelease`), and a press while a drag is open ends that drag;
+  - an NSEvent local monitor ends a drag on a release the host routed anywhere else in its app;
+  - if no release arrives at all, the hardware button state ends it within ~0.3 s;
+  - after every gesture the editor re-sends the host's value, and every tick it polls the host's values, so a host
+    change without a notification (an AU host's `AudioUnitSetParameter`, a deferred undo) is shown.
+  `map_ui_test` covers these: the lost-release and host-undo sequences, ten P3 rounds, and an AU set with no
+  notification, in both formats.
+- **Diagnostics:** the editor logs gesture begins and ends, and any drag it had to end abnormally, to os_log
+  (subsystem `local.map.gyre`): `/usr/bin/log stream --predicate 'subsystem == "local.map.gyre"' --style compact`.
 - **Objective-C names.** The AU's view classes carry a per-build suffix (`MAP_OBJC_SUFFIX`: version + a token drawn at
   configure time), so two builds in one host process cannot collide. choc names its own runtime classes uniquely.
 - **Size.** The page scales to the window (CSS transform, so HiDPI stays vector-sharp) and asks for its view's size at

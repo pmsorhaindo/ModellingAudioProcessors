@@ -150,7 +150,62 @@ the page) to record which mitigations were needed. The mode is kept per host pro
 what the two counters showed. That is a no-go for that host unless another mitigation fixes it. Do not switch
 frameworks without Michael's decision.
 
-## Phase 2 smoke in Live 12 (to run; not yet observed)
+## Phase 2 smoke in Live 12: result of 3 Dec 2026 (observed by Nina, not by the agent)
+
+Nina ran P1–P9 below in Live 12 on Michael's MacBook Air, focus mode 3, AU (build SHA 971ac37c…) and VST 3
+(fc03900a…, the Phase 2 build of `95630a6`), driving both by keyboard and mouse (`cliclick` and posted key events).
+Screenshots: `~/Desktop/nina/gyre-focus/phase2/` on that Mac.
+
+| # | AU | VST 3 | notes |
+|---|---|---|---|
+| P1 | pass | pass | sharp at 100 %, meters move |
+| P2 | pass | pass | 75 / 125 / 150 % and the dev view verified; 200 % is clamped on this display |
+| P3 | **FAIL** | pass | AU: a Power click made Drive jump to 8.00 twice (1.00 → 8.00, 5.40 → 8.00), kept after close / reopen; Live's last undo step was "Bypass", none for Drive. VST 3: Drive held at 3.00 through 10 Power clicks; undo order Bypass, then the Drive drag |
+| P4 | **FAIL** (drag variant) / pass (after Power) | **FAIL** (drag variant) / pass (after Power) | drag Drive, Space ×2, Tab ×2, Cmd-Z: Live shows Redo "Drive", the page stays at 3.00×; after opening Live's Edit menu and pressing Esc the page shows 8.00×. Reproduced 3 times; not with Space only, Tab only, or a plain drag then Cmd-Z. MIDI keys, Space and Tab worked |
+| P5 | pass | pass | notes, Esc, then Space |
+| P6 | pass | pass | A/B, copy A → B, change B (UI and meters; audible clicks not checked; AU run with Power on) |
+| P7 | pass | pass | stop transport, deactivate the device |
+| P8 | pass | pass | save, quit, reopen, recall of the audio parameters |
+| P9 | pass | pass | close / reopen ×10, once mid-drag; no crash |
+
+**Root cause (the agent's analysis of the screenshots, Nina's scripts and the synthetic host; not observed in Live
+itself):**
+- Both failures are a knob drag that outlived the press that began it.
+- While a drag is open the page ignores the host's values for that control (so its own echoes do not fight the drag).
+  So the host's undo (Drive back to 1.00, `vST` series: Space-only and Tab-only runs undo cleanly to 1.00×) was not
+  shown, and the page kept 3.00×.
+- The next press elsewhere then moved the stale drag. The pointer going to Live's menu bar (P4), or to Power (P3), is
+  far above the knob, so Drive was dragged up to its top, 8.00. In P3 it rode inside the earlier Drive gesture, which
+  is why Live's last undo step was "Bypass".
+- WebKit sends a press at a new place to the captured control, with the button down, so the earlier guards (a move
+  with no button held; the page's own drag flag) did not catch it.
+- The synthetic host reproduces the display half: on the `95630a6` build, a lost release plus a host undo leaves the
+  page at 3.00× while the host is at 1.00×. It reproduces the AU half too: a host `AudioUnitSetParameter` without a
+  listener notification is never shown.
+- It does not reproduce the 8.00 jump itself: synthetic events cannot move the real pointer to the menu bar.
+- Why Live lost those releases is not known from here.
+
+**Fix (Phase 2, round 3):** a drag now lives exactly as long as its press, whatever the host does with the events.
+1. **Native press tracking.** Every press in the web view tells the page first (`gyre.nativePress`), and so does its
+   release (`gyre.nativeRelease`). A press while a drag is open ends that drag. In the plugin the page moves a control
+   only during the press that began the drag.
+2. **App-wide release.** An NSEvent local monitor catches a release the host routes anywhere else in its app.
+3. **Hardware state.** If no release arrives at all, the button state ends the drag within ~0.3 s.
+4. **Re-sync.** After every gesture the editor re-sends the host's value for that parameter.
+5. **Polling.** Every editor tick compares the host's values with what the page shows, so a host change without a
+   notification (AU `AudioUnitSetParameter`; a deferred undo) is shown within one tick.
+6. **Diagnostics.** os_log, subsystem `local.map.gyre`.
+
+**Re-test (needed before the hold on #149 is released): P3 and P4 in both formats**, the same scripts as before. Capture
+the editor's log while doing so:
+```
+/usr/bin/log stream --predicate 'subsystem == "local.map.gyre"' --style compact > ~/Desktop/nina/gyre-focus/gyre-p3p4.log
+```
+A healthy run logs gesture begin / end pairs and nothing else. A line such as "release (app) ends the page's drag",
+"release (button up (hardware))" or "press while dragging" means the host lost a release and the editor recovered it.
+If P3 or P4 still fails, that log says which path it took.
+
+## Phase 2 smoke in Live 12 (the checklist)
 
 The Phase 1 run above covered the spike page. The v0.1 editor (Phase 2) has only been exercised in the synthetic host
 (`map_ui_test`). Before #105's v0.1 acceptance ("usable at HiDPI on Michael's Mac in Ableton") can be claimed, someone

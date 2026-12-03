@@ -260,6 +260,15 @@ std::string gesture_violation(const std::vector<Ev>& log) {
     return "";
 }
 
+/* Begin / end pairing only. For checks where the host itself changes a value mid-test: an AU listener reports the
+ * host's own AUParameterSet as a value change too (it cannot tell senders apart), so performs are not judged here;
+ * the value checks show whether the editor moved anything. */
+std::string pairing_violation(const std::vector<Ev>& log) {
+    std::vector<Ev> be;
+    for (const Ev& e : log) if (e.type != 'p') be.push_back(e);
+    return gesture_violation(be);
+}
+
 void mouse_moved(NSWindow* w, NSPoint p) {
     NSEvent* e = [NSEvent mouseEventWithType:NSEventTypeMouseMoved location:p modifierFlags:0 timestamp:(g_t += 0.02)
                                 windowNumber:[w windowNumber] context:nil eventNumber:g_evn++ clickCount:0 pressure:0];
@@ -478,6 +487,147 @@ struct Window {
 void show_view(WKWebView* wk, const char* view);
 void click_sel(NSWindow* win, WKWebView* wk, const std::string& sel) { click(win, element_point(wk, sel.c_str())); }
 
+/* An event through the app's own queue, as a real one arrives: posted, then dequeued and dispatched by NSApp. NSEvent
+ * local monitors see it there (a host can route a mouse-up anywhere; the editor's monitor must still see it). */
+void app_event(NSEvent* e) {
+    [NSApp postEvent:e atStart:NO];
+    for (int i = 0; i < 50; ++i) {
+        NSEvent* ev = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]
+                                            inMode:NSDefaultRunLoopMode dequeue:YES];
+        if (!ev) break;
+        [NSApp sendEvent:ev];
+    }
+    spin(0.2);
+}
+NSEvent* mouse_event(NSWindow* w, NSEventType type, NSPoint p) {
+    return [NSEvent mouseEventWithType:type location:p modifierFlags:0 timestamp:(g_t += 0.05)
+                          windowNumber:[w windowNumber] context:nil eventNumber:g_evn++ clickCount:1
+                              pressure:type == NSEventTypeLeftMouseUp ? 0.0f : 1.0f];
+}
+std::string drive_text(WKWebView* wk) { return js(wk, "document.getElementById('u-drive-val').textContent"); }
+std::string norm_text(double n) {                         // the page's Drive readout for a normalized value
+    char b[32];
+    std::snprintf(b, sizeof b, "%.2f×", mapvs::to_plain(mapvs::kDriveRange, n));
+    return b;
+}
+
+/* #105 Live 12 smoke, P3 and P4 (Drive jumping to 8.00; the page not following an undo). Both formats. */
+void smoke_p3_p4_checks(Window& w, WKWebView* wk, Probe& probe) {
+    using namespace mapvs;
+    show_view(wk, "user");
+    constexpr double kTol = 1e-6;
+    auto host_view = [&] { [w.win makeFirstResponder:w.host]; };
+    char buf[300];
+
+    // P4, drag variant: drag Drive, Space x2, Tab x2 (to the host), then the host undoes the drag; the page must show
+    // the undone value, and a press far away (the host's menu bar, here the host's area) must not move Drive
+    probe.set_norm(kDrive, 0.125);                      // 1.00x
+    probe.set_norm(kBypass, 0.0);
+    spin(0.3);
+    probe.reset({kDrive, kBypass});
+    host_view();
+    drag(w.win, element_point(wk, kDriveSel), 50);
+    const double dragged = probe.norm(kDrive);
+    for (int k = 0; k < 2; ++k) key(w.win, @" ", 49);
+    for (int k = 0; k < 2; ++k) key(w.win, @"\t", 48);
+    for (auto it = probe.undo.rbegin(); it != probe.undo.rend(); ++it) probe.set_norm(it->id, it->before);   // Cmd-Z
+    const bool shown = wait_for([&] { return drive_text(wk) == norm_text(0.125); }, 1.5);
+    click(w.win, NSMakePoint(1650, 40));                // a press outside the editor
+    spin(0.3);
+    std::snprintf(buf, sizeof buf, "P4 (drag, Space x2, Tab x2, host undo): the page shows the undone Drive (%s, got %s) "
+                                   "and a later press elsewhere leaves it (host %.4f)", norm_text(0.125).c_str(),
+                  drive_text(wk).c_str(), probe.norm(kDrive));
+    check(dragged > 0.2 && shown && std::abs(probe.norm(kDrive) - 0.125) < kTol && drive_text(wk) == norm_text(0.125), buf);
+
+    // the same with the drag's mouse-up lost (never reaches the web view; the host gets it elsewhere in its app)
+    probe.reset({kDrive, kBypass});
+    const NSPoint k = element_point(wk, kDriveSel);
+    mouse(w.win, NSEventTypeLeftMouseDown, k);
+    spin(0.05);
+    for (int i = 1; i <= 10; ++i) {
+        mouse(w.win, NSEventTypeLeftMouseDragged, NSMakePoint(k.x, k.y + 5.0 * i));
+        spin(0.03);
+    }
+    spin(0.2);
+    const double mid = probe.norm(kDrive);
+    for (int kk = 0; kk < 2; ++kk) key(w.win, @" ", 49);
+    probe.set_norm(kDrive, 0.125);                      // the host undoes while the page still thinks it drags
+    spin(0.2);
+    NSWindow* other = [[NSWindow alloc] initWithContentRect:NSMakeRect(60, 60, 200, 100) styleMask:NSWindowStyleMaskTitled
+                                                    backing:NSBackingStoreBuffered defer:NO];
+    [other setReleasedWhenClosed:NO];
+    app_event(mouse_event(other, NSEventTypeLeftMouseUp, NSMakePoint(20, 20)));   // the release, routed elsewhere
+    const bool ended = wait_for([&] { return js(wk, "String(gyre.state && gyre.param(0))") != "" &&
+                                             drive_text(wk) == norm_text(0.125); }, 1.5);
+    // then the pointer goes far up (the menu bar) and presses there, then back to Power: nothing moves Drive
+    mouse_moved(w.win, NSMakePoint(k.x, k.y + 400));
+    click(w.win, NSMakePoint(1650, 40));
+    click(w.win, element_point(wk, kBypassSel));
+    spin(0.3);
+    std::snprintf(buf, sizeof buf, "lost mouse-up, released elsewhere in the app, host undo meanwhile: the drag ends at the "
+                                   "release, the page shows the host's value, later presses do not move Drive (host %.4f, "
+                                   "page %s, mid-drag %.4f)", probe.norm(kDrive), drive_text(wk).c_str(), mid);
+    check(mid > 0.15 && ended && std::abs(probe.norm(kDrive) - 0.125) < kTol && drive_text(wk) == norm_text(0.125) &&
+              probe.norm(kBypass) >= 0.5 && pairing_violation(probe.log).empty(), buf, pairing_violation(probe.log));
+    [other close];
+    [other release];
+    probe.set_norm(kBypass, 0.0);
+    spin(0.2);
+
+    // the release lost everywhere (no event at all): the hardware button state ends the drag within ~0.3 s; a host
+    // change after that is shown, and the pointer travelling far up then pressing does not move Drive
+    probe.reset({kDrive, kBypass});
+    {
+        const NSPoint kk = element_point(wk, kDriveSel);
+        mouse(w.win, NSEventTypeLeftMouseDown, kk);
+        spin(0.05);
+        for (int i = 1; i <= 6; ++i) {
+            mouse(w.win, NSEventTypeLeftMouseDragged, NSMakePoint(kk.x, kk.y + 5.0 * i));
+            spin(0.03);
+        }
+        spin(0.6);                                      // no release anywhere; the hardware button is up
+        probe.set_norm(kDrive, 0.25);                   // the host changes Drive (an undo, automation)
+        const bool follows = wait_for([&] { return drive_text(wk) == norm_text(0.25); }, 1.5);
+        mouse_moved(w.win, NSMakePoint(kk.x, kk.y + 400));
+        click(w.win, NSMakePoint(1650, 40));
+        spin(0.3);
+        std::snprintf(buf, sizeof buf, "release lost everywhere: the drag ends on the hardware button state, the page then "
+                                       "follows the host (%s), a far press leaves Drive (host %.4f)", drive_text(wk).c_str(),
+                      probe.norm(kDrive));
+        check(follows && std::abs(probe.norm(kDrive) - 0.25) < kTol && pairing_violation(probe.log).empty(), buf,
+              pairing_violation(probe.log));
+    }
+
+    // P3: ten rounds of drag Drive (a little), release, click Power at once; every other round loses the mouse-up
+    probe.set_norm(kDrive, 0.675);                      // 5.40x, as in the controlled series
+    spin(0.3);
+    int bad = 0;
+    std::string where;
+    for (int r = 0; r < 10; ++r) {
+        probe.reset({kDrive, kBypass});
+        const NSPoint kd = element_point(wk, kDriveSel);
+        mouse(w.win, NSEventTypeLeftMouseDown, kd);
+        spin(0.03);
+        for (int i = 1; i <= 4; ++i) {
+            mouse(w.win, NSEventTypeLeftMouseDragged, NSMakePoint(kd.x, kd.y + ((r % 4) < 2 ? 2.0 : -2.0) * i));
+            spin(0.02);
+        }
+        if (r % 2 == 0) mouse(w.win, NSEventTypeLeftMouseUp, NSMakePoint(kd.x, kd.y + ((r % 4) < 2 ? 8.0 : -8.0)));
+        spin(0.1);
+        const double before_click = probe.norm(kDrive);
+        click(w.win, element_point(wk, kBypassSel));
+        spin(0.15);
+        const bool ok = std::abs(probe.norm(kDrive) - before_click) < kTol && drive_text(wk) == norm_text(probe.norm(kDrive)) &&
+                        gesture_violation(probe.log).empty();
+        if (!ok) { ++bad; where += " " + std::to_string(r); }
+    }
+    std::snprintf(buf, sizeof buf, "P3: 10 x (drag Drive, release or lose the release, click Power at once): Power never "
+                                   "moves Drive, page and host agree, gestures pair (%d bad:%s)", bad, where.c_str());
+    check(bad == 0, buf);
+    probe.set_norm(kBypass, 0.0);
+    spin(0.2);
+}
+
 /* Before closing (PR #149 review): change the UI state the page keeps (notes, a standby-slot edit, zoom) and leave an
  * edit gesture open, then close at once. Returns the slot B snapshot to compare after reopening. */
 std::string prepare_close(NSWindow* win, WKWebView* wk, Probe& probe) {
@@ -575,13 +725,16 @@ void show_view(WKWebView* wk, const char* view) {
 void editor_checks(Window& w, WKWebView* wk, Probe& probe, const char* fmt) {
     using namespace mapvs;
     check(wait_for([&] { return [[wk title] isEqualToString:@"Gyre"]; }), "page served from memory (document.title)");
+    // MAP_UI_TEST_OLD_PAGE=1: running against a build from before the native press tracking (95630a6 and earlier), whose
+    // page needed this switch for synthetic events; the current page has no such switch (a before / after comparison)
+    if (getenv("MAP_UI_TEST_OLD_PAGE"))
+        wait_for([&] { return js(wk, "window.gyre ? (gyre.syntheticEvents = true, 'y') : 'n'") == "y"; });
     if (getenv("MAP_UI_TEST_TIMES")) {
         const double t0 = elapsed();
         for (int i = 0; i < 20; ++i) js(wk, "1");
         std::printf("  info  js round trip %.1f ms\n", (elapsed() - t0) / 20 * 1000);
     }
-    // synthetic NSEvents carry no hardware button state (WebKit's PointerEvent.buttons reads it): gyre.js documents this
-    wait_for([&] { return js(wk, "window.gyre ? (gyre.syntheticEvents = true, 'y') : 'n'") == "y"; });
+
     check(wait_for([&] { return js(wk, "window.gyreHostFormat") == fmt; }), (std::string("page sees format ") + fmt).c_str());
     check(wait_for([&] { return js(wk, "document.documentElement.classList.contains('ready') ? 'y' : 'n'") == "y"; }),
           "page started (slots built, view shown)");
@@ -647,7 +800,9 @@ void editor_checks(Window& w, WKWebView* wk, Probe& probe, const char* fmt) {
 
     // the #105 Bypass -> Drive bug (Live 12, VST 3), focus modes 2 and 3
     for (int mode : {2, 3}) bypass_drive_checks(w.win, wk, probe, mode, kDriveSel, kBypassSel, kDrive, kBypass);
-    if (getenv("MAP_UI_TEST_BUG_ONLY")) return;         // a quick run of the #105 regression alone
+    js(wk, "gyre_focusMode(3)");
+    smoke_p3_p4_checks(w, wk, probe);
+    if (getenv("MAP_UI_TEST_BUG_ONLY")) return;         // a quick run of the #105 regressions alone
 
     // dev view
     show_view(wk, "dev");
@@ -1103,6 +1258,17 @@ int run_au() {
         g.probe = &probe;
         editor_checks(w, wk, probe, "AU");
         g.probe = nullptr;
+        // a host that sets a parameter without notifying listeners (AudioUnitSetParameter only, as an AU host may for
+        // an undo): the page still follows (the editor polls the AU's values every tick)
+        {
+            show_view(wk, "user");
+            AudioUnitSetParameter(au, mapvs::kDrive, kAudioUnitScope_Global, 0, 2.0f, 0);
+            const bool shown = wait_for([&] { return drive_text(wk) == "2.00×"; }, 1.5);
+            AudioUnitSetParameter(au, mapvs::kDrive, kAudioUnitScope_Global, 0, 5.5f, 0);
+            const bool shown2 = wait_for([&] { return drive_text(wk) == "5.50×"; }, 1.5);
+            check(shown && shown2, "AU: a parameter set without a listener notification (AudioUnitSetParameter) is shown "
+                                   "by the page within 1.5 s", drive_text(wk));
+        }
         js(wk, "gyre_resize(1140, 600)");
         spin(0.3);
         check(NSWidth([v frame]) == 1140 && NSHeight([v frame]) == 600, "page resize request -> view frame 1140 x 600");
