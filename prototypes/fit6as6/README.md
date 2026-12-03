@@ -1076,8 +1076,10 @@ condition is Eb = Ec2 = 120 V, Ec1 = −4 V (p.12 bottom gm1, p.13 bottom gm3, p
   - P2's gain is the difference of two paths about 10 % apart, so it needs the g1/g3 balance to a few per cent.
     The sheets give it to 10–25 %.
 - **Ig3 / Ic3 is not needed** (#112: add it only if a v1 mode needs it).
-  - P2: Vg3k = −Vk ≤ 0 always, because Vk = Rk·Ik ≥ 0. A negative g3 collects no electrons, and the sheet has no
-    Ic3 data below Ec3 = +0.5 V.
+  - P2: at rest Vg3k = −Vk = −Rk·Ik < 0, and over every measured P2 run (`modes.json`: 0.1–0.6 mA, 1 kHz sines up
+    to 8 V) Vg3k stays at or below −0.01 V. That is the model and the tested envelope, not a proof for any signal
+    (the valve capacitances could in principle take the cathode briefly below ground). A g3 below the cathode
+    collects no electrons, and the sheet has no Ic3 data below Ec3 = +0.5 V to fit one from anyway.
   - P1: g3 is the cathode.
   - T: g3 is strapped to the plate, so a g3 current would only move current between the plate and the strap node
     (fullstage RESULTS, "Where each mode sits in the fit").
@@ -1088,11 +1090,17 @@ condition is Eb = Ec2 = 120 V, Ec1 = −4 V (p.12 bottom gm1, p.13 bottom gm3, p
   gm(g1), and no better on the g1/g3 balance P2 depends on.
 - It is not used for P1 or T either. Outside the region it costs 0.107 → 0.124, and they never enter the region
   (P1 sits at Ec3 = 0).
-- The issue's premise was that a g3 refit would settle P2. It does not: the sheets cannot settle P2 at all. Across
-  parameter sets that fit the region as well as #55 or better, P2's small-signal gain and its 2 V doubling move by
-  several dB (fullstage RESULTS, "g3 cut-off refit and P2 (#123)").
-- What would settle it is measured data at P2's operating point: Ec1 = Ec3 ≈ −4…−5.3 V, Eb 140–190 V, Ec2 ≈ 115 V,
-  with gm(g1) and gm(g3) to a few per cent (follow-up issue #178).
+- The issue's premise was that a g3 refit would settle P2. The tested fits do not. Among the four refits that fit
+  the region at least as well as #55 (and #55 itself), P2's small-signal gain spreads by 3.2–4.9 dB, H2 at 2 V by
+  3.5–6.1 dB, and at 0.15–0.25 mA some of them double at 2 V and some do not (fullstage RESULTS, "g3 cut-off refit
+  and P2 (#123)"). That is the fits tried here, not a proof that no fit could settle P2. The sheet's own 10–25 %
+  consistency at P2's point (above) is why a better fit to it would not obviously help.
+- The window-only fit even turns P2 inverting, but it does so by giving up the rest of the region (0.356), so that
+  is a sensitivity of a window fit, not an ambiguity among equally good fits.
+- **Michael's decision (#178, 3 Dec 2026): option 3.** P2 ships in v0.1 as a voiced mode, not a sourced one, on
+  this #55 fit, labelled as a modelling choice in the UI and docs. Measuring a real 6AS6 at P2's operating point
+  (Ec1 = Ec3 ≈ −4…−5.3 V, Eb 140–190 V, Ec2 ≈ 115 V, gm(g1) and gm(g3) to a few per cent) is a later upgrade, kept
+  open on #178. P2's support status waits on the aliasing gate (#113 / #146), not on this fit.
 
 ## SPICE
 `results/6AS6_fit.inc` defines `.SUBCKT 6AS6_FIT P G2 G3 G1 K` using B-sources (ln, exp, atan, pwr, max) and the
@@ -1128,8 +1136,8 @@ ngspice -b check_6as6.cir && python compare.py` → `spice_check.json`.
     (+20…+26 % at 405–420 V), and the Ec3 = −3 V toe at Eb = 15 V is 3.7× the sheet.
   - gm(g3) is too low for Ec3 > 0: −13 % at 0…+5 V and −65 % at ≥ +5 V (held-out p.13). It is too high below
     −6 V (+74 %).
-  - At Ec1 = −4 V, Ec3 = −4…−5 V (nearest P2's operating point) gm(g3)/gm(g1) is 1.5–1.7× the sheet's, and no
-    refit of the g3 cut-off region fixes that without losing the rest of it (#123,
+  - At Ec1 = −4 V, Ec3 = −4…−5 V (nearest P2's operating point) gm(g3)/gm(g1) is 1.5–1.7× the sheet's, and none of
+    the tested refits of the g3 cut-off region fixes that without losing the rest of it (#123,
     [g3 cut-off refit](#g3-cut-off-refit-issue-123)).
 - **Source data:** "average characteristics" from manufacturers' sheets, not a measured valve. Raytheon and GE
   differ by about 10 % (production spread is far larger: Ib 2.5–9 mA, research note). The Raytheon graphs agree
@@ -1173,7 +1181,7 @@ ngspice -b check_6as6.cir && python compare.py` → `spice_check.json`.
     - per-curve test: at least 12 points (the p.8 bottom Ic2 curves are now in `per_curve_split`).
     - plate μ: MU3 is the local μ at 120 V, and the μ at 250 V is checked as in #53.
   - `tests/test_g3_refit.py` (#123) checks that the region and its split are the #55 fit set's and held-out
-    points at Ec3 < 0, that the Ic3 data lie only at positive g3, and that `g3_refit.py` reproduces its record. It
+    points at Ec3 < 0, that the Ic3 data lie only at positive g3, and that `g3_refit.py` reproduces its record live (gm3/gm1 table included). It
     checks the refit's convergence and the findings quoted in [g3 cut-off refit](#g3-cut-off-refit-issue-123):
     better than #55 over the region, worse in P2's window, and every whole-region fit 1.4× or more off the sheet's
     gm(g3)/gm(g1) at Ec1 = −4 V. No tolerance elsewhere changed.
