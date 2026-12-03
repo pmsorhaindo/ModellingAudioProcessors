@@ -77,11 +77,39 @@ def test_every_supported_setting_meets_the_quality_gate(mode, grid):
 
 
 def test_p2_fails_the_quality_gate():
-    """Why P2 is experimental only: at 2 V its resampler aliasing is above the gate at every current."""
+    """With the shipped FIR (the resampler of these records and limits), P2's 2 V resampler aliasing is above the gate
+    at every current. On the stage's default k140 resampler it is within it (#123, the next two tests)."""
     rec = json.load(open(A.json_file("P2")))
     for b in {r["bias_ma"] for r in rec}:
         w = max(r["total_dbc"] for r in rec if r["bias_ma"] == b and r["drive"] == 2.0)
         assert w > A.QUALITY_GATE_DBC[2.0], (b, w)
+
+
+P2_K140_WORST = {(0.1, 2.0): -137.74, (0.1, 8.0): -86.95, (0.25, 2.0): -131.74, (0.25, 8.0): -63.14,
+                 (0.45, 2.0): -129.54, (0.45, 8.0): -63.82, (0.6, 2.0): -130.09, (0.6, 8.0): -65.99}   # dBc, 2 dp
+
+
+def test_p2_meets_the_quality_gate_with_k140():
+    """#123: P2 on the stage's default resampler (k140, #134; aliasing_P2_k140.json, the full #6 sweep at every P2
+    reference current and both drives, standard 8x, 48 kHz, no grid current). Every worst total is within the gate, by
+    11.2 dB at 2 V [-129.54 dBc, 0.45 mA, resampler] and 14.5 dB at 8 V [-63.14 dBc, 0.25 mA, internal]."""
+    rec = json.load(open(A.json_file("P2", fir="k140")))
+    assert all(r["fir"] == "k140" and r["mode"] == "P2" and r["setting"] == "standard" and "grid_hardness" not in r
+               for r in rec)
+    assert sorted((r["bias_ma"], r["drive"], r["tone"]) for r in rec) == sorted(
+        (b, d, f) for b in A.MODE_BIASES["P2"] for d in A.DRIVES for f in A.SWEEP_HZ)
+    for (b, d), want in P2_K140_WORST.items():
+        w = max(r["total_dbc"] for r in rec if r["bias_ma"] == b and r["drive"] == d)
+        assert round(w, 2) == want and w <= A.QUALITY_GATE_DBC[d] - 10.0, (b, d, w)
+
+
+def test_p2_k140_worst_8v_tone_live():
+    """The k140 record's worst 8 V point (P2 0.25 mA, 19037 Hz) measured in the CI window reads the full sweep to
+    0.5 dB [-63.11 against -63.14 dBc] and is within the gate. (At 2 V the 0.1 s window cannot resolve P2 below about
+    -115 dBc, so 2 V is checked on the record only.)"""
+    r = A.measure(8.0, 19037, bias=0.25, window=A.CI_WINDOW_S, mode="P2", grid_hardness=0.0, fir="k140")
+    assert r["fir"] == "k140" and abs(r["total_dbc"] - P2_K140_WORST[0.25, 8.0]) < 0.5, r
+    assert r["total_dbc"] <= A.QUALITY_GATE_DBC[8.0]
 
 
 def test_t_above_its_grid_envelope_fails_the_quality_gate():

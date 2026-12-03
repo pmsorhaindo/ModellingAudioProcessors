@@ -10,8 +10,11 @@ Modes (#111): each Distortion-switch mode (circuit.MODES) has its own sweep, ali
 and aliasing_<mode>.json, and its own limits.
 Grid current (#112): those sweeps are the stage at grid_hardness=0 (the #111 records). The default stage (g1 grid
 current at pentode.HARDNESS) has its own: aliasing_grid.json (P1) and aliasing_grid_T.json, with LIMIT_DBC_GRID.
-Run: python -m dk6as6.aliasing [--workers N] [--modes P1 T P2] [--grid] [--biases ...] [--tones ...]   (from
-     prototypes/fullstage; the full sweep of every mode if none given -> dk6as6/aliasing[_grid][_<mode>].json)
+The resampler (#123): every record above is the "shipped" FIR (measure()'s default, so they stay reproducible); --fir
+k140 sweeps the stage's own default resampler (#134) into a separate aliasing[_grid][_<mode>]_k140.json, which no
+limit or guard here reads (first used for P2 on the stage's default, dk6as6/RESULTS.md "Modes (#111)").
+Run: python -m dk6as6.aliasing [--workers N] [--modes P1 T P2] [--grid] [--fir k140] [--biases ...] [--tones ...]
+     (from prototypes/fullstage; the full sweep of every mode if none given -> dk6as6/aliasing[_grid][_<mode>].json)
 """
 import argparse
 import json
@@ -23,7 +26,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 from dk.aliasing import FS, SWEEP_HZ, DRIVES, WINDOW_S, CI_WINDOW_S, BAND_HZ, MASK_BINS, tone_bin, alias_dbc, collision_order  # noqa: E402,F401,E501
 from dk.aliasing import LIMIT_DBC as LIMIT_DBC_12AX7  # noqa: E402 -- after the sys.path setup
-from dk6as6.stage import Stage, BIAS_MA  # noqa: E402 -- after the sys.path setup
+from dk6as6.stage import Stage, BIAS_MA, FIRS  # noqa: E402 -- after the sys.path setup
 from dk6as6.circuit import MODES, MODE  # noqa: E402 -- after the sys.path setup
 from dk6as6.pentode import HARDNESS, GRID_SHAPE  # noqa: E402 -- after the sys.path setup
 from spice6as6.run_refs import MODE_BIASES, GRID_BIASES  # noqa: E402 -- after the sys.path setup
@@ -32,10 +35,12 @@ SETTLE_S = 1.25
 BIASES = (0.1, 0.25, BIAS_MA, 0.6)   # mA: the reference bias points (spice6as6/run_refs.BIASES["dual"], MODE_BIASES)
 
 
-def json_file(mode=MODE, grid=False):
-    """aliasing[_<mode>].json (grid_hardness 0, #111), aliasing_grid[_<mode>].json (the default grid current, #112)."""
+def json_file(mode=MODE, grid=False, fir="shipped"):
+    """aliasing[_<mode>].json (grid_hardness 0, #111), aliasing_grid[_<mode>].json (the default grid current, #112);
+    with fir other than "shipped", a _<fir> suffix (#123): a separate record, never merged into the shipped one."""
     g = "_grid" if grid else ""
-    return os.path.join(HERE, f"aliasing{g}.json" if mode == "P1" else f"aliasing{g}_{mode}.json")
+    f = "" if fir == "shipped" else "_" + fir
+    return os.path.join(HERE, f"aliasing{g}{f}.json" if mode == "P1" else f"aliasing{g}_{mode}{f}.json")
 
 
 JSON = json_file("P1")
@@ -187,11 +192,16 @@ if __name__ == "__main__":
                     help="default: the mode's reference biases (run_refs.MODE_BIASES); a subset is merged in")
     ap.add_argument("--grid", action="store_true", help="the default stage's g1 grid current (#112) -> aliasing_grid*")
     ap.add_argument("--tones", nargs="*", type=int, default=None, help="default: the full sweep (SWEEP_HZ)")
+    ap.add_argument("--fir", choices=FIRS, default="shipped",
+                    help='the resampler: "shipped" (default; every committed limit and baseline) or "k140" (the '
+                         'stage\'s own default since #134) -> aliasing[_grid][_<mode>]_k140.json (#123)')
     ap.add_argument("--output-relative", action="store_true",
                     help="only the supplementary output-relative figure at each mode / bias / drive's worst sweep tone "
                          "-> aliasing_output_relative.json")
     a = ap.parse_args()
     if a.output_relative:
+        if a.fir != "shipped":
+            ap.error("--output-relative reads the shipped-FIR records only")
         jobs = []
         for md in a.modes:
             rec = json.load(open(json_file(md)))
@@ -209,8 +219,8 @@ if __name__ == "__main__":
     for md in a.modes:
         bs = tuple(a.biases or (GRID_BIASES if a.grid else MODE_BIASES)[md])
         tones = tuple(a.tones or SWEEP_HZ)
-        rec = sweep(biases=bs, tones=tones, workers=a.workers, mode=md, grid_hardness=gh)
-        fn = json_file(md, a.grid)
+        rec = sweep(biases=bs, tones=tones, workers=a.workers, mode=md, grid_hardness=gh, fir=a.fir)
+        fn = json_file(md, a.grid, a.fir)
         if os.path.exists(fn):          # merge into the committed sweep: replace the (bias, tone) points just run
             done = {(r["bias_ma"], r["tone"]) for r in rec}
             rec = sorted([r for r in json.load(open(fn)) if (r["bias_ma"], r["tone"]) not in done] + rec,

@@ -79,8 +79,10 @@ NEWTON = dict(max_it=MAX_IT, tol_v=TOL_V, tol_f=TOL_F)
 #   aliasing     within the shipped 12AX7 stage's budget for the same setting (aliasing.QUALITY_GATE_DBC).
 # P1 holds all three over the whole documented 0.1-0.6 mA, with or without grid current. T without grid current only to
 # 0.3 mA (at 0.35 mA an 8 V step onset at 100 Hz takes g1 to +0.30 V; its top end lies between the passing 0.25 and
-# 0.35 mA references); with it to 0.5 mA (dk6as6/RESULTS.md, "Grid current (#112)"). P2 nowhere (our wiring
-# hypothesis on the fit's weakest g3 region, #123, and its resampler aliasing fails the gate at every current).
+# 0.35 mA references); with it to 0.5 mA (dk6as6/RESULTS.md, "Grid current (#112)"). P2 nowhere yet: Michael decided
+# (#178) that P2 is a voiced mode on the #55 fit, a modelling choice, since the tested g3 refits do not settle it
+# (#123); its support waits on the aliasing gate (#113 / PR #146). On the default k140 resampler it meets the dBc gate,
+# not on the shipped FIR, and not #146's proposed audibility criterion at 8 V (dk6as6/RESULTS.md, #123).
 # Outside the derivation's stimulus class the runtime guard (Stage.out_of_law, OutOfLawWarning) still counts every
 # internal sample outside the law in force (Stage.process_internal).
 SUPPORTED_MA_NO_GRID = {"P1": (0.1, 0.6), "T": (0.1, 0.3)}
@@ -88,7 +90,8 @@ SUPPORTED_MA = {"P1": (0.1, 0.6), "T": (0.1, 0.5)}
 WHY_UNSUPPORTED = {      # with grid current (the default); without it, WHY_UNSUPPORTED_NO_GRID
     "T": "above 0.5 mA g1 rests within ~1.3 V of the cathode and a 2 V drive's grid-current onset aliases above the "
          "quality gate (aliasing.QUALITY_GATE_DBC) at 8x",
-    "P2": "P2 (g3 to ground) is our hypothesis on the fit's weakest g3 region, and its aliasing fails the quality gate",
+    "P2": "P2 (g3 to ground) is a voiced mode, a modelling choice on the #55 fit (#178), and its support waits on "
+          "the aliasing decision (#113 / #146)",
 }
 __all__ = ["Stage", "QUALITY", "K140", "FIRS", "FIR", "fir_design",
            "BIAS_MA", "BIAS_RANGE_MA", "KNOB", "SUPPORTED_MA", "SUPPORTED_MA_NO_GRID", "envelope",
