@@ -171,7 +171,7 @@ def run(model, solver=SOLVER, out="out", write=True):
                 code, log = ngspice(["-b", fn])
             open(os.path.join(o, f"{model}_{name}_log.txt"), "w").write(log)
             if code != 0:
-                raise RuntimeError(f"ngspice failed on {name} ({model}), see {o}/{model}_{name}_log.txt")
+                raise RuntimeError(N.failure(f"{name} ({model})", code, log, f"{o}/{model}_{name}_log.txt"))   # #174
         gen = dict(script="spice/run_refs.py", ngspice=ngspice_version(), solver=solver, sine=SINE, burst=BURST,
                    ac=dict(AC_GRID, edges_hz=AC_EDGES_HZ), spiceinit=init, run_id=st.rid)
         write_json(os.path.join(st.path, GENERATOR), gen)
@@ -259,8 +259,9 @@ def burst_run(model, solver, out, name="burst"):
     open(os.path.join(d, f"{model}_burst_log.txt"), "w").write(log)
     trace = os.path.join(d, f"{model}_burst.txt")
     if code != 0 or not os.path.exists(trace):
-        raise RuntimeError(f"ngspice failed on the burst ({model}, {name}: exit {code}, trace "
-                           f"{'written' if os.path.exists(trace) else 'missing'}), see {d}/{model}_burst_log.txt")
+        raise RuntimeError(N.failure(f"the burst ({model}, {name}: trace "
+                                     f"{'written' if os.path.exists(trace) else 'missing'})", code, log,
+                                     f"{d}/{model}_burst_log.txt"))
     t, v = load_wrdata(trace, 4)
     tu, g = resample_uniform(t, v[:, 0], 1e6, 0.0, BURST["t_stop"])
     _, k = resample_uniform(t, v[:, 1], 1e6, 0.0, BURST["t_stop"])
