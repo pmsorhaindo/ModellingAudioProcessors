@@ -71,6 +71,8 @@ python -m pytest -q cpp/tests                      # #19: C++ core vs the Python
 python spice6as6/run_refs.py                       # 6AS6: regenerates spice6as6/reference_{dual_{0.1,0.25,0.45,0.6}mA,r51_0.45mA}.json
 python spice6as6/run_refs.py dual/T dual/P2        # 6AS6 modes (#111): spice6as6/reference_dual_{T,P2}_{0.1,0.25,0.45,0.6}mA.json
 python spice6as6/run_refs.py --convergence dual    # 6AS6: TIGHT rerun of the dual references -> spice6as6/convergence_*.json
+python spice6as6/run_refs.py --convergence dual/P2  # 6AS6 modes; dual/T skips T 0.1-0.35 (TIGHT aborts at t = 0) and 0.6 mA (#125)
+python spice6as6/run_refs.py --convergence-step    # #125: T 0.1 / 0.25 / 0.35 mA, time-step-only check (NOT full TIGHT) -> convergence_dual_T_*mA_step.json
 python -m dk6as6.validate                          # 6AS6: -> dk6as6/results.json (P1: standard, hq at 0.1 / 0.25 / 0.45 / 0.6 mA; plain 4x), results_{T,P2}.json
 python spice6as6/run_refs.py --split 6 dualg dualg/T  # 6AS6 with grid current (#112): reference_dualg[_T]_*mA.json, main split into 6 ngspice calls
 python -m dk6as6.validate --grid --workers 8       # 6AS6 with grid current (#112, the default stage): -> results_grid[_T].json
