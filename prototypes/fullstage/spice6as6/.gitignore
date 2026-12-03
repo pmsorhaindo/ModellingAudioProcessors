@@ -1,4 +1,5 @@
 out/
 out_tight/
+out_step/
 _gen_*.cir
 *.tmp

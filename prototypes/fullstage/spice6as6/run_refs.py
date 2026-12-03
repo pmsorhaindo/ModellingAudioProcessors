@@ -37,9 +37,13 @@ spice6as6/tests/test_netlists_6as6.py parses all of it and fails on any divergen
 Usage: python spice6as6/run_refs.py [dual] [r51] [dual:0.25] [dual/T] [dual/P2:0.45] ...   (model[/mode][:bias]; every
        P1 BIASES case if none given; ~2-4 min each, except the P1 0.6 mA burst: ~2 h, dk6as6/RESULTS.md)
        python spice6as6/run_refs.py --write-netlist   (rewrites models/*.inc and stage_6as6*.cir; no ngspice needed)
-       python spice6as6/run_refs.py --convergence [dual] [dual/T:0.25]  (TIGHT rerun vs the committed JSONs; ~2x)
+       python spice6as6/run_refs.py --convergence [dual] [dual/T:0.25]  (TIGHT rerun vs the committed JSONs; ~2x;
+       a bare model or model/mode skips TIGHT_NOT_RUN, #125)
+       python spice6as6/run_refs.py --convergence-step [dual/T:0.25]  (the weaker time-step-only check, STEP_ONLY;
+       STEP_ONLY_CASES if none given; -> convergence_<tag>_<bias>mA_step.json, #125)
        python spice6as6/run_refs.py --analyse-only [cases]  (re-analyse the published runs in out/; no ngspice)
-       python spice6as6/run_refs.py --clean [out] [out_tight]  (remove killed / superseded runs' leftovers, #130)
+       python spice6as6/run_refs.py --clean [out] [out_tight] [out_step]  (remove killed / superseded runs'
+       leftovers, #130)
 Publication of the raw output (staging, run directories, the .current pointer, locks, pinned readers, atomic JSON
 writes, --clean): spice/publish.py, shared with spice/run_refs.py (#130). Its locks are fcntl.flock: POSIX only
 (macOS, Linux; keep out/ on a local disk), see its docstring.
@@ -56,7 +60,7 @@ sys.path.insert(0, ROOT)
 from analysis import (load_wrdata, resample_uniform, harmonics, thd, db_rel, tail_tau, tail_window,  # noqa: E402 -- after the sys.path setup
                       burst_shift, straddle_shift)
 from spice.run_refs import (SOLVER, SINE, BURST, AC_GRID, AC_EDGES_HZ, AMPS, NGBEHAVIOR, NGSPICE, spice_num,  # noqa: E402 -- after the sys.path setup
-                            burst_metrics)
+                            burst_metrics, TIGHT as TIGHT_12AX7)
 from spice import publish as P  # noqa: E402 -- after the sys.path setup
 from spice import ngspice as N  # noqa: E402 -- after the sys.path setup
 from spice.publish import GENERATOR, publish, write_json, Superseded  # noqa: E402,F401 -- after the sys.path setup; re-exported
@@ -442,7 +446,8 @@ def run(model, bias, solver=SOLVER, out="out", write=True, mode=MODE, split=Fals
 
 def _caller(model, bias, out, c, st, solver, rk, mode):
     """one(name): write the netlist of analysis `name` of the run staged in `st` (wrdata into its directory), run
-    ngspice on it (its netlist removed afterwards), keep its log in <out>/<c>_<name>_log.txt, raise if it failed."""
+    ngspice on it (its netlist removed afterwards), keep its log in <out>/<c>_<name>_log.txt, raise if it failed (with
+    its exit status and the end of its log, ngspice.failure())."""
     o = os.path.join(HERE, out)
     stage = os.path.join(out, st.name)
 
@@ -452,8 +457,8 @@ def _caller(model, bias, out, c, st, solver, rk, mode):
         with P.netlist(fn, netlist(model, name, bias, out=stage, solver=solver, rk=rk, mode=mode)):
             code, log = ngspice(["-b", fn])         # the netlist is held (locked) while ngspice runs, then removed
         open(os.path.join(o, f"{c}_{tagn}_log.txt"), "w").write(log)
-        if code != 0:
-            raise RuntimeError(f"ngspice failed on {name} ({c}), see {o}/{c}_{tagn}_log.txt")
+        if code != 0:               # the status and the log's tail in the message: CI loses the log file (#174)
+            raise RuntimeError(N.failure(f"{name} ({c})", code, log, f"{o}/{c}_{tagn}_log.txt"))
     return one
 
 
@@ -591,26 +596,75 @@ def analyse(model, bias, out="out", generator=None, write=True, mode=MODE):
 # Convergence check of a committed reference (as spice/RESULTS.md v3): 10x tighter tolerances and half the time step
 TIGHT = dict(SOLVER, reltol=SOLVER["reltol"] / 10, abstol=SOLVER["abstol"] / 10, vntol=SOLVER["vntol"] / 10,
              chgtol=SOLVER["chgtol"] / 10, tstep=SOLVER["tstep"] / 2, tmax=SOLVER["tmax"] / 2)
+# #125 (Michael's decision on PR #176): the weaker, time-step-only check for the T cases where TIGHT aborts at its first
+# time steps (TIGHT_NOT_RUN): SOLVER's tolerances with TIGHT's halved time step, the 12AX7 study's TIGHT["step"]
+# (spice/RESULTS.md v3). It tests the time step only, not the tolerances: its records are
+# convergence_<tag>_<bias>mA_step.json (variant "step"), never full TIGHT.
+STEP_ONLY = TIGHT_12AX7["step"]
+STEP_ONLY_CASES = (("T", 0.1), ("T", 0.25), ("T", 0.35))
+# Each convergence check (PR #176 review): its solver; its own raw-output directory, so that one check's publication
+# never replaces or prunes another's run of the same case (both publish under the case name); the dual (mode, bias)
+# cases it may run (None: any), refused before ngspice starts (check_variant); and, for a non-TIGHT check, the "check"
+# text its records carry.
+VARIANTS = {"tight": dict(solver=TIGHT, out="out_tight", cases=None),
+            "step": dict(solver=STEP_ONLY, out="out_step", cases=STEP_ONLY_CASES,
+                         check="time step only: SOLVER tolerances, half the time step (spice/run_refs.TIGHT['step']); "
+                               "NOT full TIGHT, which aborts at its first time steps here (#125)")}
 
 
-def convergence(model="dual", bias=BIAS_MA, mode=MODE):
-    """Rerun `model` wired as `mode` at `bias` with TIGHT (not written) and compare it with the committed reference;
-    writes convergence_<tag>_<bias>mA.json. H2-H5 differences are in dB, the rest relative."""
-    b = run(model, bias, solver=TIGHT, out="out_tight", write=False, mode=mode)
+def check_variant(model, bias, mode, variant):
+    """ValueError unless convergence check `variant` may run `model` / `mode` / `bias` (VARIANTS[variant]["cases"]):
+    the step-only check exists only where full TIGHT aborts (STEP_ONLY_CASES), and its record says so."""
+    if variant not in VARIANTS:
+        raise ValueError(f"unknown convergence check {variant!r}, expected one of {sorted(VARIANTS)}")
+    allowed = VARIANTS[variant]["cases"]
+    if allowed is not None and (model != "dual" or (mode, bias) not in allowed):
+        raise ValueError(f"the {variant!r} check is only for dual {sorted(allowed)}, not {model} {mode} {bias:g} mA")
+
+
+def convergence(model="dual", bias=BIAS_MA, mode=MODE, variant="tight"):
+    """Rerun `model` wired as `mode` at `bias` with VARIANTS[variant] (TIGHT, or STEP_ONLY: #125) (not written) and
+    compare it with the committed reference; writes convergence_file(model, bias, mode, variant). H2-H5 differences
+    are in dB, the rest relative. A non-TIGHT record says what it checked (variant, VARIANTS' "check"). Refuses a case
+    the variant does not cover before anything runs (check_variant); each variant publishes into its own out."""
+    check_variant(model, bias, mode, variant)
+    v = VARIANTS[variant]
+    solver = v["solver"]
+    b = run(model, bias, solver=solver, out=v["out"], write=False, mode=mode)
     a = json.load(open(ref_file(model, bias, mode)))
-    d = dict(model=model, bias_ma=bias, solver=TIGHT, **({} if mode == "P1" else dict(mode=mode)),
+    d = dict(model=model, bias_ma=bias, solver=solver, **({} if mode == "P1" else dict(mode=mode)),
+             **({} if variant == "tight" else dict(variant=variant, check=v["check"])),
              op_rel={k: abs(b["op"][k] / a["op"][k] - 1) for k in ("va", "vk", "ia", "ig2")},
              ac_max_db=float(np.max(np.abs(np.array(b["ac"]["db"]) - np.array(a["ac"]["db"])))),
              harm_db={x: {f"H{h + 1}": dict(ref_dBc=a["sine"][x]["H_dBc"][h],
                                              diff_db=b["sine"][x]["H_dBc"][h] - a["sine"][x]["H_dBc"][h])
                           for h in range(1, 5)} for x in AMPS})
     d["burst"] = convergence_burst(b["burst"], a["burst"])
-    write_json(convergence_file(model, bias, mode), d)
+    write_json(convergence_file(model, bias, mode, variant), d)
     return d
 
 
-def convergence_file(model="dual", bias=BIAS_MA, mode=MODE):
-    return os.path.join(HERE, f"convergence_{tag(model, mode)}_{bias:g}mA.json")
+def convergence_file(model="dual", bias=BIAS_MA, mode=MODE, variant="tight"):
+    sfx = "" if variant == "tight" else f"_{variant}"
+    return os.path.join(HERE, f"convergence_{tag(model, mode)}_{bias:g}mA{sfx}.json")
+
+
+# #125: the dual references (MODE_BIASES) with no TIGHT record, and why; every other one has a committed
+# convergence_<tag>_<bias>mA.json made with TIGHT (test_every_dual_reference_has_a_tight_status). A bare
+# `--convergence dual` or `dual/T` skips these with the reason; `dual/T:0.25` still runs one (and fails as below).
+# First-step abort (dk6as6/RESULTS.md, "TIGHT convergence of the new references"): the transient's first points move
+# the cathode by ~4e-8 V from the .op solution (inside Newton's reltol), the valve capacitances couple that onto Cin as
+# a fixed charge step, and ngspice's truncation-error test (src/spicelib/analysis/cktterr.c: charge tolerance
+# reltol * max(|q|, chgtol) / delta, here q ~ 0) reads a fixed step as a divided difference growing as 1/delta^2, so
+# under TIGHT's reltol * chgtol = 1e-24 C (SOLVER's: 1e-22 C) no time step passes: "Timestep too small" at ~2.5 ns.
+# These T cases have the weaker time-step-only record instead (STEP_ONLY_CASES, convergence_<tag>_<bias>mA_step.json).
+FIRST_STEP = "TIGHT aborts at ngspice's first time steps (Timestep too small, ~2.5 ns): truncation-error test, #125"
+TIGHT_NOT_RUN = {
+    ("T", 0.1): FIRST_STEP + " (every sine and the burst)",
+    ("T", 0.25): FIRST_STEP + " (every sine and the burst)",
+    ("T", 0.35): FIRST_STEP + " (the 0.5 / 2 / 8 V sines)",
+    ("T", 0.6): "out of range: above T's envelope with or without grid current (stage.SUPPORTED_MA, 0.5 mA)",
+}
 
 
 def burst_from_dir(model, bias, out, mode=MODE):
@@ -681,10 +735,31 @@ def cases(args):
     return out
 
 
+def convergence_cases(args):
+    """--convergence's [(model, mode, bias, why)]: cases(args), with why = the TIGHT_NOT_RUN reason for a dual case
+    named without a bias (a bare model or model/mode, which skips it, #125), else None (an explicit model/mode:bias
+    always runs)."""
+    out = []
+    for arg in args:
+        out += [(m, md, b, TIGHT_NOT_RUN.get((md, b)) if m == "dual" and ":" not in arg else None)
+                for m, md, b in cases([arg])]
+    return out
+
+
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--convergence"]:
-        for mdl, md, bias in cases(sys.argv[2:] or ["dual"]):
+        for mdl, md, bias, why in convergence_cases(sys.argv[2:] or ["dual"]):
+            if why:
+                print(f"skipped {case(mdl, bias, md)}: {why}")
+                continue
             print(json.dumps(convergence(mdl, bias, md), indent=1))
+        sys.exit(0)
+    if sys.argv[1:2] == ["--convergence-step"]:   # #125: the time-step-only check (STEP_ONLY), STEP_ONLY_CASES if none
+        todo = cases(sys.argv[2:]) if sys.argv[2:] else [("dual", m, b) for m, b in STEP_ONLY_CASES]
+        for mdl, md, bias in todo:      # every case checked before the first ngspice run
+            check_variant(mdl, bias, md, "step")
+        for mdl, md, bias in todo:
+            print(json.dumps(convergence(mdl, bias, md, "step"), indent=1))
         sys.exit(0)
     if sys.argv[1:2] == ["--rescore-convergence"]:   # --rescore-convergence DIR case ... (#124; no ngspice)
         for mdl, md, bias in cases(sys.argv[3:]):
@@ -693,8 +768,8 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--write-netlist"]:
         print("wrote", *write_netlist())
         sys.exit(0)
-    if sys.argv[1:2] == ["--clean"]:   # --clean [out ...] (default out and out_tight, #130)
-        for d in sys.argv[2:] or ["out", "out_tight"]:
+    if sys.argv[1:2] == ["--clean"]:   # --clean [out ...] (default out and every check's out, #130)
+        for d in sys.argv[2:] or ["out"] + [v["out"] for v in VARIANTS.values()]:
             P.output_dir(HERE, d)      # ValueError unless d is inside spice6as6/
             for p in clean(d):
                 print("removed", os.path.relpath(p, HERE))

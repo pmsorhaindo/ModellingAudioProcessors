@@ -20,6 +20,10 @@ Calls: call() runs ngspice in its own process group with a wall-clock timeout (T
 so nothing waits forever even on a child that does not die (#111, PR #121). An interruption of the caller (Ctrl-C's
 KeyboardInterrupt, any exception while waiting) kills and reaps the group the same way before it propagates: the
 child's own session does not get the terminal's SIGINT (PR #173 review).
+
+Failures: failure() is the message of a call that returned non-zero: its exit status (or the signal that killed it) and
+the tail of its log, so a CI failure says why ngspice (or a test's stand-in) failed even when the log file itself is
+lost with the runner's tmp dir (#174).
 """
 import ctypes
 import os
@@ -38,6 +42,8 @@ CONDA_ENV = os.path.join(ROOT, ".ngenv")
 # dk6as6/RESULTS.md); measured native run times are in spice/README.md.
 TIMEOUT_S = float(os.environ.get("NGSPICE_TIMEOUT_S", 4 * 3600))
 KILL_WAIT_S = 30.0
+LOG_TAIL_LINES = 20                  # failure(): the last lines of a failed call's log quoted in the error
+LOG_TAIL_CHARS = 4000                # ... and at most this many characters of them
 
 # Mach-O magics and CPU types (<mach-o/loader.h>, <mach-o/fat.h>, <mach/machine.h>)
 _MH_MAGIC_64 = 0xfeedfacf
@@ -214,3 +220,22 @@ def version(binary):
     """ngspice's version string, e.g. 'ngspice-41' (the generator records' "ngspice")."""
     _, txt = call(binary, ["--version"], cwd=None, timeout=60)
     return next((ln.strip("* ").split(":")[0].strip() for ln in txt.splitlines() if "ngspice-" in ln), txt.strip())
+
+
+def status(code):
+    """`code` (a returncode) in words: 'exit 1', or 'killed by SIGKILL' for a negative one (the child died of that
+    signal)."""
+    if code is not None and code < 0:
+        try:
+            return f"killed by {signal.Signals(-code).name}"
+        except ValueError:
+            return f"killed by signal {-code}"
+    return f"exit {code}"
+
+
+def failure(what, code, log, log_path):
+    """The message of a failed call: 'ngspice failed on <what>: <status>, see <log_path>', then the last
+    LOG_TAIL_LINES lines (at most LOG_TAIL_CHARS characters) of its log `log`, each prefixed '  | ' (#174)."""
+    tail = (log or "").rstrip()[-LOG_TAIL_CHARS:].splitlines()[-LOG_TAIL_LINES:]
+    body = "\n".join("  | " + ln for ln in tail) if tail else "  | (empty)"
+    return f"ngspice failed on {what}: {status(code)}, see {log_path}; the end of its log:\n{body}"

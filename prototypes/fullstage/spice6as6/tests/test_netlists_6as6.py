@@ -191,6 +191,151 @@ def test_committed_references_were_made_with_these_settings(model, mode, bias):
         assert "grid" not in gen and "ig1" not in ref["op"]
 
 
+BURST_KEYS = {"shift_rel", "straddle_shift_rel", "tau_rel", "padded_tau_rel", "traj_rel"}
+
+
+def check_convergence_record(mode, bias, variant):
+    """PR #176 review: the numerical check shared by every committed convergence record, TIGHT and step-only. The
+    record is complete (op, AC, every AMPS amplitude with H2-H5, the burst), labelled for its check (a TIGHT record
+    carries no variant, a step-only one its variant and "check" text), its reference levels are the committed
+    reference's, and its differences are finite and inside the unchanged dk/validate.CRIT: op, AC, H2-H5 where the
+    reference is above CRIT's harmonic floor, and the burst shift, trajectory and tail tau."""
+    from dk.validate import CRIT
+    v = R.VARIANTS[variant]
+    d = json.load(open(R.convergence_file("dual", bias, mode, variant)))
+    ref = json.load(open(R.ref_file("dual", bias, mode)))
+    assert d["solver"] == v["solver"] and d["model"] == "dual" and d["bias_ma"] == bias
+    assert d.get("mode", "P1") == mode and "note" not in d
+    if variant == "tight":
+        assert "variant" not in d and "check" not in d
+    else:
+        assert d.get("variant") == variant and d.get("check") == v["check"]
+    assert set(d["op_rel"]) == {"va", "vk", "ia", "ig2"}
+    assert all(0 <= x < CRIT["op_rel"] for x in d["op_rel"].values()), d["op_rel"]
+    assert 0 <= d["ac_max_db"] < CRIT["ac_db"]
+    assert set(d["harm_db"]) == set(R12.AMPS)
+    for a in R12.AMPS:
+        assert set(d["harm_db"][a]) == {"H2", "H3", "H4", "H5"}
+        for h in range(1, 5):
+            x = d["harm_db"][a][f"H{h + 1}"]
+            assert x["ref_dBc"] == ref["sine"][a]["H_dBc"][h], (a, h)
+            if x["ref_dBc"] > CRIT["harm_floor_dbc"]:
+                assert abs(x["diff_db"]) < CRIT["harm_db"], (a, h, x)       # False for NaN, so also finite
+    b = d["burst"]
+    assert b is not None and set(b) == BURST_KEYS
+    assert b["shift_rel"] < CRIT["burst_min_rel"] and b["traj_rel"] < CRIT["burst_traj_rel"]
+    assert b["tau_rel"] < CRIT["burst_tau_rel"]
+
+
+@pytest.mark.parametrize("mode, bias", [(m, b) for m in R.MODE_BIASES for b in R.MODE_BIASES[m]])
+def test_every_dual_reference_has_a_tight_status(mode, bias):
+    """#125: every dual reference has a complete TIGHT record inside CRIT (check_convergence_record) or a stated reason
+    in run_refs.TIGHT_NOT_RUN, never both and never neither; a step-only record exactly where STEP_ONLY_CASES says."""
+    assert ((mode, bias) in R.STEP_ONLY_CASES) == os.path.exists(R.convergence_file("dual", bias, mode, "step"))
+    if (mode, bias) in R.TIGHT_NOT_RUN:
+        fn = R.convergence_file("dual", bias, mode)
+        assert not os.path.exists(fn), f"{fn} exists but TIGHT_NOT_RUN says it was not run"
+        return
+    check_convergence_record(mode, bias, "tight")
+
+
+def test_step_only_is_the_12ax7_time_step_check():
+    """#125: the weaker check is TIGHT's halved time step at SOLVER's tolerances, the 12AX7 study's TIGHT["step"]."""
+    assert R.STEP_ONLY == R12.TIGHT["step"] == dict(R12.SOLVER, tstep=R.TIGHT["tstep"], tmax=R.TIGHT["tmax"])
+    assert R.VARIANTS["step"]["solver"] == R.STEP_ONLY and R.VARIANTS["tight"]["solver"] == R.TIGHT
+    assert R.convergence_file("dual", 0.25, "T", "step").endswith("convergence_dual_T_0.25mA_step.json")
+
+
+@pytest.mark.parametrize("mode, bias", R.STEP_ONLY_CASES)
+def test_step_only_records_are_labelled_and_inside_crit(mode, bias):
+    """#125 (Michael, PR #176): T 0.1 / 0.25 / 0.35 mA, where TIGHT aborts at its first time steps, have a complete
+    time-step-only record, labelled as such (never full TIGHT), and inside CRIT (check_convergence_record)."""
+    assert (mode, bias) in R.TIGHT_NOT_RUN
+    check_convergence_record(mode, bias, "step")
+
+
+BOTH = ("tight", "step")
+
+
+def above_floor(d):
+    """The first (amplitude, harmonic) of a convergence record whose reference is above CRIT's harmonic floor."""
+    from dk.validate import CRIT
+    return next((a, h) for a in R12.AMPS for h, x in d["harm_db"][a].items()
+                if x["ref_dBc"] > CRIT["harm_floor_dbc"])
+
+
+@pytest.mark.parametrize("mutate, variants", [
+    (lambda d: d["harm_db"][above_floor(d)[0]][above_floor(d)[1]].update(diff_db=1.0), BOTH),   # review's examples
+    (lambda d: d["harm_db"]["0.5"].pop("H4"), BOTH),
+    (lambda d: d["harm_db"]["0.5"]["H4"].update(ref_dBc=-60.0), BOTH),         # not the committed reference's level
+    (lambda d: d["harm_db"]["2"]["H2"].update(diff_db=float("nan")), BOTH),
+    (lambda d: d["op_rel"].update(va=2e-3), BOTH),
+    (lambda d: d.update(ac_max_db=0.2), BOTH),
+    (lambda d: d["burst"].update(traj_rel=1e-2), BOTH),
+    (lambda d: d.pop("variant"), ("step",)),                                     # an unlabelled step-only record
+    (lambda d: d.update(variant="step"), ("tight",)),                            # a TIGHT record labelled step-only
+], ids=["harm", "missing-harm", "ref-level", "nan-harm", "op", "ac", "burst", "unlabelled", "mislabelled"])
+def test_check_convergence_record_catches_a_bad_record(tmp_path, monkeypatch, mutate, variants):
+    """PR #176 review, finding 2: check_convergence_record passes the committed P2 0.1 mA TIGHT and T 0.25 mA
+    step-only records and fails each with a harmonic, op, AC or burst difference outside CRIT, a missing or NaN
+    harmonic, a reference level that is not the committed reference's, or a wrong label."""
+    fn = tmp_path / "convergence.json"
+    monkeypatch.setattr(R, "convergence_file", lambda *a: str(fn))
+    for mode, bias, variant, src in (("P2", 0.1, "tight", "convergence_dual_P2_0.1mA.json"),
+                                     ("T", 0.25, "step", "convergence_dual_T_0.25mA_step.json")):
+        if variant not in variants:
+            continue
+        rec = json.load(open(os.path.join(R.HERE, src)))
+        fn.write_text(json.dumps(rec))
+        check_convergence_record(mode, bias, variant)                            # as committed: passes
+        mutate(rec)
+        fn.write_text(json.dumps(rec))
+        with pytest.raises(AssertionError):
+            check_convergence_record(mode, bias, variant)
+
+
+def test_convergence_runs_only_its_variants_cases_into_its_own_out(monkeypatch):
+    """PR #176 review, finding 1: the step-only check runs only STEP_ONLY_CASES and refuses any other case (P2 or
+    T 0.45, where full TIGHT ran; another model; an unknown check) before anything runs or is written; each check
+    publishes its raw runs into its own directory, so a step run never replaces a TIGHT run's pointer. ngspice and the
+    writes are stand-ins: run returns the committed reference."""
+    calls, written = [], {}
+
+    def fake_run(model, bias, solver, out, write, mode):
+        calls.append((solver, out))
+        return json.load(open(R.ref_file(model, bias, mode)))
+    monkeypatch.setattr(R, "run", fake_run)
+    monkeypatch.setattr(R, "write_json", lambda fn, d: written.__setitem__(fn, d))
+    d = R.convergence("dual", 0.25, "T", "step")
+    assert calls == [(R.STEP_ONLY, "out_step")] and list(written) == [R.convergence_file("dual", 0.25, "T", "step")]
+    assert d["variant"] == "step" and d["check"] == R.VARIANTS["step"]["check"] and d["solver"] == R.STEP_ONLY
+    assert d["harm_db"]["8"]["H4"]["diff_db"] == 0.0 and d["burst"]["shift_rel"] == 0.0
+    d = R.convergence("dual", 0.25, "P2")
+    assert calls[-1] == (R.TIGHT, "out_tight") and "variant" not in d and "check" not in d
+    for args in (("dual", 0.1, "P2", "step"), ("dual", 0.45, "T", "step"), ("dualg", 0.25, "T", "step"),
+                 ("dual", 0.25, "T", "fast")):
+        with pytest.raises(ValueError):
+            R.convergence(*args)
+    assert len(calls) == 2 and len(written) == 2
+    assert len({v["out"] for v in R.VARIANTS.values()}) == len(R.VARIANTS)
+
+
+def test_tight_not_run_names_only_dual_references():
+    for mode, bias in R.TIGHT_NOT_RUN:
+        assert bias in R.MODE_BIASES[mode]
+
+
+def test_bare_convergence_skips_the_not_run_cases_and_says_why():
+    """#125: `--convergence dual/T` runs only T's cases with a TIGHT record and gives the reason for each other one;
+    an explicit dual/T:0.25 still runs (to reproduce the failure); P2 and P1 run every case."""
+    t = {b: why for _, _, b, why in R.convergence_cases(["dual/T"])}
+    assert set(t) == set(R.MODE_BIASES["T"])
+    assert {b for b, why in t.items() if why} == {b for m, b in R.TIGHT_NOT_RUN if m == "T"}
+    assert t[0.45] is None and "first time steps" in t[0.25] and "out of range" in t[0.6]
+    assert R.convergence_cases(["dual/T:0.25"]) == [("dual", "T", 0.25, None)]
+    assert all(why is None for *_, why in R.convergence_cases(["dual", "dual/P2"]))
+
+
 VALUE_KEYS = [k for k in VALUES if k not in {"CG3"} | {c[0] for c in circuit.VALVE_CAPS}] + ["Rk"]
 
 
@@ -380,6 +525,23 @@ def test_failed_analysis_stops_the_run(tmp_path, monkeypatch):
     assert not [f for f in os.listdir(R.HERE) if f.startswith("_gen_") and "_out_" in f and tmp_path.name in f]
     assert os.path.exists(os.path.join(out, f"{R.case('dual', BIAS_MA)}_main_log.txt"))
 
+
+
+@pytest.mark.parametrize("how, status", [("exit 3", "exit 3"), ("kill -KILL $$", "killed by SIGKILL")])
+def test_failed_analysis_reports_its_status_and_log_tail(tmp_path, monkeypatch, how, status):
+    """#174: the stand-in failed twice in CI and its log was lost with the runner's tmp dir. The RuntimeError now
+    carries the exit status (or the signal that killed ngspice) and the last ngspice.LOG_TAIL_LINES lines of its log."""
+    fake = tmp_path / "ngspice"
+    fake.write_text(f'#!/bin/sh\ni=1; while [ $i -le 30 ]; do echo "line $i"; i=$((i+1)); done\n'
+                    f'echo "stand-in error" >&2\n{how}\n')
+    fake.chmod(0o755)
+    monkeypatch.setattr(R, "NGSPICE", str(fake))
+    out = str(tmp_path / "out")
+    with pytest.raises(RuntimeError, match="ngspice failed on main") as e:
+        R.run("dual", BIAS_MA, out=out, write=False)
+    msg = str(e.value)
+    assert f": {status}, see " in msg and f"{R.case('dual', BIAS_MA)}_main_log.txt" in msg
+    assert msg.endswith("\n  | line 30\n  | stand-in error") and "  | line 12\n" in msg and "line 11\n" not in msg
 
 # A stand-in ngspice for the publication tests (PR #128 review): writes parseable traces into every literal wrdata
 # target of the netlist it is given (cwd spice6as6/): the op point with Va = $FAKE_VA, a flat AC response, 1 kHz sines,

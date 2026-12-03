@@ -422,8 +422,9 @@ TIGHT runs' archived burst traces (`python -m spice6as6.run_refs --rescore-conve
 ngspice run; PR #168 review). The rescore refuses a trace whose shift and trajectory differences do not reproduce the
 committed ones exactly, and all five reproduce bit for bit. TIGHT moves the tail τ by 4.7e-07 / 2.3e-07 /
 1.9e-08 / 2.2e-07 (P1 0.1 / 0.25 / 0.45 / 0.6 mA) and 4.3e-08 (T 0.45 mA), against CRIT's 1e-2.
-The shift and trajectory (≤ 1.6e-6) are unchanged. The P2 TIGHT runs never finished their bursts (`burst: null`,
-#125), so there is nothing to rescore.
+The shift and trajectory (≤ 1.6e-6) are unchanged. The P2 TIGHT runs, which never finished their bursts before,
+were rerun whole after #167 (#125), so they were scored with the current metrics from the start: tail τ 2.1e-7 /
+2.2e-7 / 9.1e-8 / 1.2e-6 (P2 0.1 / 0.25 / 0.45 / 0.6 mA).
 
 **Not changed here: the shift is a straddling sample too.** `min_vgk` is the minimum of the cycle mean over 10.5–119 ms.
 In every committed reference (12AX7 and 6AS6) it falls on the 30.0 ms sample, whose window is half burst and half
@@ -534,8 +535,9 @@ and 21 of the 144 #154 grid-ADAA rows. Every compared shift is inside CRIT: the 
 straddling half-cycle hid.
 
 TIGHT ngspice convergence (`spice6as6/convergence_dual_*.json`), shift: P1 0.1 / 0.25 / 0.45 / 0.6 mA 1.6e-6 / 1.3e-6
-/ 1.2e-6 / 9.4e-7 → 7.6e-7 / 4.4e-7 / 2.9e-7 / 2.3e-7; T 0.45 mA 1.4e-7 → 3.4e-6. All are far inside CRIT's 5e-3, so
-the references are converged in the shift as before.
+/ 1.2e-6 / 9.4e-7 → 7.6e-7 / 4.4e-7 / 2.9e-7 / 2.3e-7; T 0.45 mA 1.4e-7 → 3.4e-6; P2 0.1 / 0.25 / 0.45 / 0.6 mA
+(#125, run after #167) 4.9e-7 / 3.5e-7 / 2.7e-7 / 2.3e-7. All are far inside CRIT's 5e-3, so the references are
+converged in the shift as before.
 
 **ADAA research records (#136, #154), re-rendered.** These records store no trajectory. Each of their burst
 comparisons was rescored by re-rendering it with the committed renderer source (`dk6as6/adaa_screen.cpp`,
@@ -560,7 +562,8 @@ status changed.
 is not one period at the 44.1 kHz family's internal rates (176.4 / 352.8 / 705.6 kHz). Part of the burst's
 fundamental leaks into those DK trajectories, alternating in sign from one 0.5 ms sample to the next. The references
 (1 MHz) and the 48 kHz family are exact. That is part of why the 44.1 kHz shift errors above are larger than the
-48 kHz ones. It cannot be fixed from the stored trajectories, so it is filed as #171.
+48 kHz ones. It cannot be fixed from the stored trajectories, so it is filed as #171. **Fixed by #171** (next section):
+the 44.1 kHz-family records were re-rendered with an exact one-period mean; the 0.376 % above is now 0.012 %.
 
 **Records rescored in review round 1 (PR #172).**
 - `cpp/results_6as6.json` and `cpp/results_6as6_shipped.json` (the C++ 6AS6 parity runs, k140 and the shipped FIR)
@@ -594,6 +597,83 @@ ngspice runs (`python spice/run_refs.py --convergence-burst` → `spice/converge
 commands and toolchain check are in `spice/RESULTS.md`, v3). They reproduce the November straddle and trajectory figures to every digit shown. Shift
 3e-7 / 1e-7 / 3e-7 (straddle) → 3.0e-7 / 3.6e-8 / 2.5e-7 (29.0 ms); τ 0 / 0 / 0 (padded) → 7.9e-9 / 2.3e-9 / 4.5e-9
 (tail). The same section's old-to-new reference change (burst shift 8e-6) is rescored from git history: 9.2e-6.
+
+## Exact one-period cycle mean (#171)
+`analysis.cycle_mean` averaged `n = round(fs / 1 kHz)` samples. At the 44.1 kHz family's internal rates (P = fs / 1 kHz
+= 176.4 / 352.8 / 705.6 / 1411.2 …) that is not one period, so part of the burst's fundamental leaked into every DK
+trajectory sample there (up to 2.3e-3 of its amplitude at P = 176.4), alternating in sign with the sample's phase
+("Known limit" above). Now:
+- **Integer P** (every ngspice reference at 1 MHz, the 48 kHz family's internal rates): the same `n`-sample boxcar, bit
+  for bit (`test_cycle_mean_at_an_integer_period_is_the_boxcar_bit_for_bit`). No reference or 48 kHz-family record
+  changes.
+- **Non-integer P**: the mean over exactly one period, `analysis.cycle_mean_at`: the integral of the samples' linear
+  interpolant over [u − ½ − P/2, u − ½ + P/2), the record held for half a sample at each end and zero beyond, over P.
+  It has the boxcar's centring (half a sample early) and holds the same share of the record at the trace's ends: at
+  0.0 ms exactly half a period, at 0.5 ms exactly the first period, as the references' do
+  (`test_cycle_mean_edge_windows_match_the_references`). A tone at harmonic h of 1 kHz leaves < h² / P³ of its
+  amplitude, at and between samples (measured ≤ 0.64 h² / P³: 1.2e-7 of the fundamental at 176.4, 1.1e-8 at 352.8,
+  1.8e-9 at 705.6; the rounded boxcar leaks > 4e-4: `test_cycle_mean_removes_a_tone_at_a_non_integer_period`).
+  `spice/run_refs.burst_metrics` reads a non-integer-P trajectory with it at each 0.5 ms grid time itself, rather
+  than interpolating between two sample windows (at integer P it interpolates `cycle_mean` as before).
+
+A first version weighted the end samples of a window centred on the sample (the issue's suggestion, and a linear
+interpolant centred on the sample). Its shift was as good, but its 0.0 ms window held 0.5 + 0.5 / P of the record
+against the references' 0.5, and its 0.5 ms window reached one sample before the trace. With a −8 V rest that put
+up to 0.47 % into `traj_rel` (a1x4, 44.1 kHz, T 0.1 mA; CRIT 0.5 %), all from those two edge samples (#169). It was
+replaced before any record was written.
+
+**Rerun** (`python rerun_cycle_mean.py 12ax7 | 6as6 | grid-adaa`, no ngspice, `nice -n 19`, 3 workers). Every
+committed DK burst comparison at a non-integer period was re-rendered: 12AX7 Python and C++ at 44.1 / 88.2 /
+176.4 kHz (the #95 sample-rate rows at 44.1 kHz with the 127-tap first FIR they were made with, the #96 shipped
+rows with the 215-tap one), the 6AS6 #131 grid-bound runs at 44.1 kHz (4 V and 8 V), and the #154 grid-ADAA rows at
+44.1 kHz (`grid_adaa_screen.cpp` built as that section says). Before anything was written, every re-render was
+measured with the pre-#171 `burst_metrics` (`rerun_cycle_mean.burst_metrics_pre171`) and reproduced its committed
+burst record and Newton statistics bit for bit (the grid-ADAA rows, which store no record: the whole row). Then
+the exact-mean record replaced it, with the comparisons, pass flags, C++ / Python parity deviations and failure
+lists derived from it; nothing else changed (checked leaf by leaf against the committed files, and no 48 / 96 /
+192 kHz entry moved). 162 runs: 30 12AX7 (each against dz and Koren) with their 12 C++ / Python parity entries, 60
+6AS6, 72 grid-ADAA.
+
+Shift / trajectory / tail-τ relative error against the same-model reference, before → after (range over the
+record's affected comparisons; "interior" is the trajectory RMS without the 0.0 / 10.0 / 30.0 ms edge samples, #169,
+same scale as `traj_rel`):
+
+| record (rate) | n | shift | trajectory | trajectory, interior | tail τ |
+|---|---|---|---|---|---|
+| 12AX7 `dk/`, `cpp/results_sample_rates.json` (44.1) | 3 + 3 | 0.0073–0.0698 % → 0.0003–0.0295 % | 0.0063–0.0168 % → 0.0041–0.0092 % | 0.0032–0.0156 % → 0.0024–0.0090 % | 0.0003–0.0129 % → 0.0005–0.0129 % |
+| same (88.2) | 3 + 3 | 0.0009–0.0078 % → 0.0003–0.0077 % | 0.0023–0.0057 % → 0.0010–0.0026 % | 0.0014–0.0027 % → 0.0006–0.0026 % | 0.0004–0.0044 % → 0.0001–0.0028 % |
+| same (176.4) | 3 + 3 | 0.0022–0.0061 % → 0.0002–0.0020 % | 0.0013–0.0032 % → 0.0005–0.0008 % | 0.0013–0.0025 % → 0.0004–0.0008 % | 0.0004–0.0007 % → 0.0001–0.0007 % |
+| 12AX7 `dk/results_issue96_shipped.json` (44.1, Python and C++) | 6 | 0.0075–0.0697 % → 0.0004–0.0294 % | 0.0063–0.0168 % → 0.0041–0.0092 % | 0.0032–0.0155 % → 0.0024–0.0090 % | 0.0002–0.0129 % → 0.0006–0.0128 % |
+| 12AX7 `cpp/results_internal_rate_proposal.json` (88.2) | 3 | 0.0067–0.0703 % → 0.0001–0.0301 % | 0.0038–0.0178 % → 0.0010–0.0092 % | 0.0018–0.0156 % → 0.0006–0.0092 % | 0.0004–0.0131 % → 0.0003–0.0131 % |
+| same (176.4) | 3 | 0.0007–0.0080 % → 0.0001–0.0075 % | 0.0035–0.0056 % → 0.0004–0.0027 % | 0.0011–0.0028 % → 0.0004–0.0027 % | 0.0003–0.0045 % → 0.0003–0.0028 % |
+| 6AS6 `results_grid_bounds_T_44100.json` (4 V) | 30 | 0.0202–0.0775 % → 0.0019–0.0126 % | 0.0113–0.2366 % → 0.0072–0.0092 % | 0.0050–0.0479 % → 0.0040–0.0053 % | 0.0000–0.0059 % → 0.0000–0.0059 % |
+| 6AS6 `results_grid_bounds_T_burst8V.json` (44.1, 8 V) | 30 | 0.0168–0.0650 % → 0.0010–0.0055 % | 0.0088–0.1090 % → 0.0049–0.0087 % | 0.0055–0.0228 % → 0.0029–0.0050 % | 0.0000–0.4375 % → 0.0000–0.4376 % |
+| 6AS6 `grid_adaa_results.json` (44.1; no trajectory stored) | 72 | 0.0164–0.3759 % → 0.0003–0.0773 % | 0.0112–0.2366 % → 0.0072–0.0102 % | — | 0.0000–0.0181 % → 0.0000–0.0181 % |
+
+**No pass / fail / not-compared status changed** (no burst pass flag, 6AS6 status, C++ / Python parity failure or
+failure list). Every shift and trajectory error now sits at its 48 kHz counterpart's level:
+- **The largest #167 shift error**, grid-ADAA `os4` / `a1x4` / `a2x4`, T 0.35 mA, 44.1 kHz, 0.376 %, is now 0.012 % /
+  0.012 % / 0.012 %; the grid-ADAA maximum is 0.077 % (ADAA2 + 4×), against CRIT's 0.5 %. The 6AS6 bound runs at
+  44.1 kHz read 0.0019–0.0126 % (48 kHz, the same shapes over 0.1–0.6 mA: 0.0004–0.0068 %, #167).
+- **12AX7**: hq / standard / eco at 44.1 kHz 0.0003 / 0.0005 / 0.0295 % (48 kHz 0.00004 / 0.0002 / 0.0251 %). Koren
+  (informational) 13.25–13.34 % → 13.26–13.29 %.
+- **Trajectory**: every 44.1 kHz-family `traj_rel` falls; the largest, 0.237 % (6AS6 T 0.1 mA, 44.1 kHz standard, and
+  grid-ADAA at 8×), was the leak in the 0.0 ms edge sample (352.8 kHz: the odd 353-sample window held 0.5 + 0.5 / P of
+  the record). It is now ≤ 0.010 % everywhere. This is #169's edge-sample question; the criterion is unchanged.
+
+What grows, all inside the 48 kHz family's own values and far inside CRIT:
+- **12AX7 eco shift at 88.2 kHz (0.0009 → 0.0077 %) and the 176.4 kHz internal-rate eco (0.0007 → 0.0075 %)**, both at
+  352.8 kHz internal: eco's real end-of-burst bias difference (#167: 48 kHz eco reads 0.025 %; 96 kHz eco, 384 kHz
+  internal, 0.0065 %), which the leak had partly cancelled.
+- **Tail τ**: 12AX7 standard at 44.1 kHz 0.0002 → 0.0014 % (48 kHz standard 0.0012 %); the 6AS6 and grid-ADAA ones
+  move by ≤ 0.0006 percentage points either way (the largest τ error, RSD-2 T 0.35 mA 8 V, 0.4375 → 0.4376 %,
+  against 1 %).
+- **C++ / Python parity**: `burst_crit` ≤ 7.0e-9 as before (every change ≤ 6e-13); `burst_v` unchanged to 3 digits
+  (≤ 5.0e-9 V).
+
+Tables updated from the records: the host-rate table above (whose shift column still showed the pre-#167 straddle
+shift; now #167's at every rate), `cpp/README.md`'s host-rate table, and `dk6as6/RESULTS.md`'s 44.1 kHz 4 V and 8 V
+bound tables and #154 grid-ADAA table.
 
 ## Small-signal error budget (#38): the 1.9× headroom is the trapezoidal warping
 `python -m dk.budget [--e2e]` prints the tables below; `dk/tests/test_smallsignal_budget.py` pins them. The deviation
@@ -926,28 +1006,30 @@ eco.
  **Reference validation.** Each paired cell is **Python / C++**. AC and tested H2–H5 errors are maxima in dB;
 limits are 0.1 dB. Burst is shift / recovery τ / trajectory error in %, limits 0.5 / 1 / 0.5 %. Recovery τ is the
 tail τ (#124, "Burst recovery metric" below), rescored from the committed records; the padded crossing it replaced
-read 0.0026–0.0622 % here.
+read 0.0026–0.0622 % here. The shift is #167's (29.0 ms); until #171 this column still showed the pre-#167 straddle
+shift (0.0004–0.0977 %). The 44.1 / 88.2 / 176.4 kHz rows are #171's reruns with the exact one-period cycle mean
+("Exact one-period cycle mean (#171)" below).
 
 | host kHz | setting | AC stage dB P / C | AC chain dB P / C | H2–H5 dB P / C | burst % Python | burst % C++ |
 |---|---|---|---|---|---|---|
-| 44.1 | hq | 0.01525 / 0.01525 | 0.01492 / 0.01492 | 0.000247 / 0.000247 | 0.0633 / 0.0005 / 0.0063 | 0.0633 / 0.0005 / 0.0063 |
-| 44.1 | standard | 0.06152 / 0.06152 | 0.06085 / 0.06085 | 0.000877 / 0.000877 | 0.0630 / 0.0003 / 0.0079 | 0.0630 / 0.0003 / 0.0079 |
-| 44.1 | eco | 0.06421 / 0.06421 | 0.06359 / 0.06359 | 0.019561 / 0.019561 | 0.0977 / 0.0129 / 0.0168 | 0.0977 / 0.0129 / 0.0168 |
-| 48 | hq | 0.01287 / 0.01287 | 0.01331 / 0.01331 | 0.000228 / 0.000228 | 0.0308 / 0.0004 / 0.0035 | 0.0308 / 0.0004 / 0.0035 |
-| 48 | standard | 0.05184 / 0.05184 | 0.05196 / 0.05196 | 0.000760 / 0.000760 | 0.0306 / 0.0012 / 0.0034 | 0.0306 / 0.0012 / 0.0034 |
-| 48 | eco | 0.05371 / 0.05371 | 0.05380 / 0.05380 | 0.016495 / 0.016495 | 0.0091 / 0.0107 / 0.0078 | 0.0091 / 0.0107 / 0.0078 |
-| 88.2 | hq | 0.00381 / 0.00381 | 0.00417 / 0.00417 | 0.000197 / 0.000197 | 0.0022 / 0.0005 / 0.0023 | 0.0022 / 0.0005 / 0.0023 |
-| 88.2 | standard | 0.01525 / 0.01525 | 0.01547 / 0.01547 | 0.000213 / 0.000213 | 0.0355 / 0.0004 / 0.0038 | 0.0355 / 0.0004 / 0.0038 |
-| 88.2 | eco | 0.01563 / 0.01563 | 0.01529 / 0.01529 | 0.004900 / 0.004900 | 0.0289 / 0.0044 / 0.0057 | 0.0289 / 0.0044 / 0.0057 |
-| 96 | hq | 0.00321 / 0.00321 | 0.00367 / 0.00367 | 0.000195 / 0.000195 | 0.0075 / 0.0001 / 0.0011 | 0.0075 / 0.0001 / 0.0011 |
-| 96 | standard | 0.01287 / 0.01287 | 0.01320 / 0.01320 | 0.000184 / 0.000184 | 0.0074 / 0.0003 / 0.0009 | 0.0074 / 0.0003 / 0.0009 |
-| 96 | eco | 0.01319 / 0.01319 | 0.01296 / 0.01296 | 0.004171 / 0.004171 | 0.0018 / 0.0023 / 0.0022 | 0.0018 / 0.0023 / 0.0022 |
-| 176.4 | hq | 0.00095 / 0.00095 | 0.00143 / 0.00143 | 0.000179 / 0.000179 | 0.0045 / 0.0004 / 0.0013 | 0.0045 / 0.0004 / 0.0013 |
-| 176.4 | standard | 0.00381 / 0.00381 | 0.00425 / 0.00425 | 0.000176 / 0.000176 | 0.0045 / 0.0006 / 0.0020 | 0.0045 / 0.0006 / 0.0020 |
-| 176.4 | eco | 0.00389 / 0.00389 | 0.00410 / 0.00410 | 0.001357 / 0.001357 | 0.0272 / 0.0007 / 0.0032 | 0.0272 / 0.0007 / 0.0032 |
-| 192 | hq | 0.00080 / 0.00080 | 0.00123 / 0.00123 | 0.000183 / 0.000183 | 0.0018 / 0.0004 / 0.0009 | 0.0018 / 0.0004 / 0.0009 |
-| 192 | standard | 0.00321 / 0.00321 | 0.00360 / 0.00360 | 0.000180 / 0.000180 | 0.0018 / 0.0002 / 0.0005 | 0.0018 / 0.0002 / 0.0005 |
-| 192 | eco | 0.00329 / 0.00329 | 0.00347 / 0.00347 | 0.001180 / 0.001180 | 0.0004 / 0.0006 / 0.0005 | 0.0004 / 0.0006 / 0.0005 |
+| 44.1 | hq | 0.01525 / 0.01525 | 0.01492 / 0.01492 | 0.000247 / 0.000247 | 0.0003 / 0.0005 / 0.0041 | 0.0003 / 0.0005 / 0.0041 |
+| 44.1 | standard | 0.06152 / 0.06152 | 0.06085 / 0.06085 | 0.000877 / 0.000877 | 0.0005 / 0.0014 / 0.0041 | 0.0005 / 0.0014 / 0.0041 |
+| 44.1 | eco | 0.06421 / 0.06421 | 0.06359 / 0.06359 | 0.019561 / 0.019561 | 0.0295 / 0.0129 / 0.0092 | 0.0295 / 0.0129 / 0.0092 |
+| 48 | hq | 0.01287 / 0.01287 | 0.01331 / 0.01331 | 0.000228 / 0.000228 | 0.0000 / 0.0004 / 0.0035 | 0.0000 / 0.0004 / 0.0035 |
+| 48 | standard | 0.05184 / 0.05184 | 0.05196 / 0.05196 | 0.000760 / 0.000760 | 0.0002 / 0.0012 / 0.0034 | 0.0002 / 0.0012 / 0.0034 |
+| 48 | eco | 0.05371 / 0.05371 | 0.05380 / 0.05380 | 0.016495 / 0.016495 | 0.0251 / 0.0107 / 0.0078 | 0.0251 / 0.0107 / 0.0078 |
+| 88.2 | hq | 0.00381 / 0.00381 | 0.00417 / 0.00417 | 0.000197 / 0.000197 | 0.0004 / 0.0001 / 0.0013 | 0.0004 / 0.0001 / 0.0013 |
+| 88.2 | standard | 0.01525 / 0.01525 | 0.01547 / 0.01547 | 0.000213 / 0.000213 | 0.0003 / 0.0003 / 0.0010 | 0.0003 / 0.0003 / 0.0010 |
+| 88.2 | eco | 0.01563 / 0.01563 | 0.01529 / 0.01529 | 0.004900 / 0.004900 | 0.0077 / 0.0028 / 0.0026 | 0.0077 / 0.0028 / 0.0026 |
+| 96 | hq | 0.00321 / 0.00321 | 0.00367 / 0.00367 | 0.000195 / 0.000195 | 0.0004 / 0.0001 / 0.0011 | 0.0004 / 0.0001 / 0.0011 |
+| 96 | standard | 0.01287 / 0.01287 | 0.01320 / 0.01320 | 0.000184 / 0.000184 | 0.0003 / 0.0003 / 0.0009 | 0.0003 / 0.0003 / 0.0009 |
+| 96 | eco | 0.01319 / 0.01319 | 0.01296 / 0.01296 | 0.004171 / 0.004171 | 0.0065 / 0.0023 / 0.0022 | 0.0065 / 0.0023 / 0.0022 |
+| 176.4 | hq | 0.00095 / 0.00095 | 0.00143 / 0.00143 | 0.000179 / 0.000179 | 0.0003 / 0.0004 / 0.0008 | 0.0003 / 0.0004 / 0.0008 |
+| 176.4 | standard | 0.00381 / 0.00381 | 0.00425 / 0.00425 | 0.000176 / 0.000176 | 0.0002 / 0.0001 / 0.0005 | 0.0002 / 0.0001 / 0.0005 |
+| 176.4 | eco | 0.00389 / 0.00389 | 0.00410 / 0.00410 | 0.001357 / 0.001357 | 0.0020 / 0.0007 / 0.0007 | 0.0020 / 0.0007 / 0.0007 |
+| 192 | hq | 0.00080 / 0.00080 | 0.00123 / 0.00123 | 0.000183 / 0.000183 | 0.0003 / 0.0004 / 0.0009 | 0.0003 / 0.0004 / 0.0009 |
+| 192 | standard | 0.00321 / 0.00321 | 0.00360 / 0.00360 | 0.000180 / 0.000180 | 0.0002 / 0.0002 / 0.0005 | 0.0002 / 0.0002 / 0.0005 |
+| 192 | eco | 0.00329 / 0.00329 | 0.00347 / 0.00347 | 0.001180 / 0.001180 | 0.0017 / 0.0006 / 0.0005 | 0.0017 / 0.0006 / 0.0005 |
 
  All reference criteria pass in both backends at all rates. Worst operating-point error (Va / Vk / Ia / Vgk, all
 settings and rates) is 2.15e-09 relative, against 0.001. No reference-validation or rest sample failed Newton

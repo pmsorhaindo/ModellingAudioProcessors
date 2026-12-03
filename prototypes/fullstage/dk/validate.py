@@ -127,6 +127,20 @@ def prewarp_minimax(factor=4, lo=10e3, hi=20e3, fs=FS):
                 without_prewarp_db=worst(None))
 
 
+def burst(quality="standard", filt="fir", triode_math="libm", fs=FS):
+    """The 4 V 1 kHz tone burst (10-30 ms, 120 ms as the references) through Stage.process: (burst_metrics of the
+    internal-rate Vgk, iteration stats)."""
+    s = Stage(fs, quality=quality, filt=filt, triode_math=triode_math)
+    nb = int(0.12 * fs)
+    tb = np.arange(nb + s.latency_samples) / fs
+    xb = 4 * np.sin(2 * np.pi * 1000 * tb) * ((tb > 10e-3) & (tb < 30e-3))
+    rb = aligned(s, xb, record=("out", "vgk"))
+    vg = rb["_internal"]["vgk"]
+    ti = (np.arange(len(vg)) - s.rs.up_delay_internal) / s.fs   # Vgk is seen after the interpolator only
+    keep = (ti >= 0) & (ti < nb / fs)
+    return burst_metrics(ti[keep], vg[keep]), s.iteration_stats()
+
+
 def run(T=0.5, quality="standard", filt="fir", triode_math="libm", fs=FS, measure_cpu=False):
     """Existing analog-reference criteria at base rate fs; process timing is opt-in."""
     st = Stage(fs, quality=quality, filt=filt, triode_math=triode_math)
@@ -183,17 +197,7 @@ def run(T=0.5, quality="standard", filt="fir", triode_math="libm", fs=FS, measur
             rows["thd_dk_pct"] = out["sine"][a]["thd_pct"]
             o["harm"][a] = rows
 
-    s = Stage(fs, quality=quality, filt=filt, triode_math=triode_math)
-    nb = int(0.12 * fs)
-    tb = np.arange(nb + s.latency_samples) / fs
-    xb = 4 * np.sin(2 * np.pi * 1000 * tb) * ((tb > 10e-3) & (tb < 30e-3))
-    rb = aligned(s, xb, record=("out", "vgk"))
-    vg = rb["_internal"]["vgk"]
-    ti = (np.arange(len(vg)) - s.rs.up_delay_internal) / s.fs   # Vgk is seen after the interpolator only
-    keep = (ti >= 0) & (ti < nb / fs)
-    vg, ti = vg[keep], ti[keep]
-    out["burst"] = burst_metrics(ti, vg)
-    its["burst"] = s.iteration_stats()
+    out["burst"], its["burst"] = burst(quality, filt, triode_math, fs)
     for mname, r in R.items():
         out["vs"][mname]["burst"] = burst_compare(out["burst"], r["burst"])
     out["iterations"] = its

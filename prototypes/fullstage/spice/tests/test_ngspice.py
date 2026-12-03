@@ -130,6 +130,29 @@ def test_12ax7_calls_have_a_wall_clock_limit(tmp_path, monkeypatch):
     assert not [f for f in os.listdir(R.HERE) if f.startswith("_gen_") and tmp_path.name in f]
 
 
+
+def test_failure_message():
+    """#174: a failed call's message names the exit status or the killing signal, and quotes the end of its log."""
+    assert N.status(1) == "exit 1" and N.status(-signal.SIGKILL) == "killed by SIGKILL"
+    assert N.status(-200) == "killed by signal 200"
+    log = "".join(f"l{i}\n" for i in range(50))
+    msg = N.failure("burst (dz)", 1, log, "out/dz_burst_log.txt")
+    assert msg.startswith("ngspice failed on burst (dz): exit 1, see out/dz_burst_log.txt; the end of its log:\n")
+    assert msg.split("\n")[1:] == [f"  | l{i}" for i in range(30, 50)]
+    assert N.failure("main (dz)", -9, "", "x").endswith("killed by SIGKILL, see x; the end of its log:\n  | (empty)")
+    assert len(N.failure("x", 1, "y" * 10**6, "x")) < N.LOG_TAIL_CHARS + 200      # one huge line is capped
+
+
+def test_12ax7_failed_call_reports_its_status_and_log_tail(tmp_path, monkeypatch):
+    """#174, for the 12AX7 runner: its RuntimeError carries the exit status and the end of the log."""
+    fake = tmp_path / "ngspice"
+    fake.write_text('#!/bin/sh\necho "first"\necho "stand-in error" >&2\nexit 2\n')
+    fake.chmod(0o755)
+    monkeypatch.setattr(R, "NGSPICE", str(fake))
+    with pytest.raises(RuntimeError, match="ngspice failed on main") as e:
+        R.run("dz", out=str(tmp_path / "out"), write=False)
+    assert ": exit 2, see " in str(e.value) and str(e.value).endswith("\n  | first\n  | stand-in error")
+
 # PR #173 review: detection without PATH, one resolved executable for every use, cleanup on interruption.
 
 ROOT = os.path.dirname(os.path.dirname(HERE))
