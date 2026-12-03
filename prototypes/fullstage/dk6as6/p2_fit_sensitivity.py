@@ -14,6 +14,7 @@ meter reading. Per set and bias (BIASES):
            Vg3k both fall by vk). P2's gain is their small difference.
   tones    1 kHz sines at DRIVES V peak: H1 (V peak) and H2-H5 (dBc), harmonics as modes.py (0.5 s, the last 100 cycles)
   doubling the lowest drive on DRIVES with H2 >= H1 (None if none)
+like_quality() names the sets that fit the g3 region at least as well as #55 (the spreads RESULTS.md quotes).
 Run: python -m dk6as6.p2_fit_sensitivity [--workers N]   (from prototypes/fullstage; ~10 min at 3 workers)
      -> dk6as6/p2_fit_sensitivity.json
 """
@@ -71,20 +72,33 @@ def paths(st):
                 g1_term=gm[0] * (1.0 - a), cathode_term=-(gm[1] + gm[2]) * a)
 
 
+def tone(p, bias, drive):
+    """A 1 kHz sine of `drive` V peak (T s, from rest) through the P2 stage with parameters p at `bias` mA: H1 (V
+    peak), H2-H5 (dBc, the last 100 cycles, as modes.py) and the Newton non-convergence count."""
+    s = stage(p, bias)
+    t = np.arange(int(T * FS) + s.latency_samples) / FS
+    r = aligned(s, drive * np.sin(2 * np.pi * 1000 * t))
+    hh = harmonics(r["out"], FS, 1000.0, 100)
+    return dict(H1_V_peak=float(hh[0]), H_dBc=db_rel(hh)[1:5].tolist(), nonconverged=int(s.nonconv))
+
+
+def like_quality():
+    """The sets that fit the g3 cut-off region at least as well as #55 (g3_refit.json errors, region_all RMS log <=
+    #55's): #55 and the whole-region refits. #51 (0.213) and p2_window (0.356) are not; p2_window trades the region
+    for P2's window, so what it shows is a window-fit sensitivity, not an ambiguity among equally good fits."""
+    e = json.load(open(G3_REFIT))["errors"]
+    ref = e["dual_control_55"]["region_all"]["rms_log"]
+    return [n for n in param_sets() if e[n]["region_all"]["rms_log"] <= ref]
+
+
 def point(name, p, bias):
     st = stage(p, bias)
     h, = linear.analog_response(st, [1000.0])
     d = st.dc
     out = dict(set=name, bias_ma=bias, rk=float(st.rk), va=float(d["nodes"]["a"]), vk=float(d["nodes"]["k"]),
                ip=float(d["ip"]), ig2=float(d["ig2"]), gain_1k_db=float(20 * np.log10(abs(h))),
-               phase_1k_deg=float(np.degrees(np.angle(h))), paths=paths(st), tones={})
-    for drive in DRIVES:
-        s = stage(p, bias)
-        t = np.arange(int(T * FS) + s.latency_samples) / FS
-        r = aligned(s, drive * np.sin(2 * np.pi * 1000 * t))
-        hh = harmonics(r["out"], FS, 1000.0, 100)
-        out["tones"][str(drive)] = dict(H1_V_peak=float(hh[0]), H_dBc=db_rel(hh)[1:5].tolist(),
-                                        nonconverged=int(s.nonconv))
+               phase_1k_deg=float(np.degrees(np.angle(h))), paths=paths(st),
+               tones={str(drive): tone(p, bias, drive) for drive in DRIVES})
     out["doubling_from_drive"] = next((x for x in DRIVES if out["tones"][str(x)]["H_dBc"][0] >= 0.0), None)
     return out
 

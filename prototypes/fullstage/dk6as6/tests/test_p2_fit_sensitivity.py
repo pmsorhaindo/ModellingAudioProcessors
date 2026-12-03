@@ -13,7 +13,7 @@ from dk6as6 import linear  # noqa: E402
 
 R = json.load(open(os.path.join(S.HERE, "p2_fit_sensitivity.json")))
 MODES = json.load(open(os.path.join(S.HERE, "modes.json")))
-WHOLE_REGION = ("refit_51", "dual_control_55", "g3_refit", "per_curve", "with_gm", "cathode_free")
+WHOLE_REGION = ("refit_51", "dual_control_55", "g3_refit", "per_curve", "with_gm", "cathode_free")   # all but p2_window
 
 
 def pt(name, bias):
@@ -68,18 +68,39 @@ def test_p2_is_a_small_difference_of_two_paths():
             assert -0.4 < net < 0 and abs(p["phase_1k_deg"]) < 1, (p["set"], p["bias_ma"])
 
 
-def test_the_sheets_do_not_settle_p2():
-    """Across the sets the 1 kHz small-signal gain spreads by >= 6.5 dB at every current [7.0-21.7 dB], >= 4 dB among
-    the whole-region fits alone [4.3-6.2 dB], and H2 - H1 at 2 V by >= 6 dB [6.7-32.1 dB; whole-region 4.4-6.8 dB].
+def test_the_tested_fits_do_not_settle_p2():
+    """Among the like-quality sets (S.like_quality(): #55 and the four whole-region refits, region RMS log <= #55's
+    0.163) the 1 kHz small-signal gain spreads by >= 3 dB at every current [3.17-4.87 dB] and H2 - H1 at 2 V by
+    >= 3.4 dB [3.46-6.07 dB]; at 0.15-0.25 mA some of them double at 2 V and some do not; none inverts. Over all seven
+    sets (with #51, 0.213, and the window-only fit, 0.356) the spreads are wider [gain 7.0-21.7 dB, H2 6.7-32.1 dB].
     #51 never doubles at 2 V; #55 does from 0.15 mA. Every set doubles (H2 >= H1) by 4 V at every current, with no
-    Newton failure."""
+    Newton failure. These are the tested fits: they do not show that no possible fit could settle P2."""
+    like = S.like_quality()
+    assert like == ["dual_control_55", "g3_refit", "per_curve", "with_gm", "cathode_free"]
     for b in S.BIASES:
-        g = [pt(n, b)["gain_1k_db"] for n in R["params"]]
-        gw = [pt(n, b)["gain_1k_db"] for n in WHOLE_REGION]
-        h2 = [pt(n, b)["tones"]["2.0"]["H_dBc"][0] for n in R["params"]]
-        assert max(g) - min(g) >= 6.5 and max(gw) - min(gw) >= 4.0 and max(h2) - min(h2) >= 6.0, b
+        g = [pt(n, b)["gain_1k_db"] for n in like]
+        h2 = [pt(n, b)["tones"]["2.0"]["H_dBc"][0] for n in like]
+        assert 3.0 <= max(g) - min(g) <= 5.0 and 3.4 <= max(h2) - min(h2) <= 6.2, b
+        assert all(abs(pt(n, b)["phase_1k_deg"]) < 1 for n in like)
+        if b in (0.15, 0.2, 0.25):
+            assert max(h2) >= 0 > min(h2), b
+        ga = [pt(n, b)["gain_1k_db"] for n in R["params"]]
+        ha = [pt(n, b)["tones"]["2.0"]["H_dBc"][0] for n in R["params"]]
+        assert max(ga) - min(ga) >= 6.5 and max(ha) - min(ha) >= 6.0, b
         assert pt("refit_51", b)["tones"]["2.0"]["H_dBc"][0] < 0
         assert (pt("dual_control_55", b)["tones"]["2.0"]["H_dBc"][0] >= 0) == (b >= 0.15)
     for p in R["points"]:
         assert p["doubling_from_drive"] is not None and p["doubling_from_drive"] <= 4.0, (p["set"], p["bias_ma"])
         assert all(t["nonconverged"] == 0 for t in p["tones"].values())
+
+
+@pytest.mark.parametrize("name", ["g3_refit", "with_gm"])
+def test_2v_tone_reproduces_live(name):
+    """The nonlinear measurement, rerun (~5 s each): the 2 V, 1 kHz tone at 0.25 mA with two refits that straddle the
+    doubling threshold there [g3_refit H2 +1.02 dBc, with_gm -1.22 dBc]. H1, H2-H5 and convergence against the record
+    (1e-3 dB / 1e-6 relative: cross-platform rounding only; on macOS it reproduces bit for bit)."""
+    t, r = S.tone(R["params"][name], 0.25, 2.0), pt(name, 0.25)["tones"]["2.0"]
+    assert t["nonconverged"] == 0 == r["nonconverged"]
+    assert t["H1_V_peak"] == pytest.approx(r["H1_V_peak"], rel=1e-6)
+    assert np.allclose(t["H_dBc"], r["H_dBc"], rtol=0, atol=1e-3), (t["H_dBc"], r["H_dBc"])
+    assert (t["H_dBc"][0] >= 0) == (name == "g3_refit")

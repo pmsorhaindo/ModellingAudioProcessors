@@ -17,6 +17,12 @@ E = R["errors"]
 FITS = ("g3_refit", "per_curve", "with_gm", "p2_window", "cathode_free")
 
 
+@pytest.fixture(scope="module")
+def live():
+    """g3_refit.run() rerun once for this module (~10 s): every refit, error and gm ratio recomputed."""
+    return json.loads(json.dumps(G.run()))
+
+
 def test_shares_the_fit_and_heldout_definitions():
     """Same residual offset, gm offset and step, low-current band and #55 bounds as fit.py / heldout.py."""
     assert (G.I0, G.LOW) == (fit.I0, tuple(x * 1e3 for x in fit.LOW))
@@ -46,14 +52,14 @@ def test_ic3_data_lie_only_at_positive_g3():
     assert ic3 and sorted({r["Ec3_V"] for r in ic3}) == [0.5, 1.0, 2.0]
 
 
-def test_refit_reproduces():
+def test_refit_reproduces(live):
     """g3_refit.run() reproduces the committed record (refits ~10 s): parameters, restarts and every error.
     Tolerances: an earlier import of fit.py in the same session rewrites fit_results.json, whose last digits are
     platform-dependent (#55's MU moves by 6e-8 relative between macOS and Linux). Perturbing every held #55
     parameter by up to 1e-7 relative moves the refits' parameters by <= 2.3e-3 (with_gm's RI, a weakly determined
     direction; the others <= 2.2e-4), their errors by <= 1.8e-4 and their costs by <= 1.1e-6 (measured for #123).
     So: parameters to 5e-3, errors to 1e-3 (the README quotes 3-4 figures), costs to 5e-6."""
-    new = json.loads(json.dumps(G.run()))
+    new = live
     for n in FITS:
         a, b = new["fits"][n], R["fits"][n]
         assert a["free"] == b["free"] and a["params_at_bound"] == b["params_at_bound"]
@@ -66,6 +72,22 @@ def test_refit_reproduces():
         for name, st in sub.items():
             for k, v in st.items():
                 assert new["errors"][s][name][k] == pytest.approx(v, rel=1e-3, abs=1e-6), (s, name, k)
+
+
+def test_gm_ratio_reproduces_live(live):
+    """The decisive gm3/gm1 table at Ec1 = -4 V, recomputed: the sheet baseline (interpolated from data/, no fitted
+    parameter) exactly, every model row to 1e-4 relative (perturbing the held #55 parameters by up to 1e-7 moves them
+    by <= 7.3e-6, measured for #123). Also the finding quoted from it, on the live values."""
+    q, r = live["gm3_over_gm1_at_Ec1_m4V"], R["gm3_over_gm1_at_Ec1_m4V"]
+    assert set(q) == set(r) and all(set(q[s]) == set(r[s]) for s in r)
+    for s in r:
+        for e in r[s]:
+            for k, v in r[s][e].items():
+                assert q[s][e][k] == pytest.approx(v, rel=1e-12 if s == "sheet" else 1e-4), (s, e, k)
+    pts = ("Ec3_-4", "Ec3_-4.5", "Ec3_-5")
+    sheet = np.array([q["sheet"][e]["ratio"] for e in pts])
+    for s in ("refit_51", "dual_control_55", "g3_refit", "per_curve", "with_gm", "cathode_free"):
+        assert np.all(np.array([q[s][e]["ratio"] for e in pts]) >= 1.4 * sheet), s
 
 
 def test_refit_holds_the_rest_at_55_and_converges():
