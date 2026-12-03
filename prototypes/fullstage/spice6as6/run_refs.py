@@ -42,7 +42,8 @@ Usage: python spice6as6/run_refs.py [dual] [r51] [dual:0.25] [dual/T] [dual/P2:0
        python spice6as6/run_refs.py --convergence-step [dual/T:0.25]  (the weaker time-step-only check, STEP_ONLY;
        STEP_ONLY_CASES if none given; -> convergence_<tag>_<bias>mA_step.json, #125)
        python spice6as6/run_refs.py --analyse-only [cases]  (re-analyse the published runs in out/; no ngspice)
-       python spice6as6/run_refs.py --clean [out] [out_tight]  (remove killed / superseded runs' leftovers, #130)
+       python spice6as6/run_refs.py --clean [out] [out_tight] [out_step]  (remove killed / superseded runs'
+       leftovers, #130)
 Publication of the raw output (staging, run directories, the .current pointer, locks, pinned readers, atomic JSON
 writes, --clean): spice/publish.py, shared with spice/run_refs.py (#130). Its locks are fcntl.flock: POSIX only
 (macOS, Linux; keep out/ on a local disk), see its docstring.
@@ -600,20 +601,38 @@ TIGHT = dict(SOLVER, reltol=SOLVER["reltol"] / 10, abstol=SOLVER["abstol"] / 10,
 # convergence_<tag>_<bias>mA_step.json (variant "step"), never full TIGHT.
 STEP_ONLY = TIGHT_12AX7["step"]
 STEP_ONLY_CASES = (("T", 0.1), ("T", 0.25), ("T", 0.35))
-VARIANTS = {"tight": TIGHT, "step": STEP_ONLY}
-CHECK = {"step": "time step only: SOLVER tolerances, half the time step (spice/run_refs.TIGHT['step']); NOT full "
-                 "TIGHT, which aborts at its first time steps here (#125)"}
+# Each convergence check (PR #176 review): its solver; its own raw-output directory, so that one check's publication
+# never replaces or prunes another's run of the same case (both publish under the case name); the dual (mode, bias)
+# cases it may run (None: any), refused before ngspice starts (check_variant); and, for a non-TIGHT check, the "check"
+# text its records carry.
+VARIANTS = {"tight": dict(solver=TIGHT, out="out_tight", cases=None),
+            "step": dict(solver=STEP_ONLY, out="out_step", cases=STEP_ONLY_CASES,
+                         check="time step only: SOLVER tolerances, half the time step (spice/run_refs.TIGHT['step']); "
+                               "NOT full TIGHT, which aborts at its first time steps here (#125)")}
+
+
+def check_variant(model, bias, mode, variant):
+    """ValueError unless convergence check `variant` may run `model` / `mode` / `bias` (VARIANTS[variant]["cases"]):
+    the step-only check exists only where full TIGHT aborts (STEP_ONLY_CASES), and its record says so."""
+    if variant not in VARIANTS:
+        raise ValueError(f"unknown convergence check {variant!r}, expected one of {sorted(VARIANTS)}")
+    allowed = VARIANTS[variant]["cases"]
+    if allowed is not None and (model != "dual" or (mode, bias) not in allowed):
+        raise ValueError(f"the {variant!r} check is only for dual {sorted(allowed)}, not {model} {mode} {bias:g} mA")
 
 
 def convergence(model="dual", bias=BIAS_MA, mode=MODE, variant="tight"):
     """Rerun `model` wired as `mode` at `bias` with VARIANTS[variant] (TIGHT, or STEP_ONLY: #125) (not written) and
     compare it with the committed reference; writes convergence_file(model, bias, mode, variant). H2-H5 differences
-    are in dB, the rest relative. A non-TIGHT record says what it checked (variant, CHECK)."""
-    solver = VARIANTS[variant]
-    b = run(model, bias, solver=solver, out="out_tight", write=False, mode=mode)
+    are in dB, the rest relative. A non-TIGHT record says what it checked (variant, VARIANTS' "check"). Refuses a case
+    the variant does not cover before anything runs (check_variant); each variant publishes into its own out."""
+    check_variant(model, bias, mode, variant)
+    v = VARIANTS[variant]
+    solver = v["solver"]
+    b = run(model, bias, solver=solver, out=v["out"], write=False, mode=mode)
     a = json.load(open(ref_file(model, bias, mode)))
     d = dict(model=model, bias_ma=bias, solver=solver, **({} if mode == "P1" else dict(mode=mode)),
-             **({} if variant == "tight" else dict(variant=variant, check=CHECK[variant])),
+             **({} if variant == "tight" else dict(variant=variant, check=v["check"])),
              op_rel={k: abs(b["op"][k] / a["op"][k] - 1) for k in ("va", "vk", "ia", "ig2")},
              ac_max_db=float(np.max(np.abs(np.array(b["ac"]["db"]) - np.array(a["ac"]["db"])))),
              harm_db={x: {f"H{h + 1}": dict(ref_dBc=a["sine"][x]["H_dBc"][h],
@@ -735,7 +754,10 @@ if __name__ == "__main__":
             print(json.dumps(convergence(mdl, bias, md), indent=1))
         sys.exit(0)
     if sys.argv[1:2] == ["--convergence-step"]:   # #125: the time-step-only check (STEP_ONLY), STEP_ONLY_CASES if none
-        for mdl, md, bias in cases(sys.argv[2:]) if sys.argv[2:] else [("dual", m, b) for m, b in STEP_ONLY_CASES]:
+        todo = cases(sys.argv[2:]) if sys.argv[2:] else [("dual", m, b) for m, b in STEP_ONLY_CASES]
+        for mdl, md, bias in todo:      # every case checked before the first ngspice run
+            check_variant(mdl, bias, md, "step")
+        for mdl, md, bias in todo:
             print(json.dumps(convergence(mdl, bias, md, "step"), indent=1))
         sys.exit(0)
     if sys.argv[1:2] == ["--rescore-convergence"]:   # --rescore-convergence DIR case ... (#124; no ngspice)
@@ -745,8 +767,8 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--write-netlist"]:
         print("wrote", *write_netlist())
         sys.exit(0)
-    if sys.argv[1:2] == ["--clean"]:   # --clean [out ...] (default out and out_tight, #130)
-        for d in sys.argv[2:] or ["out", "out_tight"]:
+    if sys.argv[1:2] == ["--clean"]:   # --clean [out ...] (default out and every check's out, #130)
+        for d in sys.argv[2:] or ["out"] + [v["out"] for v in VARIANTS.values()]:
             P.output_dir(HERE, d)      # ValueError unless d is inside spice6as6/
             for p in clean(d):
                 print("removed", os.path.relpath(p, HERE))
