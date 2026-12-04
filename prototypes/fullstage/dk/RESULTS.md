@@ -588,8 +588,9 @@ the 44.1 kHz-family records were re-rendered with an exact one-period mean; the 
   comparisons, which were still in the pre-#124 format:
   - shift 0.0556 % → 0.0016 % (r51) and 0.0557 % → 0.0016 % (dual);
   - the tail τ, untested before (the padded crossing), now 6.9e-5 (r51) and 2.7e-6 (dual).
-  Whether to regenerate it with k140, like the other shipped-FIR records listed under #134 in `dk6as6/RESULTS.md`, is
-  #170.
+  #170 then regenerated it with k140 (the stage default), which it now records; the figures above are the
+  shipped-FIR record's. The new record and the cause, bounded to the commit, are in `dk6as6/RESULTS.md`, "#51 vs #55
+  valve fit".
 
 **12AX7 TIGHT convergence (rescored after Michael authorised the reruns, PR #172).** The burst column of the
 `spice/RESULTS.md` v3 convergence check had no record or trace. Its three TIGHT variants were rerun as burst-only

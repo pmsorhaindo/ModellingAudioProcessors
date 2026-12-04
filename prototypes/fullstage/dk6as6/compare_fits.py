@@ -8,11 +8,15 @@ For each: the operating point, the 1 kHz small-signal gain, and H2-H5 (dBc) and 
 spice/run_refs.AMPS. Each DK run is checked against its own same-model ngspice reference with dk/validate.CRIT
 (validate.run(model=...)), so the difference between the columns is the fits', not the method's.
 Run: python -m dk6as6.compare_fits   (from prototypes/fullstage). Writes dk6as6/fit_comparison.json.
-The committed fit_comparison.json predates #134: it was made with the "shipped" FIR (dk6as6/validate.FIR = "shipped"
-reproduces every one of its numbers), not today's k140 default.
---rescore (#167): rerun it as it was made (shipped FIR) and rewrite only each model's burst comparison with today's
-dk/validate.burst_compare, after checking that every other field, the burst's traj_rel and its straddle shift (the
-committed min_rel, pre-#167) reproduce exactly (rescore()).
+The record names the resampler it was made with ("fir"; #170). The committed one is the stage default, k140 (#134):
+before #170 it was a shipped-FIR record from #102 (the default then), and the switch of the default to k140
+(9a3a62a, #134) is the only change that moved its numbers since.
+tests/test_compare_fits.py checks the record without a rerun: its "fir" is the stage default, and its dual column is
+entry() of the committed validation run it shares (results.json, P1 0.45 mA standard), so a change to the stage, a
+criterion's metric or this schema that reruns results.json flags it.
+--rescore (#167): rerun it with its recorded FIR and rewrite only each model's burst comparison with today's
+dk/validate.burst_compare, after checking that every other field, the burst's traj_rel and its straddle shift
+reproduce exactly (rescore()).
 """
 import json
 import os
@@ -25,21 +29,26 @@ from dk6as6 import validate as V  # noqa: E402 -- after the sys.path setup
 LABEL = {"r51": "#51 refit_51", "dual": "#55 dual_control"}
 
 
+def entry(m, r):
+    """Model m's block of the record from its validate.run result r (an in-memory run, or a stored one whose sine and
+    harm keys are the AMPS)."""
+    return dict(label=LABEL[m], params=r["params"], op=r["op"], ac_gain_1k_db=r["ac_gain_1k_db"],
+                harmonics={a: dict(zip(("H2", "H3", "H4", "H5"), r["sine"][a]["H_dBc"][1:5]),
+                                   thd_pct=r["sine"][a]["thd_pct"],
+                                   H1_peak_V=r["sine"][a]["H_peak_V"][0]) for a in AMPS},
+                vs_own_reference=dict(passed=r["passed"], op_rel=r["vs"][m]["op_rel"],
+                                      ac_maxdev_db_chain=r["vs"][m]["ac_maxdev_db_chain"],
+                                      harm_maxdev_db_tested=max(abs(h["dev_db"]) for a in AMPS
+                                                                for h in r["vs"][m]["harm"][a].values()
+                                                                if isinstance(h, dict) and h["tested"]),
+                                      burst=r["vs"][m]["burst"]))
+
+
 def compare(quality="standard"):
     runs = {m: V.run(quality=quality, model=m) for m in ("r51", "dual")}
-    out = dict(quality=quality, oversampling=runs["dual"]["oversampling"], amps_V_peak=AMPS, models={})
-    for m, r in runs.items():
-        out["models"][m] = dict(
-            label=LABEL[m], params=r["params"], op=r["op"], ac_gain_1k_db=r["ac_gain_1k_db"],
-            harmonics={a: dict(zip(("H2", "H3", "H4", "H5"), r["sine"][a]["H_dBc"][1:5]),
-                               thd_pct=r["sine"][a]["thd_pct"],
-                               H1_peak_V=r["sine"][a]["H_peak_V"][0]) for a in AMPS},
-            vs_own_reference=dict(passed=r["passed"], op_rel=r["vs"][m]["op_rel"],
-                                  ac_maxdev_db_chain=r["vs"][m]["ac_maxdev_db_chain"],
-                                  harm_maxdev_db_tested=max(abs(h["dev_db"]) for a in AMPS
-                                                            for h in r["vs"][m]["harm"][a].values()
-                                                            if isinstance(h, dict) and h["tested"]),
-                                  burst=r["vs"][m]["burst"]))
+    assert runs["r51"]["fir"] == runs["dual"]["fir"]
+    out = dict(quality=quality, oversampling=runs["dual"]["oversampling"], fir=runs["dual"]["fir"], amps_V_peak=AMPS,
+               models={m: entry(m, r) for m, r in runs.items()})
     a, b = out["models"]["dual"]["harmonics"], out["models"]["r51"]["harmonics"]
     out["difference_55_minus_51"] = {x: {k: a[x][k] - b[x][k] for k in ("H2", "H3", "H4", "H5")} |
                                      dict(thd_ratio=a[x]["thd_pct"] / b[x]["thd_pct"]) for x in AMPS}
@@ -57,14 +66,11 @@ def table(c):
     return "\n".join(rows)
 
 
-RECORD_FIR = "shipped"      # the design fit_comparison.json was made with (before #134)
-
-
 def rescore(path=os.path.join(HERE, "fit_comparison.json")):
     """#167: rescore the committed record's burst comparisons (see the module docstring). ValueError, and nothing
     written, if the rerun does not reproduce it. Returns {model: (min_rel before, after)}."""
     rec = json.load(open(path))
-    fir, V.FIR = V.FIR, RECORD_FIR
+    fir, V.FIR = V.FIR, rec["fir"]
     try:
         new = json.loads(json.dumps(compare(rec["quality"]), default=float))
     finally:
@@ -79,11 +85,11 @@ def rescore(path=os.path.join(HERE, "fit_comparison.json")):
                 and nb["straddle_min_rel"] == ob.get("straddle_min_rel", ob["min_rel"])
                 and nb["traj_rel"] == ob["traj_rel"])
         if not same:
-            raise ValueError(f"{path}: {m} does not reproduce with the {RECORD_FIR} FIR")
+            raise ValueError(f"{path}: {m} does not reproduce with the {rec['fir']} FIR")
         rep[m] = (ob["min_rel"], nb["min_rel"])
         o["vs_own_reference"]["burst"] = nb
     if json.dumps(dict(rec, models=None)) != json.dumps(dict(new, models=None)):
-        raise ValueError(f"{path}: does not reproduce with the {RECORD_FIR} FIR")
+        raise ValueError(f"{path}: does not reproduce with the {rec['fir']} FIR")
     json.dump(rec, open(path, "w"), indent=1, default=float)
     return rep
 
