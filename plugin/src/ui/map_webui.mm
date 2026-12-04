@@ -287,7 +287,7 @@ void WebEditor::Impl::tick() {
 }
 
 void WebEditor::Impl::native_press() {
-    if (native_down || page_drag) GYRE_LOG("press while %s: the last release was lost; drag ended",
+    if (native_down || page_drag) GYRE_LOG("press while %{public}s: the last release was lost; drag ended",
                                            native_down ? "pressed" : "dragging");
     native_down = true;
     page_drag = false;

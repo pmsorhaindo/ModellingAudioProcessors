@@ -15,7 +15,7 @@ forwarded to the host, the keys the page itself saw, `document.hasFocus()`, the 
 
 ## DAW result: Ableton Live 12 (observed by Nina, not by the agent)
 
-Nina (Ohm's Ableton operator) ran the checklist below in Ableton Live 12 on a MacBook Air, AU and VST 3, driving it by
+Nina (Ohm's Ableton operator) ran the checklist below in Ableton Live 12 on the target Mac, AU and VST 3, driving it by
 keyboard and mouse, before 2 Dec 2026. As she reported it:
 
 | host | format | result in mode 3 | notes |
@@ -152,9 +152,9 @@ frameworks without Michael's decision.
 
 ## Phase 2 smoke in Live 12: result of 3 Dec 2026 (observed by Nina, not by the agent)
 
-Nina ran P1–P9 below in Live 12 on Michael's MacBook Air, focus mode 3, AU (build SHA 971ac37c…) and VST 3
+Nina ran P1–P9 below in Live 12 on the target Mac (Apple silicon), focus mode 3, AU (build SHA 971ac37c…) and VST 3
 (fc03900a…, the Phase 2 build of `95630a6`), driving both by keyboard and mouse (`cliclick` and posted key events).
-Screenshots: `~/Desktop/nina/gyre-focus/phase2/` on that Mac.
+Screenshots are kept by the tester on that Mac (not in the repository).
 
 | # | AU | VST 3 | notes |
 |---|---|---|---|
@@ -199,7 +199,7 @@ itself):**
 **Re-test (needed before the hold on #149 is released): P3 and P4 in both formats**, the same scripts as before. Capture
 the editor's log while doing so:
 ```
-/usr/bin/log stream --predicate 'subsystem == "local.map.gyre"' --style compact > ~/Desktop/nina/gyre-focus/gyre-p3p4.log
+/usr/bin/log stream --predicate 'subsystem == "local.map.gyre"' --style compact > gyre-p3p4.log
 ```
 A healthy run logs gesture begin / end pairs and nothing else. A line such as "release (app) ends the page's drag",
 "release (button up (hardware))" or "press while dragging" means the host lost a release and the editor recovered it.
@@ -207,9 +207,11 @@ If P3 or P4 still fails, that log says which path it took.
 
 ## Phase 2 smoke in Live 12 (the checklist)
 
-The Phase 1 run above covered the spike page. The v0.1 editor (Phase 2) has only been exercised in the synthetic host
-(`map_ui_test`). Before #105's v0.1 acceptance ("usable at HiDPI on Michael's Mac in Ableton") can be claimed, someone
-has to run this on that Mac, in Live 12, AU and VST 3. Install as in the checklist above (`plugin/install.sh`).
+The checklist for the v0.1 editor (Phase 2), run in Live 12 on the target Mac, AU and VST 3; install as in the
+checklist above (`plugin/install.sh`). **Status:** run once on 3 Dec 2026 (the result section above): P1, P2 and P5–P9
+passed in both formats; P3 (AU) and the P4 drag variant (both formats) failed and were fixed afterwards. P3 and P4 must
+be re-run in both formats on the fixed build, with the log captured, before #105's v0.1 acceptance ("usable at HiDPI on
+Michael's Mac in Ableton") can be claimed. P6's audible-click part has not been checked yet.
 
 | # | check | AU | VST 3 |
 |---|---|---|---|

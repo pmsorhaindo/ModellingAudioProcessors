@@ -831,7 +831,7 @@
     nativePress(id) { press.id = id; press.down = true; endActiveDrag("next press (its release was lost)"); },
     nativeRelease() { press.down = false; endActiveDrag("native release (WebKit had not ended it)"); },
     // for tests and the inspector
-    state: S, param: id => S.norm[id], setView, plain, metersLive,
+    state: S, param: id => S.norm[id], setView, plain, metersLive, dragging: () => !!activeDrag,
   };
 
   // ---- start ----------------------------------------------------------------------------------------------------------

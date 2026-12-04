@@ -487,18 +487,7 @@ struct Window {
 void show_view(WKWebView* wk, const char* view);
 void click_sel(NSWindow* win, WKWebView* wk, const std::string& sel) { click(win, element_point(wk, sel.c_str())); }
 
-/* An event through the app's own queue, as a real one arrives: posted, then dequeued and dispatched by NSApp. NSEvent
- * local monitors see it there (a host can route a mouse-up anywhere; the editor's monitor must still see it). */
-void app_event(NSEvent* e) {
-    [NSApp postEvent:e atStart:NO];
-    for (int i = 0; i < 50; ++i) {
-        NSEvent* ev = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]
-                                            inMode:NSDefaultRunLoopMode dequeue:YES];
-        if (!ev) break;
-        [NSApp sendEvent:ev];
-    }
-    spin(0.2);
-}
+
 NSEvent* mouse_event(NSWindow* w, NSEventType type, NSPoint p) {
     return [NSEvent mouseEventWithType:type location:p modifierFlags:0 timestamp:(g_t += 0.05)
                           windowNumber:[w windowNumber] context:nil eventNumber:g_evn++ clickCount:1
@@ -539,7 +528,14 @@ void smoke_p3_p4_checks(Window& w, WKWebView* wk, Probe& probe) {
                   drive_text(wk).c_str(), probe.norm(kDrive));
     check(dragged > 0.2 && shown && std::abs(probe.norm(kDrive) - 0.125) < kTol && drive_text(wk) == norm_text(0.125), buf);
 
-    // the same with the drag's mouse-up lost (never reaches the web view; the host gets it elsewhere in its app)
+    // the same with the drag's mouse-up lost (never reaches the web view; the host routes it elsewhere in its app).
+    // Timed so that the release arrives well inside the 250 ms hardware fallback, and checked right before and right
+    // after it: the app-wide monitor, not the fallback, is what ends the drag here (PR #149 review round 3).
+    NSWindow* other = [[NSWindow alloc] initWithContentRect:NSMakeRect(60, 60, 200, 100) styleMask:NSWindowStyleMaskTitled
+                                                    backing:NSBackingStoreBuffered defer:NO];
+    [other setReleasedWhenClosed:NO];
+    [other orderFrontRegardless];
+    [w.win makeKeyWindow];
     probe.reset({kDrive, kBypass});
     const NSPoint k = element_point(wk, kDriveSel);
     mouse(w.win, NSEventTypeLeftMouseDown, k);
@@ -548,15 +544,22 @@ void smoke_p3_p4_checks(Window& w, WKWebView* wk, Probe& probe) {
         mouse(w.win, NSEventTypeLeftMouseDragged, NSMakePoint(k.x, k.y + 5.0 * i));
         spin(0.03);
     }
-    spin(0.2);
-    const double mid = probe.norm(kDrive);
-    for (int kk = 0; kk < 2; ++kk) key(w.win, @" ", 49);
+    const double t_last = elapsed();                    // the last mouse event the web view got
+    spin(0.03);
+    const double mid = probe.norm(kDrive);              // the drag moved Drive
     probe.set_norm(kDrive, 0.125);                      // the host undoes while the page still thinks it drags
+    const bool open_before = js(wk, "String(gyre.dragging())") == "true";
+    // the release, dispatched by the app to another of its windows (-[NSApplication sendEvent:], where a host's events
+    // go and where local monitors run)
+    [NSApp sendEvent:mouse_event(other, NSEventTypeLeftMouseUp, NSMakePoint(20, 20))];
+    const bool open_after = js(wk, "String(gyre.dragging())") == "true";
+    const double t_after = elapsed() - t_last;
+    std::snprintf(buf, sizeof buf, "a release routed elsewhere in the app ends the drag through the app-wide monitor "
+                                   "(open just before: %s, after: %s, %.0f ms after the last mouse event, under the 250 ms "
+                                   "hardware fallback)", open_before ? "yes" : "no", open_after ? "yes" : "no",
+                  t_after * 1000.0);
+    check(open_before && !open_after && t_after < 0.25, buf);
     spin(0.2);
-    NSWindow* other = [[NSWindow alloc] initWithContentRect:NSMakeRect(60, 60, 200, 100) styleMask:NSWindowStyleMaskTitled
-                                                    backing:NSBackingStoreBuffered defer:NO];
-    [other setReleasedWhenClosed:NO];
-    app_event(mouse_event(other, NSEventTypeLeftMouseUp, NSMakePoint(20, 20)));   // the release, routed elsewhere
     const bool ended = wait_for([&] { return js(wk, "String(gyre.state && gyre.param(0))") != "" &&
                                              drive_text(wk) == norm_text(0.125); }, 1.5);
     // then the pointer goes far up (the menu bar) and presses there, then back to Power: nothing moves Drive
