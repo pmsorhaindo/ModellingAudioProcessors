@@ -1,23 +1,33 @@
 /* map_vst3.cpp -- VST 3 processor, controller and factory for the DK stages (#22; two valve paths, #114).
  *
- * Thin glue over mapvs::Engine (../map_engine.h): parameters in, audio through, latency out. Generic host UI only
- * (no IPlugView). Built directly against the Steinberg VST 3 SDK (MIT, 3.8.x); no VSTGUI.
+ * Thin glue over mapvs::Engine (../map_engine.h): parameters in, audio through, latency out. The editor is our own
+ * IPlugView around the shared web editor (../ui/map_webui.h, #105). Built directly against the Steinberg VST 3 SDK
+ * (MIT, 3.8.x); no VSTGUI.
  */
 #include "../map_engine.h"
 #include "../map_identity.h"
+#include "../map_meters.h"
 #include "../map_params.h"
+#include "../ui/map_webui.h"
 
 #include "base/source/fstreamer.h"
 #include "pluginterfaces/base/ibstream.h"
 #include "pluginterfaces/vst/ivstparameterchanges.h"
 #include "pluginterfaces/vst/vsttypes.h"
+#include "public.sdk/source/common/pluginview.h"
 #include "public.sdk/source/main/pluginfactory.h"
 #include "public.sdk/source/vst/vstaudioeffect.h"
 #include "public.sdk/source/vst/vsteditcontroller.h"
 #include "public.sdk/source/vst/vstparameters.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
 
 using namespace Steinberg;
 using namespace Steinberg::Vst;
@@ -159,6 +169,7 @@ public:
         const int32 nch = in.numChannels < out.numChannels ? in.numChannels : out.numChannels;
         if (nch < 1 || !in.channelBuffers32 || !out.channelBuffers32) return kResultOk;
         engine_.process(in.channelBuffers32, out.channelBuffers32, int(nch), int(data.numSamples));
+        write_meters(data.outputParameterChanges);
         // channels beyond what the engine handles (none with the arrangements above) stay silent
         for (int32 c = nch; c < out.numChannels; ++c)
             for (int32 i = 0; i < data.numSamples; ++i) out.channelBuffers32[c][i] = 0.0f;
@@ -181,6 +192,42 @@ public:
     }
 
 private:
+    // Audio thread (#105): each new meter window goes to the controller as read-only output parameters, one point
+    // each at offset 0. The engine's snapshot read is lock-free; the queues are the host's (no allocation here).
+    void write_meters(IParameterChanges* outs) {
+        if (!outs) return;
+        Engine::Meters m;
+        if (!engine_.read_meters(m) || m.window == meter_window_) return;
+        meter_window_ = m.window;
+        auto put = [outs](Steinberg::Vst::ParamID id, double v) {
+            int32 qi = 0, pi = 0;
+            if (IParamValueQueue* q = outs->addParameterData(id, qi)) q->addPoint(0, v, pi);
+        };
+        put(kMeterPeakL, encode_level(m.peak[0]));
+        put(kMeterPeakR, encode_level(m.peak[1]));
+        put(kMeterRmsL, encode_level(m.rms[0]));
+        put(kMeterRmsR, encode_level(m.rms[1]));
+        put(kMeterInPeakL, encode_level(m.in_peak[0]));
+        put(kMeterInPeakR, encode_level(m.in_peak[1]));
+        put(kMeterInRmsL, encode_level(m.in_rms[0]));
+        put(kMeterInRmsR, encode_level(m.in_rms[1]));
+        put(kMeterSamples, encode_count(m.samples));
+        put(kMeterIterations, encode_count(m.iterations));
+        put(kMeterMaxIterations, encode_count(std::uint64_t(m.max_iterations < 0 ? 0 : m.max_iterations)));
+        put(kMeterNonconverged, encode_count(m.nonconverged));
+        put(kMeterRestarted, encode_count(m.restarted));
+        put(kMeterOutOfLaw, encode_count(m.out_of_law));
+        put(kMeterRecoveries, encode_count(m.recoveries));
+        put(kMeterNonfiniteIn, encode_count(m.nonfinite_in));
+        put(kMeterNonfiniteOut, encode_count(m.nonfinite_out));
+        put(kMeterState, encode_state(m));
+        put(kMeterBias6, encode_count(std::uint64_t(std::llround(m.bias6 * 1e6))));   // nA, exact
+        put(kMeterLatency, encode_count(std::uint64_t(m.latency < 0 ? 0 : m.latency)));
+        put(kMeterFs, encode_count(std::uint64_t(std::llround(m.fs))));
+        put(kMeterRunning, m.running ? 1.0 : 0.0);
+        put(kMeterWindow, encode_count(m.window));          // a new window number: the editor's timer resends
+    }
+
     // any thread; realtime-safe (atomics only). A NaN / inf value from a host is ignored: it is neither applied nor
     // stored, so it cannot reach the saved state or an integer conversion.
     void apply(Steinberg::Vst::ParamID id, double n) {
@@ -203,6 +250,50 @@ private:
 
     Engine engine_;
     std::atomic<double> norm_[kNumParams]{};
+    std::uint64_t meter_window_ = 0;                    // audio thread
+};
+
+// ---- editor view (main thread) ------------------------------------------------------------------------------------
+
+class Controller;
+
+// The editor's logical size in points (macOS IPlugView coordinates are logical): the user view at 100 %. The page
+// asks for the dev view's size (1200 x 800) and for zooms of 75-200 % itself; a host-driven resize is limited to
+// 75 % of the smaller view up to 200 % of the larger one, and the page scales to fit.
+inline constexpr int kEditorW = 1000, kEditorH = 600;
+inline constexpr int kEditorMinW = 750, kEditorMinH = 450, kEditorMaxW = 2400, kEditorMaxH = 1600;
+
+class EditorView : public CPluginView {
+public:
+    explicit EditorView(Controller* c);
+    ~EditorView() override;
+
+    tresult PLUGIN_API isPlatformTypeSupported(FIDString type) override {
+        return type && std::strcmp(type, kPlatformTypeNSView) == 0 ? kResultTrue : kResultFalse;
+    }
+    tresult PLUGIN_API attached(void* parent, FIDString type) override;
+    tresult PLUGIN_API removed() override;
+    tresult PLUGIN_API canResize() override { return kResultTrue; }
+    tresult PLUGIN_API checkSizeConstraint(ViewRect* r) override {
+        if (!r) return kResultFalse;
+        const int w = std::clamp(int(r->getWidth()), kEditorMinW, kEditorMaxW);
+        const int h = std::clamp(int(r->getHeight()), kEditorMinH, kEditorMaxH);
+        r->right = r->left + w;
+        r->bottom = r->top + h;
+        return kResultTrue;
+    }
+    tresult PLUGIN_API onSize(ViewRect* r) override {
+        const tresult res = CPluginView::onSize(r);
+        if (r && editor_) editor_->set_size(int(r->getWidth()), int(r->getHeight()));
+        return res;
+    }
+    void param_changed(Steinberg::Vst::ParamID id, ParamValue v) {   // any thread (atomics in the editor)
+        if (editor_) editor_->set_param(int(id), v);
+    }
+
+private:
+    IPtr<Controller> ctl_;
+    std::unique_ptr<ui::WebEditor> editor_;
 };
 
 // ---- controller --------------------------------------------------------------------------------------------------
@@ -231,6 +322,14 @@ public:
                                                    kBias6Range.max, kBias6Range.def, 0, ParameterInfo::kCanAutomate));
         add_list(parameters, STR16("6AS6 Mode"), kMode6, kMode6Names, kNumModes6, kMode6Default);
         add_list(parameters, STR16("6AS6 Filter"), kFilter6, kFilter6Names, kNumFilters6, kFilter6Default);
+        // #105: the meters, as read-only hidden output parameters (map_meters.h); not automatable, not in the state
+        for (int i = 0; i < kNumMeterParams; ++i) {
+            String128 t{};
+            const std::string name = "Meter " + std::to_string(i);
+            for (std::size_t k = 0; k < name.size() && k < 127; ++k) t[k] = char16(name[k]);
+            parameters.addParameter(t, nullptr, 0, 0.0, ParameterInfo::kIsReadOnly | ParameterInfo::kIsHidden,
+                                    Steinberg::Vst::ParamID(kMeterParamBase + i));
+        }
         return kResultOk;
     }
 
@@ -244,9 +343,123 @@ public:
     // A NaN / inf value is refused. (The latency does not depend on any parameter: nothing to restart.)
     tresult PLUGIN_API setParamNormalized(Steinberg::Vst::ParamID tag, ParamValue value) override {
         if (!std::isfinite(value)) return kResultFalse;
-        return EditController::setParamNormalized(tag, value);
+        if (tag >= kMeterParamBase && tag < kMeterParamEnd) {   // a meter from the processor: for the editor only
+            meters_[tag - kMeterParamBase].store(value, std::memory_order_relaxed);
+            return EditController::setParamNormalized(tag, value);
+        }
+        const tresult r = EditController::setParamNormalized(tag, value);
+        if (r == kResultOk) {
+            std::lock_guard<std::mutex> lk(views_mu_);  // controller side only, never the audio thread
+            for (EditorView* v : views_) v->param_changed(tag, getParamNormalized(tag));
+        }
+        return r;
     }
+
+    IPlugView* PLUGIN_API createView(FIDString name) override {
+        if (!name || std::strcmp(name, ViewType::kEditor) != 0) return nullptr;
+        return new EditorView(this);
+    }
+
+    // the web editor's edits (main thread): one gesture per begin/end, like a host-drawn control
+    void ui_begin(int id) {
+        if (id >= 0 && id < kNumParams) beginEdit(Steinberg::Vst::ParamID(id));
+    }
+    void ui_perform(int id, double norm) {
+        if (id < 0 || id >= kNumParams) return;
+        setParamNormalized(Steinberg::Vst::ParamID(id), norm);
+        performEdit(Steinberg::Vst::ParamID(id), getParamNormalized(Steinberg::Vst::ParamID(id)));
+    }
+    void ui_end(int id) {
+        if (id >= 0 && id < kNumParams) endEdit(Steinberg::Vst::ParamID(id));
+    }
+    double ui_norm(int id) {
+        return id >= 0 && id < kNumParams ? getParamNormalized(Steinberg::Vst::ParamID(id)) : 0.0;
+    }
+    // the meters, decoded (main thread; the values are relaxed atomics, written by setParamNormalized)
+    bool ui_meters(Meters& m) {
+        auto v = [this](MeterParam p) { return meters_[p - kMeterParamBase].load(std::memory_order_relaxed); };
+        m.window = decode_count(v(kMeterWindow));
+        if (m.window == 0) return false;
+        m.peak[0] = float(decode_level(v(kMeterPeakL)));
+        m.peak[1] = float(decode_level(v(kMeterPeakR)));
+        m.rms[0] = float(decode_level(v(kMeterRmsL)));
+        m.rms[1] = float(decode_level(v(kMeterRmsR)));
+        m.in_peak[0] = float(decode_level(v(kMeterInPeakL)));
+        m.in_peak[1] = float(decode_level(v(kMeterInPeakR)));
+        m.in_rms[0] = float(decode_level(v(kMeterInRmsL)));
+        m.in_rms[1] = float(decode_level(v(kMeterInRmsR)));
+        m.samples = decode_count(v(kMeterSamples));
+        m.iterations = decode_count(v(kMeterIterations));
+        m.max_iterations = std::int32_t(decode_count(v(kMeterMaxIterations)));
+        m.nonconverged = decode_count(v(kMeterNonconverged));
+        m.restarted = decode_count(v(kMeterRestarted));
+        m.out_of_law = decode_count(v(kMeterOutOfLaw));
+        m.recoveries = decode_count(v(kMeterRecoveries));
+        m.nonfinite_in = decode_count(v(kMeterNonfiniteIn));
+        m.nonfinite_out = decode_count(v(kMeterNonfiniteOut));
+        decode_state(v(kMeterState), m);
+        m.bias6 = double(decode_count(v(kMeterBias6))) * 1e-6;
+        m.latency = std::int32_t(decode_count(v(kMeterLatency)));
+        m.fs = double(decode_count(v(kMeterFs)));
+        m.running = v(kMeterRunning) >= 0.5 ? 1 : 0;
+        // The values are separate parameters: a host may deliver one window's values across two ticks, so a frame
+        // here can mix two neighbouring windows. It is a display; the page tolerates that (no value is derived from
+        // two fields of one window except the solver mean, which is then off by at most one window's samples).
+        return true;
+    }
+    std::string ui_state_;                              // the page's state, per instance (main thread)
+    void add_view(EditorView* v) {
+        std::lock_guard<std::mutex> lk(views_mu_);
+        views_.push_back(v);
+    }
+    void remove_view(EditorView* v) {
+        std::lock_guard<std::mutex> lk(views_mu_);
+        views_.erase(std::remove(views_.begin(), views_.end(), v), views_.end());
+    }
+
+private:
+    std::mutex views_mu_;
+    std::vector<EditorView*> views_;
+    std::atomic<double> meters_[kNumMeterParams]{};
 };
+
+EditorView::EditorView(Controller* c) : CPluginView(nullptr), ctl_(c) {
+    ViewRect r(0, 0, kEditorW, kEditorH);
+    CPluginView::rect = r;
+}
+EditorView::~EditorView() {
+    if (editor_) ctl_->remove_view(this);
+    editor_.reset();
+}
+
+tresult PLUGIN_API EditorView::removed() {
+    if (editor_) ctl_->remove_view(this);
+    editor_.reset();                                    // removes the NSView from the host's parent
+    return CPluginView::removed();
+}
+
+tresult PLUGIN_API EditorView::attached(void* parent, FIDString type) {
+    if (!parent || editor_ || isPlatformTypeSupported(type) != kResultTrue) return kResultFalse;
+    ui::Callbacks cb;
+    Controller* c = ctl_.get();
+    cb.begin_edit = [c](int id) { c->ui_begin(id); };
+    cb.perform_edit = [c](int id, double n) { c->ui_perform(id, n); };
+    cb.end_edit = [c](int id) { c->ui_end(id); };
+    cb.get_norm = [c](int id) { return c->ui_norm(id); };
+    cb.poll_meters = [c](Meters& m) { return c->ui_meters(m); };
+    cb.get_ui_state = [c] { return c->ui_state_; };
+    cb.set_ui_state = [c](const std::string& st) { c->ui_state_ = st; };
+    cb.request_resize = [this](int w, int h) {
+        if (!plugFrame) return false;
+        ViewRect r(0, 0, w, h);
+        checkSizeConstraint(&r);
+        return plugFrame->resizeView(this, &r) == kResultTrue;   // the host then calls onSize
+    };
+    editor_ = std::make_unique<ui::WebEditor>(std::move(cb), int(rect.getWidth()), int(rect.getHeight()), "VST3");
+    editor_->attach(parent);
+    ctl_->add_view(this);
+    return CPluginView::attached(parent, type);
+}
 
 }  // namespace mapvs
 

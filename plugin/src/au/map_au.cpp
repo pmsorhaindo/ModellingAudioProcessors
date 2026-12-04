@@ -1,7 +1,8 @@
 /* map_au.cpp -- AUv2 effect for the DK stages (#22; two valve paths, #114), built directly against Apple's
  * AudioUnitSDK (Apache-2.0).
  *
- * Thin glue over mapvs::Engine (../map_engine.h). Generic host UI only (no Cocoa view).
+ * Thin glue over mapvs::Engine (../map_engine.h). The editor is a Cocoa view (kAudioUnitProperty_CocoaUI, factory in
+ * map_au_view.mm, #105) around the shared web editor; it talks to the AU only through the AudioUnit parameter API.
  *   Initialize / Cleanup   engine prepare / release (non-RT; the host does not render meanwhile)
  *   Reset                  engine.request_reset(), honoured by the audio thread at its next block (not while
  *                          host-bypassed: see Reset)
@@ -30,13 +31,17 @@
  */
 #include "../map_engine.h"
 #include "../map_identity.h"
+#include "../map_meters.h"
 #include "../map_params.h"
 
 #include <AudioUnitSDK/AUEffectBase.h>
 
 #include <atomic>
 #include <cmath>
+#include <cstring>
 #include <cstddef>
+#include <mutex>
+#include <string>
 
 namespace mapvs {
 
@@ -89,6 +94,70 @@ public:
         return tail_seconds(engine_.prepared() ? engine_.active_valve() : engine_.valve_target());
     }
     bool SupportsTail() AUSDK_RTSAFE override { return true; }
+
+    // ---- Cocoa view (#105) ------------------------------------------------------------------------------------
+    OSStatus GetPropertyInfo(AudioUnitPropertyID id, AudioUnitScope scope, AudioUnitElement element, UInt32& size,
+                             bool& writable) override {
+        if (id == kAudioUnitProperty_CocoaUI && scope == kAudioUnitScope_Global) {
+            size = sizeof(AudioUnitCocoaViewInfo);
+            writable = false;
+            return noErr;
+        }
+        if (id == kAUPropertyMeters && scope == kAudioUnitScope_Global) {
+            size = sizeof(Meters);
+            writable = false;
+            return noErr;
+        }
+        if (id == kAUPropertyUIState && scope == kAudioUnitScope_Global) {
+            std::lock_guard<std::mutex> lk(ui_mu_);
+            size = UInt32(ui_state_.size() + 1);        // with the terminating NUL
+            writable = true;
+            return noErr;
+        }
+        return Base::GetPropertyInfo(id, scope, element, size, writable);
+    }
+    OSStatus GetProperty(AudioUnitPropertyID id, AudioUnitScope scope, AudioUnitElement element, void* data) override {
+        if (id == kAudioUnitProperty_CocoaUI && scope == kAudioUnitScope_Global) {
+            // the host releases both references
+            CFBundleRef bundle = CFBundleGetBundleWithIdentifier(CFSTR(MAP_AU_BUNDLE_ID));
+            if (!bundle) return kAudioUnitErr_InvalidProperty;
+            CFURLRef url = CFBundleCopyBundleURL(bundle);
+            if (!url) return kAudioUnitErr_InvalidProperty;
+            AudioUnitCocoaViewInfo info{};
+            info.mCocoaAUViewBundleLocation = url;
+            info.mCocoaAUViewClass[0] = CFStringCreateWithCString(kCFAllocatorDefault, MAP_AU_VIEW_FACTORY_NAME,
+                                                                  kCFStringEncodingUTF8);
+            *static_cast<AudioUnitCocoaViewInfo*>(data) = info;
+            return noErr;
+        }
+        if (id == kAUPropertyMeters && scope == kAudioUnitScope_Global) {
+            // the editor's meters (#105): one lock-free snapshot read; never called on the render thread by us
+            Meters m;
+            if (!engine_.read_meters(m)) return kAudioUnitErr_CannotDoInCurrentContext;
+            *static_cast<Meters*>(data) = m;
+            return noErr;
+        }
+        if (id == kAUPropertyUIState && scope == kAudioUnitScope_Global) {
+            std::lock_guard<std::mutex> lk(ui_mu_);
+            std::memcpy(data, ui_state_.c_str(), ui_state_.size() + 1);
+            return noErr;
+        }
+        return Base::GetProperty(id, scope, element, data);
+    }
+    OSStatus SetProperty(AudioUnitPropertyID id, AudioUnitScope scope, AudioUnitElement element, const void* data,
+                         UInt32 size) override {
+        if (id == kAUPropertyUIState && scope == kAudioUnitScope_Global) {
+            // the editor's UI state (view, size, A/B slots): kept for this instance's life, not saved in the session
+            if (!data || size > 65536) return kAudio_ParamError;
+            const char* c = static_cast<const char*>(data);
+            std::string v(c, size);
+            if (!v.empty() && v.back() == '\0') v.pop_back();
+            std::lock_guard<std::mutex> lk(ui_mu_);
+            ui_state_ = std::move(v);
+            return noErr;
+        }
+        return Base::SetProperty(id, scope, element, data, size);
+    }
 
     // ---- parameters ------------------------------------------------------------------------------------------
     OSStatus GetParameterInfo(AudioUnitScope scope, AudioUnitParameterID id, AudioUnitParameterInfo& info) override {
@@ -327,6 +396,8 @@ private:
     };
     ScheduleBook sched_;
     Engine engine_;
+    std::mutex ui_mu_;                                  // the UI-state property (main thread; never the render thread)
+    std::string ui_state_;
 };
 
 }  // namespace mapvs

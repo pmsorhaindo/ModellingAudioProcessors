@@ -1,9 +1,11 @@
 /* map_engine.cpp -- see map_engine.h for the thread rules. */
 #include "map_engine.h"
 
+#include <algorithm>
 #include <cfloat>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 
 namespace mapvs {
 
@@ -11,6 +13,7 @@ namespace {
 constexpr double kRampSeconds = 0.020, kBypassSeconds = 0.010, kSwitchSeconds = 0.005;
 constexpr auto kWorkerPeriod = std::chrono::milliseconds(5);
 int seconds_to_samples(double s, double fs) { return int(std::lround(s * fs)); }
+constexpr double kMeterSeconds = 1.0 / 30.0;   // meter window (#105): the editor's ~30 Hz refresh
 // A build status that is not one of the cores' (a latency the dry ring cannot hold); never 0.
 constexpr int kStatusLatencyTooLong = 100;
 }  // namespace
@@ -167,6 +170,8 @@ bool Engine::prepare(double sample_rate) {
     ramp_len_ = seconds_to_samples(kRampSeconds, fs_);
     bypass_len_ = seconds_to_samples(kBypassSeconds, fs_);
     switch_len_ = seconds_to_samples(kSwitchSeconds, fs_);
+    m_window_ = std::max(1, seconds_to_samples(kMeterSeconds, fs_));
+    // m_published_ keeps counting across activations: window numbers are never reused (#105 review)
     reset_audio_state();
     reset_req_.store(false, std::memory_order_relaxed);
     prepared_.store(true, std::memory_order_release);
@@ -176,7 +181,16 @@ bool Engine::prepare(double sample_rate) {
 
 void Engine::release() {
     stop_worker();
-    prepared_.store(false, std::memory_order_relaxed);
+    const bool was = prepared_.exchange(false, std::memory_order_relaxed);
+    // Retire the last window (#105 review): readers see "stopped" rather than the last level as if live. No process()
+    // runs now (release() never overlaps it), so the seqlock still has one writer at a time.
+    Meters m;
+    if (was && read_meters(m)) {
+        m.window = ++m_published_;
+        m.running = 0;
+        for (int c = 0; c < 2; ++c) m.peak[c] = m.rms[c] = m.in_peak[c] = m.in_rms[c] = 0.0f;
+        write_meters(m);
+    }
 }
 
 std::uint64_t Engine::nonconverged_total() const {
@@ -232,6 +246,8 @@ void Engine::reset_audio_state() noexcept {
         for (double& v : ch) v = 0.0;
     for (auto& ch : wet_)
         for (double& v : ch) v = 0.0;
+    for (int c = 0; c < 2; ++c) m_peak_[c] = m_in_peak_[c] = m_sumsq_[c] = m_in_sumsq_[c] = 0.0;
+    m_count_ = 0;
 }
 
 void Engine::begin_chunk() noexcept {
@@ -310,6 +326,10 @@ void Engine::process_chunk(const float* const* in, float* const* out, int nch, i
         const std::uint32_t w = (ring_pos_ + std::uint32_t(i)) & mask;
         ring_[0][w] = std::isfinite(xl) ? xl : 0.0;
         ring_[1][w] = std::isfinite(xr) ? xr : 0.0;
+        m_in_peak_[0] = std::max(m_in_peak_[0], std::fabs(ring_[0][w]));   // meters: the finite input
+        m_in_peak_[1] = std::max(m_in_peak_[1], std::fabs(ring_[1][w]));
+        m_in_sumsq_[0] += ring_[0][w] * ring_[0][w];
+        m_in_sumsq_[1] += ring_[1][w] * ring_[1][w];
         const double d = drive_.next();
         bufL_[i] = xl * d;                              // NaN / inf stay non-finite: the cores replace them by 0
         bufR_[i] = xr * d;
@@ -365,6 +385,106 @@ void Engine::process_chunk(const float* const* in, float* const* out, int nch, i
         }
     }
     ring_pos_ = (ring_pos_ + std::uint32_t(n)) & mask;
+
+    // 5. meters (#105): what the host gets, per window of kMeterSeconds
+    for (int i = 0; i < n; ++i) {
+        const double l = double(outL[i]);
+        m_peak_[0] = std::max(m_peak_[0], std::fabs(l));
+        m_sumsq_[0] += l * l;
+        if (outR) {
+            const double r = double(outR[i]);
+            m_peak_[1] = std::max(m_peak_[1], std::fabs(r));
+            m_sumsq_[1] += r * r;
+        }
+    }
+    m_count_ += n;
+    if (m_count_ >= m_window_) publish_meters(nch);
+}
+
+// Audio thread: the window just ended. Fills a Meters on the stack and writes it as 64-bit words between two sequence
+// stores (odd while writing). Relaxed atomics only: no allocation, lock or syscall.
+void Engine::publish_meters(int nch) noexcept {
+    Meters m;
+    m.window = ++m_published_;
+    m.fs = fs_;
+    m.channels = nch;
+    for (int c = 0; c < 2; ++c) {
+        m.peak[c] = float(m_peak_[c]);
+        m.rms[c] = float(std::sqrt(m_sumsq_[c] / double(m_count_)));
+        m.in_peak[c] = float(m_in_peak_[c]);
+        m.in_rms[c] = float(std::sqrt(m_in_sumsq_[c] / double(m_count_)));
+        m_peak_[c] = m_in_peak_[c] = m_sumsq_[c] = m_in_sumsq_[c] = 0.0;
+    }
+    if (nch < 2) {                                      // mono: the right meter shows the one channel
+        m.peak[1] = m.peak[0];
+        m.rms[1] = m.rms[0];
+        m.in_peak[1] = m.in_peak[0];
+        m.in_rms[1] = m.in_rms[0];
+    }
+    m_count_ = 0;
+    const Slot& s = *slot_[active_];
+    m.valve = s.cfg.valve;
+    m.quality = s.cfg.quality;
+    m.latency = latency_samples();
+    const int chans = nch < 2 ? 1 : 2;
+    if (s.cfg.valve == k12AX7) {
+        for (int c = 0; c < chans; ++c) {
+            const auto& st = s.tri.stats(c);
+            m.samples += st.samples;
+            m.iterations += st.iterations;
+            m.nonconverged += st.nonconverged;
+            m.recoveries += st.recoveries;
+            m.nonfinite_in += st.nonfinite_inputs;
+            m.nonfinite_out += st.nonfinite_outputs;
+            m.max_iterations = std::max(m.max_iterations, std::int32_t(st.max_iterations));
+        }
+    } else {
+        for (int c = 0; c < chans; ++c) {
+            const auto& st = s.pen[c].voice().stats();
+            m.samples += st.samples;
+            m.iterations += st.iterations;
+            m.nonconverged += s.pen[c].nonconverged();
+            m.restarted += st.restarted;
+            m.out_of_law += st.out_of_law;
+            m.recoveries += st.recoveries;
+            m.nonfinite_in += st.nonfinite_inputs;
+            m.nonfinite_out += st.nonfinite_outputs;
+            m.max_iterations = std::max(m.max_iterations, std::int32_t(st.max_iterations));
+        }
+        m.mode6 = std::int32_t(s.pen[0].mode());
+        m.bias6 = s.pen[0].bias();
+        m.experimental = !s.pen[0].supported();
+    }
+    m.running = 1;
+    write_meters(m);
+}
+
+// The one writer of the seqlock at a time: the audio thread (publish_meters), or release() while process() cannot run.
+void Engine::write_meters(const Meters& m) noexcept {
+    std::uint64_t w[kMeterWords];
+    std::memcpy(w, &m, sizeof m);
+    const std::uint32_t seq = meter_seq_.load(std::memory_order_relaxed);
+    meter_seq_.store(seq + 1, std::memory_order_relaxed);   // odd: a write is in progress
+    std::atomic_thread_fence(std::memory_order_release);
+    for (int i = 0; i < kMeterWords; ++i) meter_words_[i].store(w[i], std::memory_order_relaxed);
+    meter_seq_.store(seq + 2, std::memory_order_release);
+}
+
+bool Engine::read_meters(Meters& out) const noexcept {
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        const std::uint32_t s1 = meter_seq_.load(std::memory_order_acquire);
+        if (s1 & 1u) continue;                          // the audio thread is writing
+        std::uint64_t w[kMeterWords];
+        for (int i = 0; i < kMeterWords; ++i) w[i] = meter_words_[i].load(std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (meter_seq_.load(std::memory_order_relaxed) != s1) continue;
+        Meters m;
+        std::memcpy(&m, w, sizeof m);
+        if (m.window == 0) return false;
+        out = m;
+        return true;
+    }
+    return false;
 }
 
 // ---- worker thread -----------------------------------------------------------------------------------------------
