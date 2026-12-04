@@ -820,7 +820,7 @@ Worst excursion over the whole stimulus class (both qualities):
 |---|---|---|
 | P1 | 0.1–0.6 mA (the documented range) | holds all three over the whole range, with ≥ 3.17 V of g1 margin |
 | T | **0.1–0.3 mA** | at 0.35 mA an 8 V step onset takes g1 to +0.30 V; the top end (0.3 mA, 0.85 V of margin) lies between the passing 0.25 and 0.35 mA references (no reference at 0.3 mA: one would be another multi-hour run, #125) |
-| P2 | **none: experimental only** | our wiring hypothesis on the fit's weakest g3 region (with the #51 fit its doubling vanishes; refit is #123), its 2 V aliasing fails the gate at every current, and its 0.6 mA burst τ fails CRIT |
+| P2 | **none: experimental only** | our wiring hypothesis on the fit's weakest g3 region (with the #51 fit its doubling vanishes; refit is #123), its 2 V aliasing fails the gate at every current, and its 0.6 mA burst τ fails CRIT. *Since #123 / #178: the tested g3 refits do not settle P2, and Michael decided (#178, 3 Dec 2026) that P2 is a voiced mode on #55 for v0.1, labelled as a modelling choice; its support waits on the aliasing gate (#113 / #146). The τ failure was resolved by #124; the aliasing figure is for the shipped FIR, and the default k140 resampler is measured in "g3 cut-off refit and P2 (#123)".* |
 
 **Runtime guard.** The derivation covers its stimulus class only; larger inputs, or adversarial inter-sample peaks,
 are not covered. So `Stage.process_internal` also counts every internal sample with Vg1k > 0 or Vak < 0
@@ -952,7 +952,7 @@ per mA in P1 (only Ip flows in Ra there).
   0.45 mA. Likewise the documented "more drastic distortion at high bias settings" (low current) is the reverse
   here: P2's THD at 0.5 V is 20.5 % at 0.1 mA and 41 % at 0.45 mA. No unit has been measured, so neither is a match
   or a mismatch to the inspiring unit, only to its manuals' wording.
-- **P2 depends on the fit's g3 toe.** With the #51 parameters (`refit_51`, the same data with KR = 0, XA = 1) the same
+- **P2 depends on the fit's g3 toe** (measured in #123: "g3 cut-off refit and P2 (#123)" below). With the #51 parameters (`refit_51`, the same data with KR = 0, XA = 1) the same
   P2 circuit gives +4.6 to +5.8 dB more small-signal gain and **no doubling at 2 V** (H2 −4.4 / −2.2 / −0.4 dBc at
   0.15 / 0.25 / 0.45 mA, against +0.8 / +4.1 / +6.3 dBc with `dual_control`; scratch run, not committed). The
   mechanism (g1 and g3 acting on the plate current in opposite directions through Vk) is structural; its size is
@@ -969,7 +969,7 @@ Eb 20–435 V, with no positive-g1 data and no grid current (Ig1 = Ig3 = 0 here)
 | Vg2k | 108–120 V (EC2 − Vk) | **> 140 V below ~0.2 mA** (165 V at 0.1 mA), **< 60 V above ~0.52 mA** (37 V at 0.6 mA), at rest | 108–120 V |
 | Vg1k | −5.28 V at rest at 0.1 mA, i.e. just below the lowest fitted Ec1 at ≤ 0.15 mA (as since #110) | −8.0 V at rest at 0.1 mA; **positive** at 0.4 mA / 8 V, 0.45 mA / 8 V, 0.5 mA / 4 V, 0.6 mA / 2 V (below) | as P1 |
 | Ic3 needed? | no: g3 is the cathode | not to first order: a real g3 current would flow into the same strapped node, and only the plate / screen split behind the 100 Ω Rstrap would change (Rstrap · Ig2 ≤ 18 mV at rest) | **no**: Vg3k = −Vk ≤ 0 always (Vk = Rk · Ik ≥ 0), so g3 never collects current |
-| g3 refit needed? | no | no | **probably**, before P2's numbers are relied on (previous section) |
+| g3 refit needed? | no | no | **probably**, before P2's numbers are relied on (previous section). *#123 did it: the refit does not settle P2 and is not adopted ("g3 cut-off refit and P2 (#123)")* |
 
 **T at high current and drive leaves the valve law entirely.** With Rk down to 1.6 kΩ there is little cathode
 feedback, so g1 goes positive, and with g2 strapped to the plate the Koren term (floored at Vg2 = 1 mV) still
@@ -1230,7 +1230,7 @@ the regression baselines at T 0.3 mA / 8 V and P2 0.25 mA / 8 V, and the gate on
   resampler floor; internal ≤ −188 dBc), better than P1 at the same currents. T's unphysical cases are at −55 to
   −57 dBc; they are outside the envelope, and their baselines are a regression ratchet only.
 - **P2 fails the gate at 2 V at every current** (−89.0 to −97.3 dBc against −118.3), which is one reason it is
-  experimental only (`test_p2_fails_the_quality_gate`). At 2 V it is all resampler (internal ≤ −171 dBc); at 8 V
+  experimental only (`test_p2_fails_the_quality_gate`). *(Shipped FIR. On the stage's default k140 resampler, since #134, P2 meets the gate at both drives: "g3 cut-off refit and P2 (#123)".)* At 2 V it is all resampler (internal ≤ −171 dBc); at 8 V
   (−61.5 to −81.2 dBc) internal and resampler are both large. hq (16×) removes the internal part (0.25 mA / 8 V:
   internal −63.1 → −127.1 dBc) but not the resampler part (−66.7 → −66.9 dBc; 0.45 mA / 2 V −89.0 dBc at both;
   scratch run), so higher oversampling is not a demonstrated fix.
@@ -1241,6 +1241,123 @@ the regression baselines at T 0.3 mA / 8 V and P2 0.25 mA / 8 V, and the gate on
   *is* the fundamental and the two figures are equal in every mode (harmonics +0.00 dB re H1). **P2's poor figures
   are therefore not a denominator effect**: its 19 kHz alias energy is −61.5 to −97 dB below everything the stage puts
   in the audio band.
+
+### g3 cut-off refit and P2 (#123)
+**Outcome: the refit is not adopted, P2 stays on #55, and P2 stays experimental for now.** None of the tested refits
+settles P2. Michael has since decided the sourcing question (#178, 3 Dec 2026): P2 is a voiced mode, not a sourced one
+(below). Its support status waits on the aliasing gate (#113 / #146).
+- **Refit:** `fit6as6/README.md`, "g3 cut-off refit (issue #123)"; `fit6as6/g3_refit.py` → `results/g3_refit.json`.
+- **P2 across fits:** `python -m dk6as6.p2_fit_sensitivity` → `p2_fit_sensitivity.json`; tested in
+  `dk6as6/tests/test_p2_fit_sensitivity.py`.
+- **What changed in the code:** nothing in the stage, the solver or the valve law. No new ngspice reference was
+  needed, because P2's parameters did not change.
+
+**The refit, in short** (fit6as6 README for the tables).
+- **Region:** every digitised Raytheon current point with Ec3 < 0 (1324). P2 keeps Vg3k = −Vk ≤ 0.
+- **Fit:** the g3-side parameters (MU3, V3C, S3, P3, RI, KR, XA) on the region's share of the #55 fit set (1139
+  points), with the cathode-current law held at #55.
+- **Metric:** RMS of ln((model + 0.02 mA)/(sheet + 0.02 mA)), fit.py's residual.
+- **Over the region** the refit beats #55 (0.163 → 0.153; held-out screen 0.160 → 0.147; held-out gm(g3) 0.341 →
+  0.316), and #55 beats #51 (0.213).
+- **In P2's own window** (the sheet points at Ec1 ≤ −3 V, all p.11 top) the refit is worse than #55: 0.142 → 0.195,
+  and held-out gm(g1) there 0.199 → 0.277.
+- **On P2's balance:** at Ec1 = −4 V, Ec3 = −4…−5 V the sheet's gm(g3)/gm(g1) is 0.16–0.23. #51, #55, the refit and
+  three variants all read 1.5–1.7× that. A fit to P2's window alone gets within 13 %, but with KR and XA on their
+  bounds and the rest of the region lost (0.356).
+- **Ig3 / Ic3 is not needed** (#112: add it only if a v1 mode needs it). At rest Vg3k = −Vk = −Rk·Ik < 0, and in
+  every measured P2 run (`modes.json`, 0.1–0.6 mA, 1 kHz sines up to 8 V) Vg3k stays at or below −0.01 V. That is
+  the model over the tested envelope, not a proof for every signal: the valve capacitances could in principle take
+  the cathode briefly below ground. The sheet's Ic3 data are at Ec3 = +0.5…+2 V only, so there is nothing to fit a
+  negative-g3 current from anyway.
+
+**Why P2 is so sensitive.** At its operating point the plate current per input volt comes through two paths. One is
+g1 itself, gm1·(1 − a). The other is the cathode: Vg1k, Vg2k and Vg3k all fall by vk, giving −(gm2 + gm3)·a, where
+a = vk/vin = Rk·gk1 / (1 + Rk·Σgk) ≈ 0.83–0.87 (`paths` in the record; the valve law at the operating point with the
+plate held, an approximation). P2's gain is their difference. For #55 at 0.45 mA that is +43.6 − 47.8 µA/V. Over the
+whole-region fits the two cancel to within 10–39 % of the g1 path. So a 10–20 % change in gm(g3)/gm(g1) moves P2 by
+several dB, and the sheets give that ratio only to 10–25 % (fit6as6 README).
+
+**P2 with each parameter set** (DK P2 stage, standard 8×, 48 kHz, grid_hardness 0 as #111, Rk solved per set; 1 kHz
+small-signal gain / H2 at 2 V in dBc / lowest drive on 0.5, 1.5, 2, 3, 4 V with H2 ≥ H1):
+
+| set (fit6as6 region RMS log; P2 window) | 0.1 mA | 0.15 mA | 0.2 mA | 0.25 mA | 0.45 mA | 0.6 mA |
+|---|---|---|---|---|---|---|
+| #51 `refit_51` (0.213; 0.170) | −3.1 dB / −6.2 / 4 V | −1.1 / −4.4 / 4 V | +0.3 / −3.1 / 3 V | +1.4 / −2.2 / 3 V | +4.7 / −0.4 / 3 V | +6.7 / −0.2 / 3 V |
+| **#55 `dual_control`, the stage (0.163; 0.142)** | −7.4 dB / −1.8 / 3 V | −6.2 / +0.8 / 2 V | −5.5 / +2.7 / 1.5 V | −4.8 / +4.1 / 1.5 V | −1.1 / +6.3 / 1.5 V | +1.9 / +5.7 / 1.5 V |
+| `g3_refit` (0.153; 0.195) | −6.0 dB / −3.9 / 4 V | −4.4 / −1.7 / 3 V | −3.4 / −0.2 / 3 V | −2.5 / +1.0 / 2 V | +0.8 / +3.1 / 2 V | +3.1 / +3.1 / 2 V |
+| `per_curve` (0.156; 0.169) | −5.9 dB / −3.4 / 3 V | −4.3 / −1.3 / 3 V | −3.3 / +0.3 / 2 V | −2.4 / +1.5 / 2 V | +1.2 / +3.3 / 2 V | +3.7 / +3.0 / 2 V |
+| `with_gm` (0.158; 0.208) | −4.2 dB / −5.3 / 4 V | −2.3 / −3.4 / 3 V | −1.0 / −2.1 / 3 V | +0.1 / −1.2 / 3 V | +3.6 / +0.3 / 2 V | +5.7 / +0.2 / 2 V |
+| `cathode_free` (0.155; 0.153) | −4.8 dB / −4.7 / 4 V | −2.8 / −3.0 / 3 V | −1.4 / −1.8 / 3 V | −0.3 / −1.0 / 3 V | +3.3 / +0.2 / 2 V | +5.6 / +0.1 / 2 V |
+| `p2_window` (0.356; 0.088), **inverting** | −24.8 dB / +25.9 / 0.5 V | −12.9 / +9.7 / 1.5 V | −8.2 / +6.5 / 1.5 V | −5.6 / +5.3 / 1.5 V | −3.2 / +5.9 / 1.5 V | −7.8 / +9.2 / 0.5 V |
+
+- **Among the like-quality fits** (`like_quality()`: #55 and the four whole-region refits, all with region RMS log
+  ≤ #55's 0.163), the small-signal gain spreads by 3.2–4.9 dB at each current and H2 at 2 V by 3.5–6.1 dB. At
+  0.15–0.25 mA some of them double at 2 V and some do not. None inverts.
+- **With the poorer fits as well,** the spreads are wider: gain 7.0–21.7 dB, H2 at 2 V 6.7–32.1 dB.
+  - #51 (region 0.213) never doubles at 2 V; #55 does from 0.15 mA.
+  - The window-only fit (`p2_window`, region 0.356) makes P2 inverting. It gets there by giving up the rest of the
+    region, so it shows a window-fit sensitivity, not a polarity ambiguity among equally good fits.
+- **What holds in every set.** Every set doubles the frequency (H2 ≥ H1) by 4 V at every current, and no set has a
+  Newton failure. The doubling is structural; its onset and P2's gain depend on the fit.
+- **Scope.** These are the fits tried here (five refits with several weighting and data choices). They show that the
+  tested fits do not settle P2, not that no possible fit could. The sheet's own 10–25 % consistency at P2's point is
+  why a better fit to the same sheet would not obviously help.
+- **#55's column is #111's P2** (`modes.json`): Rk and gain identical, H2 at 2 V within 3e-5 dB (the k140 FIR since
+  #134). This is what the stage runs.
+
+**Validation, rerun 3 Dec 2026** (`python -m dk6as6.validate P2`, current code, the committed #121 references
+`spice6as6/reference_dual_P2_{0.1,0.25,0.45,0.6}mA.json`). All eight cases (0.1 / 0.25 / 0.45 / 0.6 mA, standard 8×
+and hq 16×) are `passed`, unsupported. Every number in `results_P2.json` reproduced exactly; only the CPU timings
+differ, so the file was not rewritten. That includes 0.6 mA, whose recovery τ has passed since #124 (full-window tail
+τ). The table in "Validation against the same-model ngspice references" is the #121 record; its 0.6 mA "failed" is
+superseded by #124. TIGHT is complete for all four (#125). ngspice wall time in #123: none.
+
+**Aliasing against the engineering gate** (`aliasing.QUALITY_GATE_DBC`: −118.3 dBc at 2 V, −48.6 dBc at 8 V).
+- **The two resamplers.** `aliasing_P2.json` above is the "shipped" FIR, which every committed limit and baseline
+  uses. The stage's own default has been k140 since #134.
+- **On the default resampler:** `python -m dk6as6.aliasing --modes P2 --fir k140` → `aliasing_P2_k140.json` (#123;
+  standard 8×, 48 kHz, the #6 tone sweep, 1 s windows; read by no limit or guard). Worst total over the sweep, in dBc:
+
+  | resampler, drive (gate) | 0.1 mA | 0.25 mA | 0.45 mA | 0.6 mA | source of the worst |
+  |---|---|---|---|---|---|
+  | **k140 (default), 2 V** (−118.3) | **−137.74** (16037 Hz) | **−131.74** (16037 Hz) | **−129.54** (16037 Hz) | **−130.09** (16037 Hz) | resampler (internal ≤ −163.9) |
+  | **k140 (default), 8 V** (−48.6) | **−86.95** (18037 Hz) | **−63.14** (19037 Hz) | **−63.82** (19037 Hz) | **−65.99** (19037 Hz) | internal folding (resampler ≤ −106.0) |
+  | shipped FIR, 2 V (`aliasing_P2.json`, #121) | −97.25 | −91.24 | −89.01 | −89.53 | resampler |
+  | shipped FIR, 8 V | −81.21 (16037 Hz) | −61.55 | −63.50 | −65.77 | both |
+
+  - **On k140, P2 meets the gate at both drives at every reference current.** The smallest margin is 11.2 dB at 2 V
+    (0.45 mA) and 14.5 dB at 8 V (0.25 mA). The 2 V worst agrees with #113's k140 grid (−129.5 dBc).
+  - **On the shipped FIR, the 2 V figures stay above the gate**, as recorded in #121
+    (`test_p2_fails_the_quality_gate`).
+  - **At 8 V the two resamplers read within 0.2–5.7 dB.** It is internal folding there, and hq (16×) is what
+    removes that (#113).
+  - **Tests and timing.** `test_p2_meets_the_quality_gate_with_k140` checks the record.
+    `test_p2_k140_worst_8v_tone_live` re-measures its worst 8 V point in the CI window (−63.11 against −63.14 dBc).
+    At 2 V the 0.1 s CI window cannot resolve P2 below about −115 dBc, so 2 V is checked on the record only. The
+    sweep took about 45 min (3 workers, `nice -n 19`).
+
+- **#113 / #146.** Since #134, k140 is the default of the Python stage, of the C++ core (`DEFAULT_FIR`) and of the
+  CI aliasing guard. The shipped FIR survives only in the committed sweep records and their regression limits
+  (`aliasing*.json`, `LIMIT_DBC`). PR #146 (draft, needs Michael) proposes an audibility criterion in place of this dBc
+  gate. It reports that P2 fails that criterion at 8 V (0.25 mA, and 0.45 mA at 44.1 kHz) at every factor up to 64×,
+  from the k140 resampler's band-edge share. This PR changes no resampler or quality decision.
+
+**Michael's decision on P2 (#178, 3 Dec 2026, option 3), recorded here as he asked.** "Ship P2 as a voiced, not
+sourced mode for v0.1 with the current fit labelled as a modelling choice; measure a real 6AS6 later."
+- P2 runs the #55 fit (`dual_control`), unchanged by #123. Its wiring (#111) and its g1/g3 balance are modelling
+  choices, not sourced values, and the UI and docs label it so. The UI labelling is panel work (#105 / #115); this PR
+  only touches the docs.
+- Measuring a real 6AS6 at P2's operating point is a later upgrade, kept open on #178 (no separate issue).
+- The sourcing question is therefore settled and needs no further decision for P2.
+
+**P2's status now: experimental** (`stage.WHY_UNSUPPORTED["P2"]`). Its support waits on the aliasing gate,
+#113 / PR #146, which is Michael's separate open decision.
+- On the stage's default k140 resampler, P2 meets the engineering dBc gate at both drives at every reference current
+  (above).
+- It does not meet it on the shipped FIR, the resampler of the #111 records.
+- It fails PR #146's proposed audibility criterion at 8 V (0.25 mA, and 0.45 mA at 44.1 kHz) at every factor up to
+  64×.
+- This PR does not promote P2, change its flag or envelope, or touch the #146 decision.
 
 ### For Michael
 1. **T is supported only to 0.3 mA without grid current.** Above it an 8 V step onset takes g1 positive, and from 0.4 mA a steady 8 V drive
@@ -1253,6 +1370,10 @@ the regression baselines at T 0.3 mA / 8 V and P2 0.25 mA / 8 V, and the gate on
    2 V; refit #123), its doubling not confined to the documented 0.15–0.2 mA and its distortion growing with current
    against the manuals, and its 2 V aliasing above the gate (the resampler's stopband; not fixed by hq). (Its 0.6 mA
    burst τ failure was the metric: resolved by #112, #124.)
+   *#123: the tested g3 refits do not settle P2. Fits of the g3 region as good as #55 move its gain by 3.2–4.9 dB and
+   its 2 V doubling on and off; P2 stays on #55. Your #178 decision (3 Dec 2026): P2 is a voiced mode for v0.1,
+   labelled as a modelling choice, with a real 6AS6 measured later. Its support waits on the aliasing gate (#113 /
+   #146); on the default k140 resampler it meets the dBc gate ("g3 cut-off refit and P2 (#123)").*
 3. **The burst τ metric** started on a sample that straddles the burst's end, and read the padded trace end: #124,
    resolved for the 6AS6 stage by #112.
 4. **TIGHT** (#125): complete for P2 at every reference current and T at 0.45 mA, all inside CRIT. T 0.1 / 0.25 /
