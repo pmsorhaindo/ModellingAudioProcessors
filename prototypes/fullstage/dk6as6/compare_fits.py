@@ -49,10 +49,15 @@ def compare(quality="standard"):
     assert runs["r51"]["fir"] == runs["dual"]["fir"]
     out = dict(quality=quality, oversampling=runs["dual"]["oversampling"], fir=runs["dual"]["fir"], amps_V_peak=AMPS,
                models={m: entry(m, r) for m, r in runs.items()})
-    a, b = out["models"]["dual"]["harmonics"], out["models"]["r51"]["harmonics"]
-    out["difference_55_minus_51"] = {x: {k: a[x][k] - b[x][k] for k in ("H2", "H3", "H4", "H5")} |
-                                     dict(thd_ratio=a[x]["thd_pct"] / b[x]["thd_pct"]) for x in AMPS}
+    out["difference_55_minus_51"] = difference(out["models"])
     return out
+
+
+def difference(models):
+    """The record's difference_55_minus_51 from its two model blocks: H2-H5 in dB, THD as a ratio."""
+    a, b = models["dual"]["harmonics"], models["r51"]["harmonics"]
+    return {x: {k: a[x][k] - b[x][k] for k in ("H2", "H3", "H4", "H5")} |
+            dict(thd_ratio=a[x]["thd_pct"] / b[x]["thd_pct"]) for x in a}
 
 
 def table(c):
@@ -67,9 +72,13 @@ def table(c):
 
 
 def rescore(path=os.path.join(HERE, "fit_comparison.json")):
-    """#167: rescore the committed record's burst comparisons (see the module docstring). ValueError, and nothing
-    written, if the rerun does not reproduce it. Returns {model: (min_rel before, after)}."""
+    """#167: rescore the committed record's burst comparisons (see the module docstring), rerunning with the FIR the
+    record names ("fir", #170; the caller's validate.FIR is restored). ValueError, and nothing written, if the record
+    names no FIR (a pre-#170 copy: add the "fir" it was made with, "shipped" for #102's) or the rerun does not
+    reproduce it. Returns {model: (min_rel before, after)}."""
     rec = json.load(open(path))
+    if "fir" not in rec:
+        raise ValueError(f"{path}: names no FIR (a pre-#170 record); add the \"fir\" it was made with")
     fir, V.FIR = V.FIR, rec["fir"]
     try:
         new = json.loads(json.dumps(compare(rec["quality"]), default=float))

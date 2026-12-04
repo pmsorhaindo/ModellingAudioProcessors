@@ -785,8 +785,10 @@ change's `compare_fits.py` (the `fir` field and `entry()`; the numbers are the s
 on an Apple M1, macOS 15.6.1 arm64, Python 3.15.2 with the pinned `requirements.txt` (NumPy 2.5.4, SciPy 1.18.1). The record now names
 its resampler (`"fir": "k140"`). `dk6as6/tests/test_compare_fits.py` checks it without a rerun: its #55 column must be
 `compare_fits.entry()` of the committed `results.json` row P1 0.45 mA standard (the same DK run), field for field, and
-its `fir` the stage default. A rerun or rescore of `results.json` that leaves this record behind fails that test; the
-pre-#170 record fails it, even relabelled k140.
+its `fir` the stage default; the #51 parameters must be `validate.PARAMS["r51"]` and the difference block must follow
+from the two columns. A rerun or rescore of `results.json` that leaves this record behind fails that test; the pre-#170
+record fails it, even relabelled k140. `--rescore` reruns with the record's own `fir` and refuses a record without one
+(a pre-#170 copy must be labelled `"shipped"` by hand); the same file tests that on a stubbed rerun.
 
 *The cause of the change:* the switch of the stage's default resampler from the shipped FIR to #113's k140 (#134,
 commit `9a3a62a` on the #104 branch, merged as `c8d882a`, PR #133). The old record was made at #102 with the shipped FIR,
