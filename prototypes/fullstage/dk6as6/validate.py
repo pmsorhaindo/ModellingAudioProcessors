@@ -257,7 +257,7 @@ def rescore():
     mode; for an 8 V burst record, run_refs.burst_ref_file's), and rewrite the files. Returns {file: {path: (status
     before, after, tau_rel before, after)}}. Records without a stored DK trajectory cannot be rescored here: the ADAA
     research records are re-rendered and rescored by dk6as6/adaa_validate --rescore and grid_adaa_validate --rescore
-    (#167), and fit_comparison.json is #170."""
+    (#167), and fit_comparison.json by dk6as6/compare_fits --rescore (a rerun with its recorded FIR)."""
     out = {}
     for fn in rescore_files():
         raw = open(fn).read()
