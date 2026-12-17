@@ -203,7 +203,8 @@ void Engine::adopt(int slot) noexcept {
     active_mode6_.store(s.cfg.mode6, std::memory_order_relaxed);
     active_bias6_.store(s.cfg.bias6, std::memory_order_relaxed);
     active_experimental_.store(s.experimental, std::memory_order_relaxed);
-    right6_current_ = true;
+    // right6_current_ is left as it is: a slot adopted on the first stereo block after mono blocks was built at the
+    // targets of its build, so its right stage is reset there too (PR #189 review round 2)
     if (s.cfg.valve == k6AS6) publish_6as6(s);
 }
 
@@ -336,8 +337,10 @@ void Engine::process_chunk(const float* const* in, float* const* out, int nch, i
     } else {
         s.pen[0].process(bufL_, bufL_, std::size_t(n));
         if (nch > 1) {
-            // #183: the right stage did not run while the host sent mono blocks, so it is out of date (its state from
-            // the last stereo block, the mode and bias it had then). Reset it to the current targets, and clear its lane
+            // #183: the first stereo block after mono blocks. The right stage did not run while the host sent mono
+            // blocks, so it is out of date: its state from the last stereo block and the mode and bias it had then, or,
+            // in a slot adopted since, the targets that slot was built at (PR #189 review round 2). Reset it to the
+            // current targets, and clear its lane
             // of the pad's delay line, which held the driven input that skipped the stage: the right channel then
             // starts as from a re-activation, without one. begin_chunk() has passed it this block's targets. Bounded,
             // on this thread, no allocation: if the bias target moved, LiveStage::reset() first plans a ramp to it on
@@ -346,14 +349,12 @@ void Engine::process_chunk(const float* const* in, float* const* out, int nch, i
             if (!right6_current_) {
                 s.pen[1].reset();
                 for (double& v : wet_[1]) v = 0.0;
-                right6_current_ = true;
             }
             s.pen[1].process(bufR_, bufR_, std::size_t(n));
-        } else {
-            right6_current_ = false;
         }
         publish_6as6(s);
     }
+    right6_current_ = nch > 1;                          // either path: a mono block leaves the 6AS6 right stage behind
     // 3. output gain, on the stage's own timeline (as before the pad existed: an Output move lines up with the same
     // stage samples), then the pad from the stage's latency up to the reported one: an exact integer delay
     for (int i = 0; i < n; ++i) {

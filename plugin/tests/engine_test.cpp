@@ -540,15 +540,22 @@ int main() {
     //   c. as b, the change on the first stereo block.
     //   d. as c, and a reset requested before that block (a VST 3 setProcessing(true) restart; PR #189 review): the reset
     //      must settle the stages at the block's targets, not at the last ones they had and then switch.
+    //   e. as b, the change 4 blocks before the first stereo block, after the worker has built a quality switch to HQ at
+    //      the old targets, so the audio thread adopts the HQ slot on the first stereo block (its 5 ms fade-out runs on
+    //      the 4 mono blocks; PR #189 review round 2): the incoming right stage must also settle at the block's
+    //      targets. Compared after the 5 ms fade-in, which scales both channels.
     // In each, the left output must be the same as an engine kept in stereo throughout with the same calls (the change
     // of channel count must not touch the left lane), and process() must not allocate, lock or make a listed syscall.
     {
-        struct Case { bool stereo_first, change, change_at_stereo, reset_at_stereo; const char* what; };
+        struct Case { bool stereo_first, change, change_at_stereo, reset_at_stereo, quality_switch; const char* what; };
         const Case cases[] = {
-            {true, false, false, false, "after stereo, no parameter change"},
-            {false, true, false, false, "mono from the start, Mode P1 -> T, Bias 0.45 -> 0.35 mA, Filter -> 7k while mono"},
-            {false, true, true, false, "mono from the start, the same change on the first stereo block"},
-            {false, true, true, true, "mono from the start, the same change and a requested reset on the first stereo block"},
+            {true, false, false, false, false, "after stereo, no parameter change"},
+            {false, true, false, false, false, "mono from the start, Mode P1 -> T, Bias 0.45 -> 0.35 mA, Filter -> 7k while mono"},
+            {false, true, true, false, false, "mono from the start, the same change on the first stereo block"},
+            {false, true, true, true, false, "mono from the start, the same change and a requested reset on the first stereo block"},
+            {false, true, false, false, true,
+             "mono from the start, a Standard -> HQ slot built at P1 and adopted on the first stereo block, the same change "
+             "after the build"},
         };
         for (const Case& c : cases) {
             Settings s;
@@ -563,21 +570,31 @@ int main() {
             const std::size_t blk = 64, n = L.size();
             const std::size_t at1 = std::size_t(0.15 * s.fs) / blk * blk;   // stereo -> mono (a) / a change while mono
             const std::size_t at2 = std::size_t(0.30 * s.fs) / blk * blk;   // mono -> stereo
+            const std::size_t at_q = at2 - 4 * blk;                         // e: the HQ slot is built before this block
             Settings t = s;
+            if (c.quality_switch) t.quality = mapvs::kHQ;
             if (c.change) {
                 t.mode6 = mapvs::kT;
                 t.bias6 = 0.35;
                 t.filter6 = mapvs::kFilter7k;
             }
             // run the engine (nch per block as above), or a stereo-throughout engine for the left channel's comparison
-            auto run = [&](Engine& eng, bool always_stereo, std::vector<float>& oL, std::vector<float>& oR, bool armed) {
+            auto run = [&](Engine& eng, bool always_stereo, std::vector<float>& oL, std::vector<float>& oR, bool armed) -> bool {
                 set_all(eng, s);
                 eng.set_bypass(false);
                 eng.prepare(s.fs);
                 oL.assign(n, 0.0f);
                 oR.assign(n, 0.0f);
+                bool built = !c.quality_switch;
                 for (std::size_t pos = 0; pos < n; pos += blk) {
-                    if (c.change && pos == (c.change_at_stereo ? at2 : at1)) {
+                    if (c.quality_switch && pos == at_q) {
+                        eng.set_quality(mapvs::kHQ);       // the worker builds HQ at the current (old) targets
+                        for (int w = 0; w < 400 && !eng.switch_pending(); ++w)
+                            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                        built = eng.switch_pending();
+                    }
+                    const std::size_t change_at = c.quality_switch ? at_q : (c.change_at_stereo ? at2 : at1);
+                    if (c.change && pos == change_at) {
                         eng.set_mode6(t.mode6);
                         eng.set_bias6(t.bias6);
                         eng.set_filter6(t.filter6);
@@ -590,30 +607,35 @@ int main() {
                     if (armed) process_armed(eng, in, out, nch, len);
                     else eng.process(in, out, nch, len);
                 }
+                return built;
             };
             std::vector<float> pL, pR, sL, sR;
             g_allocs = 0;
             map_rt_clear();
-            run(e, false, pL, pR, true);
+            const bool built = run(e, false, pL, pR, true);
             const long allocs = g_allocs.load(), hooked = map_rt_count();
             auto other = std::make_unique<Engine>();
-            run(*other, true, sL, sR, false);
+            const bool built_other = run(*other, true, sL, sR, false);
             other->release();
+            // e: the slot switch's fade-in (Engine kSwitchSeconds, 5 ms) scales the first samples of both channels
+            const std::size_t skip = c.quality_switch ? std::size_t(std::lround(0.005 * s.fs)) : 0;
             // the right channel from the first stereo block on, against the core reset there
             const std::vector<float> Lt(L.begin() + long(at2), L.end()), Rt(R.begin() + long(at2), R.end());
             std::vector<float> rL, rR;
             int lat = 0;
             const bool ref_ok = reference(t, Lt, Rt, rL, rR, lat);
             const int pad = e.latency_samples() - lat;
-            const std::vector<float> got(pR.begin() + long(at2), pR.end());
-            const Diff dr = compare(got, delayed(rR, pad));
+            const std::vector<float> got(pR.begin() + long(at2 + skip), pR.end());
+            const std::vector<float> want = delayed(rR, pad);
+            const Diff dr = compare(got, std::vector<float>(want.begin() + long(skip), want.end()));
             const Diff dl = compare(pL, sL);
             const double tol = c.change ? 1e-6 : 0.0;
-            check(ref_ok && dr.max_abs <= tol && dr.nonfinite == 0 && dr.peak_ref > 1e-2 && dl.max_abs == 0.0 &&
-                      dl.nonfinite == 0 && allocs == 0 && hooked == 0 && e.active_mode6() == t.mode6,
+            check(ref_ok && built && built_other && dr.max_abs <= tol && dr.nonfinite == 0 && dr.peak_ref > 1e-2 &&
+                      dl.max_abs == 0.0 && dl.nonfinite == 0 && allocs == 0 && hooked == 0 && e.active_mode6() == t.mode6 &&
+                      e.active_quality() == (c.quality_switch ? mapvs::kHQ : mapvs::kStandard),
                   std::string("6AS6 mono -> stereo without re-activation (#183), ") + c.what +
                       ": right output == the core reset at the first stereo block, left unchanged, no allocation / lock",
-                  fmt("right max abs diff %.3g at sample %.0f after the change (tol %.0g)", dr.max_abs, double(dr.at), tol) +
+                  fmt("right max abs diff %.3g at sample %.0f after the change (tol %.0g)", dr.max_abs, double(dr.at + skip), tol) +
                       fmt(", reference peak %.3g; left vs stereo throughout %.3g; ", dr.peak_ref, dl.max_abs) +
                       fmt("%.0f allocations, %.0f hooked calls ", double(allocs), double(hooked)) + map_rt_last());
         }
