@@ -48,13 +48,15 @@ constexpr double kPi = 3.14159265358979323846;
 constexpr double kDefaultTolDb = 0.1;               // each path's default setting: unity small-signal gain
 constexpr double kMatchTolDb = 0.1;                 // the two defaults against each other
 
-struct Setting { const char* name; int valve; double bias12, bias6; int mode6; bool supported; };
+// reference: the path's calibration case (exactly one per path, checked in main(); it must be the path's parameter
+// defaults in map_params.h, so a change of default shows here as a failure rather than a silent re-reference)
+struct Setting { const char* name; int valve; double bias12, bias6; int mode6; bool supported, reference; };
 const Setting kSettings[] = {
-    {"12AX7 Bias 1.0 (default)", mapvs::k12AX7, 1.0, 0.45, mapvs::kP1, true},
-    {"6AS6 P1 0.3 mA", mapvs::k6AS6, 1.0, 0.3, mapvs::kP1, true},
-    {"6AS6 P1 0.45 mA (default)", mapvs::k6AS6, 1.0, 0.45, mapvs::kP1, true},
-    {"6AS6 T 0.45 mA", mapvs::k6AS6, 1.0, 0.45, mapvs::kT, true},
-    {"6AS6 P2 0.45 mA (experimental)", mapvs::k6AS6, 1.0, 0.45, mapvs::kP2, false},
+    {"12AX7 Bias 1.0 (default)", mapvs::k12AX7, 1.0, 0.45, mapvs::kP1, true, true},
+    {"6AS6 P1 0.3 mA", mapvs::k6AS6, 1.0, 0.3, mapvs::kP1, true, false},
+    {"6AS6 P1 0.45 mA (default)", mapvs::k6AS6, 1.0, 0.45, mapvs::kP1, true, true},
+    {"6AS6 T 0.45 mA", mapvs::k6AS6, 1.0, 0.45, mapvs::kT, true, false},
+    {"6AS6 P2 0.45 mA (experimental)", mapvs::k6AS6, 1.0, 0.45, mapvs::kP2, false, false},
 };
 struct Level { const char* name; double peak, drive, f0; };      // input sine peak (FS), Drive, frequency (Hz)
 const Level kLevels[] = {
@@ -197,27 +199,42 @@ int main(int argc, char** argv) {
         }
     }
 
-    // the defaults: kSettings[0] (12AX7) and the 6AS6 default
-    std::size_t d6 = 0;
+    // the reference cases: exactly one per path, at the path's parameter defaults
+    std::size_t ref[mapvs::kNumValves] = {}, nref[mapvs::kNumValves] = {};
     for (std::size_t si = 0; si < NS; ++si)
-        if (kSettings[si].valve == mapvs::k6AS6 && std::strstr(kSettings[si].name, "(default)")) d6 = si;
-    for (std::size_t si : {std::size_t(0), d6}) {
+        if (kSettings[si].reference) { ref[kSettings[si].valve] = si; ++nref[kSettings[si].valve]; }
+    if (nref[mapvs::k12AX7] != 1 || nref[mapvs::k6AS6] != 1) {
+        std::printf("FAIL  expected one reference case per path, found 12AX7 %zu, 6AS6 %zu\n", nref[mapvs::k12AX7],
+                    nref[mapvs::k6AS6]);
+        return 1;
+    }
+    const std::size_t d12 = ref[mapvs::k12AX7], d6 = ref[mapvs::k6AS6];
+    {
+        const Setting &a = kSettings[d12], &b = kSettings[d6];
+        const bool at_defaults = a.bias12 == mapvs::kBiasRange.def && b.bias6 == mapvs::kBias6Range.def &&
+                                 b.mode6 == mapvs::kMode6Default;
+        std::printf("%s  the reference cases are the paths' parameter defaults (12AX7 Bias %.3g; 6AS6 %s %.3g mA)\n",
+                    at_defaults ? "ok  " : "FAIL", mapvs::kBiasRange.def, mapvs::kMode6Names[mapvs::kMode6Default],
+                    mapvs::kBias6Range.def);
+        ok = ok && at_defaults;
+    }
+    for (std::size_t si : {d12, d6}) {
         const bool pass = std::fabs(small[si]) <= kDefaultTolDb;
         std::printf("%s  %s: small-signal gain %+.3f dB, unity within %.2f dB\n", pass ? "ok  " : "FAIL",
                     kSettings[si].name, small[si], kDefaultTolDb);
         ok = ok && pass;
     }
     {
-        const double d = small[d6] - small[0];
+        const double d = small[d6] - small[d12];
         const bool pass = std::fabs(d) <= kMatchTolDb;
         std::printf("%s  the defaults match: 6AS6 - 12AX7 %+.3f dB, within %.2f dB\n", pass ? "ok  " : "FAIL", d,
                     kMatchTolDb);
         ok = ok && pass;
     }
-    for (std::size_t si = 1; si < NS; ++si)
-        if (si != d6)
+    for (std::size_t si = 0; si < NS; ++si)
+        if (!kSettings[si].reference)
             std::printf("info  %s - 12AX7 default: %+.3f dB (the stage's own gain at this bias and mode; not checked%s)\n",
-                        kSettings[si].name, small[si] - small[0], kSettings[si].supported ? "" : ", experimental");
+                        kSettings[si].name, small[si] - small[d12], kSettings[si].supported ? "" : ", experimental");
     PluginContextFactory::instance().setPluginContext(nullptr);
     std::printf("%s\n", ok ? "PASS" : "FAIL");
     return ok ? 0 : 1;

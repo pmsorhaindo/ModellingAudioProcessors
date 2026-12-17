@@ -15,7 +15,8 @@
  *   4. after a live path switch, each path nulls against its own core again (after request_reset); a filter-only
  *      change on the running 6AS6 stage nulls against the core switched at the same block
  *   4a. the reference level (#181): each path's default plays small signals at unity, and after a live valve switch
- *      the output is at the new path's level as soon as the fade-in ends
+ *      the output is at the new path's level 10-20 ms after the adoption (the 5 ms fade-in is over), within 0.5 dB of
+ *      its level 0.3 s later
  *   5. NaN / inf input, each path: output finite
  *   6. NaN / inf and out-of-range parameter values: sanitized, output finite; a host rate the 6AS6 core refuses runs
  *      the 12AX7 path

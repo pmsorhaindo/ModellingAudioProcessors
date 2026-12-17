@@ -297,8 +297,13 @@ Levels at the small-signal level, 0.05 V peak at the stage (−26.0 dBFS in), 1 
 | 6AS6 P2 0.45 mA (experimental) | 0.882× | −37.21 dB | −20.89 dB | −20.96 dB |
 
 - **Tolerance.** The two defaults match within 0.1 dB, and each plays at unity within 0.1 dB. `map_level_vst3` checks
-  both and measures 0.000 dB and +0.069 dB. `engine_test` checks the same unity within 0.25 dB in the engine, and
-  that after a live valve switch the output is at the new path's level as soon as the 5 ms fade-in ends.
+  both, at the small-signal calibration point above, and measures 0.000 dB and +0.069 dB. `engine_test` checks the
+  same unity within 0.25 dB in the engine. After a live valve switch it checks that the level 10–20 ms after the
+  adoption (the 5 ms fade-in is over) is within 0.5 dB of the level 0.3 s later: measured +0.069 / +0.070 dB in
+  both windows, both directions. Without the snap at the switch it reads −1.9 dB (to 6AS6) and +8.2 dB (to 12AX7)
+  there. **Michael's decision (PR #188, 17 Dec 2026):** keep this small-signal match at the defaults, the 1/9.772 map
+  and the 0.1 dB tolerance; leave the other biases and modes uncompensated; trim heavy drive with Output (later with
+  #144's user-view defaults). His listening check of the chosen level is still to come; its result goes on #181.
 - **Other biases and modes are not compensated.** They keep the stage's own gain change: −3.1 dB (P1 0.3 mA) to
   +2.4 dB (T 0.45 mA) against the 12AX7 path, and P2 about 21 dB below (the quiet mode, as documented:
   [dk6as6/RESULTS.md](../prototypes/fullstage/dk6as6/RESULTS.md)). Bias and Mode change the circuit's gain, and that is
@@ -306,8 +311,9 @@ Levels at the small-signal level, 0.05 V peak at the stage (−26.0 dBFS in), 1 
   and 27.5 ms mode switch, which is a change to the DSP and is not done here.
 - **Frequency.** At the small-signal level the 6AS6 path (filter off) is flat at 100 Hz, 1 kHz and 10 kHz within
   0.01 dB. The 12AX7 path is +0.01 dB at 100 Hz, +0.07 dB at 1 kHz and −1.65 dB at 10 kHz, which is its own response.
-- **At Drive 1 the match holds up to 0 dBFS**: the 12AX7 path is at −0.15 dB at 0 dBFS (1 V) and the 6AS6 default
-  is at +0.05 dB. At −18 dBFS both are at +0.07 dB.
+- **Drive 1, larger inputs.** At −18 dBFS both defaults are still at +0.07 dB (0.00 dB apart). At 0 dBFS (1 V) the
+  12AX7 path starts to compress: −0.15 dB against the 6AS6 default's +0.05 dB, a 0.20 dB gap. That is outside the
+  0.1 dB tolerance, which applies at the small-signal calibration point only.
 
 **Driven, the paths part.** The two stages compress differently. At 8 V the 12AX7 stage's gain is 22.1 dB, 14 dB
 below its small-signal gain. The 6AS6 stage at P1 0.45 mA is at 18.1 dB, only 1.7 dB below its own. So, with the same
