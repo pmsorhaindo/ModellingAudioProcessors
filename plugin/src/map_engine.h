@@ -213,6 +213,9 @@ private:
     // audio-thread state
     int active_ = 0;
     Switch sw_ = Switch::idle;
+    // the running slot's right 6AS6 stage has run every block since it was built or reset; false after a mono block,
+    // and the next stereo block resets it first (#183)
+    bool right6_current_ = true;
     Ramp drive_, output_, bypass_, sw_env_;
     int ramp_len_ = 0, bypass_len_ = 0, switch_len_ = 0;
     int dry_delay_ = 0, pad_ = 0;                       // dry delay = the reported latency; pad = reported - stage's

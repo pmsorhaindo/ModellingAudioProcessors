@@ -203,6 +203,7 @@ void Engine::adopt(int slot) noexcept {
     active_mode6_.store(s.cfg.mode6, std::memory_order_relaxed);
     active_bias6_.store(s.cfg.bias6, std::memory_order_relaxed);
     active_experimental_.store(s.experimental, std::memory_order_relaxed);
+    right6_current_ = true;
     if (s.cfg.valve == k6AS6) publish_6as6(s);
 }
 
@@ -224,6 +225,7 @@ void Engine::reset_audio_state() noexcept {
     bypass_.snap(byp ? 1.0 : 0.0);
     sw_env_.snap(1.0);
     sw_ = Switch::idle;
+    right6_current_ = true;
     dry_delay_ = latency_samples();
     pad_ = dry_delay_ - s.latency;
     if (pad_ < 0) pad_ = 0;
@@ -316,13 +318,27 @@ void Engine::process_chunk(const float* const* in, float* const* out, int nch, i
     }
 
     // 2. the stage (core drive and output are 1.0); in place on the scratch buffers. The 6AS6 path has one stage per
-    // channel: mono runs the left one only.
+    // channel: mono runs the left one only, and the right one is reset at the next stereo block (#183).
     Slot& s = *slot_[active_];
     if (s.cfg.valve == k12AX7) {
         s.tri.process(bufL_, bufR_, bufL_, bufR_, std::size_t(n));
     } else {
         s.pen[0].process(bufL_, bufL_, std::size_t(n));
-        if (nch > 1) s.pen[1].process(bufR_, bufR_, std::size_t(n));
+        if (nch > 1) {
+            // #183: the right stage did not run while the host sent mono blocks, so it is out of date (its state from
+            // the last stereo block, the mode and bias it had then). Reset it to the current targets, and clear its lane
+            // of the pad's delay line, which held the driven input that skipped the stage: the right channel then
+            // starts as from a re-activation, without one. Bounded, on this thread: LiveStage::reset() installs a pack
+            // only if the mode or bias moved (a pack copy and exact(); no allocation), and the lane is kRing doubles.
+            if (!right6_current_) {
+                s.pen[1].reset();
+                for (double& v : wet_[1]) v = 0.0;
+                right6_current_ = true;
+            }
+            s.pen[1].process(bufR_, bufR_, std::size_t(n));
+        } else {
+            right6_current_ = false;
+        }
         publish_6as6(s);
     }
     // 3. output gain, on the stage's own timeline (as before the pad existed: an Output move lines up with the same
