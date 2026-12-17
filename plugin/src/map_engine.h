@@ -182,6 +182,7 @@ private:
     void begin_chunk() noexcept;
     void adopt(int slot) noexcept;
     void publish_6as6(const Slot& s) noexcept;
+    void send_6as6_targets(Slot& s) noexcept;          // the Mode, Bias and Filter targets to both 6AS6 stages
     void reset_audio_state() noexcept;
     void start_worker();
     void stop_worker();
