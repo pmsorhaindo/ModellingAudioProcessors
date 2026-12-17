@@ -15,9 +15,10 @@ thread builds or inverts a matrix, takes a lock or allocates, and a switch costs
 | Filter | #103's 15 ms crossfade, unchanged | 1e-25 V | 2.1e-14 V | 1.4–30 V | 3e-4 V / 2e-2 V |
 | Drive / Output | the wrapper's 20 ms ramps, unchanged | 0 FS | 0 FS | 0.34–0.62 FS | 1e-6 FS |
 
-The voltages are at the stage output (core, standard 8×, 48 kHz). The plugin maps 1 V there to 1/64 FS at Output 1
-(`plugin/src/map_params.h`), so 1 mV = −96 dBFS. The plugin's own numbers, in full-scale units, are under "Through
-the plugin". Everything was measured on an Apple M1 (macOS, Apple clang 17, `-O2`) on 27 Nov 2026, with the commands
+The voltages are at the stage output (core, standard 8×, 48 kHz). The plugin mapped 1 V there to 1/64 FS at Output 1
+when this was measured, so 1 mV = −96 dBFS. Since #181 the 6AS6 path maps 1 V to 1/9.772 FS
+(`plugin/src/map_params.h`, the reference level), so 1 mV = −79.8 dBFS; the volts here are unchanged. The plugin's
+own numbers, in full-scale units, are under "Through the plugin". Everything was measured on an Apple M1 (macOS, Apple clang 17, `-O2`) on 27 Nov 2026, with the commands
 under "Reproduce"; the one-voice switch on 1 Dec 2026. Timings are informal in-test medians and were taken while other
 runs shared the machine.
 
@@ -40,7 +41,7 @@ measure 1e-25 V of rounding.
 
 **The change (decision map-161-one-voice-switch-loosen-73: Michael, PR #161, 1 Dec 2026, "Let's loosen the constraint
 for switching and switch with one voice").** A mode switch with a signal has its own limits, `LIMIT_SWITCH_STEP_SINE` =
-0.5 V at the stage output (7.81e-3 FS at the plugin) and `MIN_SWITCH_REDUCTION_HARD` = 2× against the hard switch:
+0.5 V at the stage output (7.81e-3 FS at the plugin then; 5.12e-2 FS since #181) and `MIN_SWITCH_REDUCTION_HARD` = 2× against the hard switch:
 - 0.5 V covers the one-voice switch's reported 0.023–0.23 V (PR #161, round 1) with a 2.2× margin. This branch's
   defaults measure 0.024–0.132 V over every pair, both biases, standard and hq: a 3.8× margin.
 - 2× against the hard switch: the measured minimum is 3.17× (P2 → P1 at 0.45 mA), a 1.6× margin. #73's 200× is the
@@ -275,6 +276,18 @@ hard switch).
 | Mode P1 ↔ T, P1 ↔ P2 (one voice), vs always running | ≤ 2.2e-14 FS | 3.4e-4–1.32e-3 FS (≥ 67.5× below the hard switch) | 0.011–0.023 FS (reported) | 0.085–0.84 FS (hard) | 4.69e-6 FS (#73) / 7.81e-3 FS and 2× (the switch's) |
 | Drive 0 ↔ 8, Output 0 ↔ 4 | 0 | 0 | — | 0.34–0.62 FS | 1e-6 FS |
 
+**Since #181** the 6AS6 path's output map is 1/9.772 FS per volt, not 1/64, so every figure in FS in the table above
+and below scales by 64 / 9.772 = 6.55× (+16.3 dB). The limits scale with it, because they are the same stage volts, so
+the margins do not change. Rerun on 17 Dec 2026 (`map_smoothing_test`, Apple M1):
+- P1 Bias: 4.8e-7 FS (one float rounding step at the larger output); T Bias: 6.2e-6–6.7e-6 FS in silence and
+  5.7e-6–7.3e-6 FS with a sine. Limits 3.07e-5 / 2.05e-3 FS. A single swap is 4.6–8.4 FS.
+- Mode at Drive 1: 2.2e-3–8.7e-3 FS (limit 5.12e-2 FS), still at least 67.5× below the hard switch. Mode at Drive 8:
+  0.073–0.155 FS (reported).
+- Drive / Output: 0 FS. The automation curve over block sizes differs by 0.144 FS (4.29 % of peak); the lag bound
+  is 0.482 FS.
+- `engine_test` 4c: after reset the stage nulls against the core prepared there to 1.19e-7 FS (limit 1e-6 FS,
+  unchanged).
+
 **Block sizes 16 / 64 / 512.**
 - Drive, Bias, Output, Mode and Filter stepped together at sample 5120 give the same output bit for bit. In the core
   too: bias, mode and filter changes, including a re-plan mid-ramp and a mode change during a switch, are bit-exact.
@@ -353,7 +366,8 @@ the hooks, now goes through the live path for every 6AS6 mode and bias change.
 ## Out of scope (left)
 
 - Valve and quality changes still go through the worker and the 5 ms fade-out / fade-in.
-- The paths' different levels are #22.
+- The paths' different levels were #22; #181 matched them at the defaults (`plugin/README.md`, "Host full scale ↔
+  volts").
 - The T panel range beyond 0.5 mA is #132 / #146.
 
 ## Reproduce

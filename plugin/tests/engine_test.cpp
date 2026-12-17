@@ -14,6 +14,8 @@
  *      neither allocates (operator new counted) nor locks, waits or makes a listed syscall (rt_hooks.cpp)
  *   4. after a live path switch, each path nulls against its own core again (after request_reset); a filter-only
  *      change on the running 6AS6 stage nulls against the core switched at the same block
+ *   4a. the reference level (#181): each path's default plays small signals at unity, and after a live valve switch
+ *      the output is at the new path's level as soon as the fade-in ends
  *   5. NaN / inf input, each path: output finite
  *   6. NaN / inf and out-of-range parameter values: sanitized, output finite; a host rate the 6AS6 core refuses runs
  *      the 12AX7 path
@@ -403,6 +405,58 @@ int main() {
         }
     }
 
+    // 4a. (#181) the output map follows the running path: a small 1 kHz sine (0.05 V at the stage) at Drive = Output
+    // = 1 and each path's default setting plays at unity (the reference level, map_params.h) within 0.25 dB, and after a
+    // live valve switch it is at the new path's level 10-20 ms after the adoption (the 5 ms fade-in is over) within
+    // 0.5 dB of 0.3 s later: the Output gain lands on the new map at the switch's silent point. A gain ramped from the
+    // old map over the 20 ms Output ramp instead measured -1.9 dB (to 6AS6) and +8.2 dB (to 12AX7) in that window.
+    for (int to : {mapvs::k6AS6, mapvs::k12AX7}) {
+        Settings s;
+        s.valve = to == mapvs::k6AS6 ? mapvs::k12AX7 : mapvs::k6AS6;
+        s.quality = mapvs::kStandard;
+        s.drive = s.output = 1.0;
+        s.bias = 1.0;
+        s.bias6 = 0.45;
+        s.mode6 = mapvs::kP1;
+        s.filter6 = mapvs::kFilterOff;
+        set_all(e, s);
+        e.set_bypass(false);
+        e.prepare(s.fs);
+        const std::size_t n = std::size_t(3.0 * s.fs), blk = 64, win = 480;   // 480: 10 cycles of 1 kHz
+        std::vector<float> x(n), yL(n, 0.0f), yR(n, 0.0f);
+        for (std::size_t i = 0; i < n; ++i) x[i] = float(0.05 * std::sin(2.0 * dkcore::PI * 1000.0 * double(i) / s.fs));
+        auto rms_db = [&](std::size_t a) {
+            double ss = 0.0, si = 0.0;
+            for (std::size_t i = a; i < a + win; ++i) {
+                ss += double(yL[i]) * double(yL[i]);
+                si += double(x[i]) * double(x[i]);
+            }
+            return 10.0 * std::log10(ss / si);              // output re input, dB (10 whole cycles: phase does not matter)
+        };
+        std::size_t pos = 0, adopted = 0;
+        auto run = [&](std::size_t upto, bool pace) {
+            for (; pos + blk <= upto; pos += blk) {
+                const float* in[2] = {x.data() + pos, x.data() + pos};
+                float* out[2] = {yL.data() + pos, yR.data() + pos};
+                process_armed(e, in, out, 2, int(blk));
+                if (!adopted && e.active_valve() == to) adopted = pos;   // adopt() runs at this block's start
+                if (pace && !adopted) std::this_thread::sleep_for(std::chrono::microseconds(300));
+            }
+        };
+        run(std::size_t(0.4 * s.fs), false);                // settle on the first path
+        const double before = rms_db(pos - win);
+        e.set_valve(to);
+        run(n - std::size_t(0.4 * s.fs), true);
+        const bool ok = adopted > 0 && adopted + std::size_t(0.35 * s.fs) < pos;
+        const double early = ok ? rms_db(adopted + 480) : 0.0;
+        const double late = ok ? rms_db(adopted + std::size_t(0.3 * s.fs)) : 0.0;
+        check(std::fabs(before) <= 0.25, std::string(valve_name(s.valve)) + " default, small signal: unity gain (#181)",
+              fmt("%+.3f dB", before));
+        check(ok && std::fabs(late) <= 0.25 && std::fabs(early - late) <= 0.5,
+              std::string("live valve -> ") + valve_name(to) + ": the new path's level from the end of the fade-in (#181)",
+              fmt("10-20 ms after the switch %+.3f dB, 0.3 s after %+.3f dB", early, late));
+    }
+
     // 4b. a filter-only change on the running 6AS6 stage (no rebuild): fixed 256-sample blocks so the engine's chunks
     // and the reference's blocks coincide; the reference core gets set_lpf before the same block
     for (int to : {mapvs::kFilter7k, mapvs::kFilter4k}) {
@@ -421,7 +475,7 @@ int main() {
         for (int c = 0; c < 2; ++c) {
             ref[c].prepare(s.fs, quality_6as6(s.quality), set);
             ref[c].set_drive(s.drive * mapvs::kVoltsPerFullScale);
-            ref[c].set_output(s.output * mapvs::kFullScalePerVolt);
+            ref[c].set_output(s.output * mapvs::kFullScalePerVolt6AS6);
         }
         const std::size_t blk = std::size_t(Engine::kChunk), at = 40 * blk;   // change at 0.21 s, > 15 ms before the end
         std::vector<float> pL(L.size()), pR(R.size()), rL(L.size()), rR(R.size()), uL(L.size()), uR(R.size());
@@ -460,7 +514,8 @@ int main() {
     // 27.5 ms one-voice switch) and ramps the bias (20 ms), so both have landed after 40 ms of audio, whatever the
     // worker does; no allocation, lock or syscall; reset there, the stage nulls (to the line's rounding) against a core
     // stage prepared at the target. Tolerance 1e-6 FS: the core's TOL_BUILT_ABS (1e-5 V) at 1/64 FS per volt, plus
-    // float output rounding.
+    // float output rounding. Since #181 the 6AS6 map is 1/9.772 FS per volt, so 1e-5 V is 1.02e-6 FS; the limit stays
+    // 1e-6 FS, slightly tighter than that (measured 1.19e-7 FS on an M1, float rounding at this output level).
     {
         Settings s;
         s.valve = mapvs::k6AS6;

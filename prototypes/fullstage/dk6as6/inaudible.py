@@ -26,10 +26,11 @@ how far each point's calibration could rise before the threshold term fails: it 
 SPL_FS_DB + spl_headroom_db.
 
 Full scale (0 dBFS): the analysed output's own sample peak, i.e. the alias level when the Output control puts the
-processed signal at full scale (the loudest level that does not clip). It does not depend on the provisional host
-volts mapping (#22, plugin/src/map_params.h: 1/64 of full scale per volt at Output 1). At 8 V drive the 6AS6 output
-peaks at 75-90 V, which that mapping would put 1.4-3 dB OVER full scale at Output 1. So normalising to the peak is the
-loudest non-clipping case at 8 V, and at 2 V it is louder than that mapping.
+processed signal at full scale (the loudest level that does not clip). It does not depend on the host volts mapping
+(#22, plugin/src/map_params.h: 1/64 of full scale per volt at Output 1 when this was written; since #181 the 6AS6 path
+maps 1/9.772). At 8 V drive the 6AS6 output peaks at 75-90 V, which the 1/64 mapping would put 1.4-3 dB OVER full
+scale at Output 1 (the 1/9.772 one 17.7-19.3 dB over). So normalising to the peak is the loudest non-clipping case
+at 8 V, and at 2 V it is louder than the 1/64 mapping.
 
 Products: a coherent tone on DFT bin m of an n-sample window (dk.aliasing.tone_bin), 20 Hz-20 kHz. In steady state
 every harmonic and every alias is a line exactly on a bin, so every bin except the harmonics' own (k m, k m < n / 2) is

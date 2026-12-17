@@ -190,8 +190,13 @@ std::uint64_t Engine::nonconverged_total() const {
 // The audio thread runs `slot` from now on (also prepare(), with the worker stopped). Reads only the slot's plain
 // fields, which the worker wrote before its release store of pending_; stores relaxed atomics. No ack here.
 void Engine::adopt(int slot) noexcept {
+    const int old_valve = slot_[active_]->cfg.valve;
     active_ = slot;
     const Slot& s = *slot_[slot];
+    // a valve change changes the output map (map_params.h full_scale_per_volt): land the Output gain on the new path's
+    // target here, at the switch's silent point (faded out), rather than ramp it across the fade-in
+    if (s.cfg.valve != old_valve)
+        output_.snap(output_t_.load(std::memory_order_relaxed) * full_scale_per_volt(s.cfg.valve));
     pad_ = latency_samples() - s.latency;               // >= 0: reported is the max over every stage at this rate
     if (pad_ < 0) pad_ = 0;
     wet_pos_ = 0;                                       // the old stage's delayed tail does not leak into the new one
@@ -219,7 +224,7 @@ void Engine::reset_audio_state() noexcept {
     if (s.cfg.valve == k12AX7) s.tri.reset();
     else for (auto& stage : s.pen) stage.reset();
     drive_.snap(drive_t_.load(std::memory_order_relaxed) * kVoltsPerFullScale);
-    output_.snap(output_t_.load(std::memory_order_relaxed) * kFullScalePerVolt);
+    output_.snap(output_t_.load(std::memory_order_relaxed) * full_scale_per_volt(s.cfg.valve));
     const bool byp = bypass_t_.load(std::memory_order_relaxed) || host_bypass_t_.load(std::memory_order_relaxed);
     bypass_.snap(byp ? 1.0 : 0.0);
     sw_env_.snap(1.0);
@@ -277,7 +282,7 @@ void Engine::begin_chunk() noexcept {
         }
     }
     drive_.set(drive_t_.load(std::memory_order_relaxed) * kVoltsPerFullScale, ramp_len_);
-    output_.set(output_t_.load(std::memory_order_relaxed) * kFullScalePerVolt, ramp_len_);
+    output_.set(output_t_.load(std::memory_order_relaxed) * full_scale_per_volt(s.cfg.valve), ramp_len_);
     const bool byp = bypass_t_.load(std::memory_order_relaxed) || host_bypass_t_.load(std::memory_order_relaxed);
     bypass_.set(byp ? 1.0 : 0.0, bypass_len_);
 }
