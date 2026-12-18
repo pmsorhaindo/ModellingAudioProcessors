@@ -127,6 +127,8 @@ public:
     // stage builds since construction (prepare() and the worker, successful or not): a 6AS6 mode or bias change must
     // not add one (#115; engine_test 4c)
     std::uint64_t build_count() const { return builds_.load(std::memory_order_relaxed); }
+    // a slot the worker has built and published, which the audio thread has not adopted yet (engine_test 4d)
+    bool switch_pending() const { return pending_.load(std::memory_order_acquire) >= 0; }
     static int latency_for(int valve, int quality, double sample_rate);      // a stage's own latency
     static int latency_for(int quality, double sample_rate) { return latency_for(k12AX7, quality, sample_rate); }
     static int reported_latency_for(double sample_rate);                     // max of latency_for over valves, qualities
@@ -182,6 +184,7 @@ private:
     void begin_chunk() noexcept;
     void adopt(int slot) noexcept;
     void publish_6as6(const Slot& s) noexcept;
+    void send_6as6_targets(Slot& s) noexcept;          // the Mode, Bias and Filter targets to both 6AS6 stages
     void reset_audio_state() noexcept;
     void start_worker();
     void stop_worker();
@@ -213,6 +216,9 @@ private:
     // audio-thread state
     int active_ = 0;
     Switch sw_ = Switch::idle;
+    // the last block was stereo (either path), or the stages were just reset: the running 6AS6 right stage is up to
+    // date. False after a mono block; the next stereo block on the 6AS6 path resets the right stage first (#183)
+    bool right6_current_ = true;
     Ramp drive_, output_, bypass_, sw_env_;
     int ramp_len_ = 0, bypass_len_ = 0, switch_len_ = 0;
     int dry_delay_ = 0, pad_ = 0;                       // dry delay = the reported latency; pad = reported - stage's

@@ -203,6 +203,8 @@ void Engine::adopt(int slot) noexcept {
     active_mode6_.store(s.cfg.mode6, std::memory_order_relaxed);
     active_bias6_.store(s.cfg.bias6, std::memory_order_relaxed);
     active_experimental_.store(s.experimental, std::memory_order_relaxed);
+    // right6_current_ is left as it is: a slot adopted on the first stereo block after mono blocks was built at the
+    // targets of its build, so its right stage is reset there too (PR #189 review round 2)
     if (s.cfg.valve == k6AS6) publish_6as6(s);
 }
 
@@ -214,16 +216,35 @@ void Engine::publish_6as6(const Slot& s) noexcept {
     active_experimental_.store(!st.supported(), std::memory_order_relaxed);
 }
 
+void Engine::send_6as6_targets(Slot& s) noexcept {
+    const auto f = dk6as6::Lpf(filter6_t_.load(std::memory_order_relaxed));
+    const auto m = dk6as6::Mode(mode6_t_.load(std::memory_order_relaxed));
+    const double b = bias6_t_.load(std::memory_order_relaxed);
+    for (auto& stage : s.pen) {
+        stage.set_lpf(f);
+        stage.set_mode(m);
+        stage.set_bias(b);
+    }
+}
+
 void Engine::reset_audio_state() noexcept {
     Slot& s = *slot_[active_];
-    if (s.cfg.valve == k12AX7) s.tri.reset();
-    else for (auto& stage : s.pen) stage.reset();
+    if (s.cfg.valve == k12AX7) {
+        s.tri.reset();
+    } else {
+        // the targets first, so the stages settle at this block's Mode, Bias and Filter rather than at the last ones
+        // they were given and then switch or ramp there (PR #189 review: a VST 3 setProcessing(true) restart whose
+        // first block also carries automation; on a mono -> stereo block, this reset is also the right stage's)
+        send_6as6_targets(s);
+        for (auto& stage : s.pen) stage.reset();
+    }
     drive_.snap(drive_t_.load(std::memory_order_relaxed) * kVoltsPerFullScale);
     output_.snap(output_t_.load(std::memory_order_relaxed) * kFullScalePerVolt);
     const bool byp = bypass_t_.load(std::memory_order_relaxed) || host_bypass_t_.load(std::memory_order_relaxed);
     bypass_.snap(byp ? 1.0 : 0.0);
     sw_env_.snap(1.0);
     sw_ = Switch::idle;
+    right6_current_ = true;
     dry_delay_ = latency_samples();
     pad_ = dry_delay_ - s.latency;
     if (pad_ < 0) pad_ = 0;
@@ -267,14 +288,7 @@ void Engine::begin_chunk() noexcept {
         // #115: the 6AS6 mode, bias and post-filter targets go straight to the running stages, which move there on this
         // thread (LiveStage: a mode switch, a bias ramp, the core's 15 ms filter crossfade, #103); read here once per
         // chunk, like the gain targets. The bias is the requested one: each mode clamps it to its own range (T: the cap).
-        const auto f = dk6as6::Lpf(filter6_t_.load(std::memory_order_relaxed));
-        const auto m = dk6as6::Mode(mode6_t_.load(std::memory_order_relaxed));
-        const double b = bias6_t_.load(std::memory_order_relaxed);
-        for (auto& stage : s.pen) {
-            stage.set_lpf(f);
-            stage.set_mode(m);
-            stage.set_bias(b);
-        }
+        send_6as6_targets(s);
     }
     drive_.set(drive_t_.load(std::memory_order_relaxed) * kVoltsPerFullScale, ramp_len_);
     output_.set(output_t_.load(std::memory_order_relaxed) * kFullScalePerVolt, ramp_len_);
@@ -316,15 +330,31 @@ void Engine::process_chunk(const float* const* in, float* const* out, int nch, i
     }
 
     // 2. the stage (core drive and output are 1.0); in place on the scratch buffers. The 6AS6 path has one stage per
-    // channel: mono runs the left one only.
+    // channel: mono runs the left one only, and the right one is reset at the next stereo block (#183).
     Slot& s = *slot_[active_];
     if (s.cfg.valve == k12AX7) {
         s.tri.process(bufL_, bufR_, bufL_, bufR_, std::size_t(n));
     } else {
         s.pen[0].process(bufL_, bufL_, std::size_t(n));
-        if (nch > 1) s.pen[1].process(bufR_, bufR_, std::size_t(n));
+        if (nch > 1) {
+            // #183: the first stereo block after mono blocks. The right stage did not run while the host sent mono
+            // blocks, so it is out of date: its state from the last stereo block and the mode and bias it had then, or,
+            // in a slot adopted since, the targets that slot was built at (PR #189 review round 2). Reset it to the
+            // current targets, and clear its lane
+            // of the pad's delay line, which held the driven input that skipped the stage: the right channel then
+            // starts as from a re-activation, without one. begin_chunk() has passed it this block's targets. Bounded,
+            // on this thread, no allocation: if the bias target moved, LiveStage::reset() first plans a ramp to it on
+            // the old mode's line (line_plan: one exact() solve), then, if the mode or bias moved, installs the target
+            // pack (install_line: a pack copy and a second exact()); the lane is kRing doubles.
+            if (!right6_current_) {
+                s.pen[1].reset();
+                for (double& v : wet_[1]) v = 0.0;
+            }
+            s.pen[1].process(bufR_, bufR_, std::size_t(n));
+        }
         publish_6as6(s);
     }
+    right6_current_ = nch > 1;                          // either path: a mono block leaves the 6AS6 right stage behind
     // 3. output gain, on the stage's own timeline (as before the pad existed: an Output move lines up with the same
     // stage samples), then the pad from the stage's latency up to the reported one: an exact integer delay
     for (int i = 0; i < n; ++i) {
