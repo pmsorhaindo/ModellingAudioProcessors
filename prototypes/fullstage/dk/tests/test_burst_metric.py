@@ -424,7 +424,7 @@ def test_committed_records_without_trajectories_are_rescored():
                     assert r["burst"]["min_rel"] < V.CRIT["burst_min_rel"], (fn, r["config"], r["burst"])
                 n += 1
     assert n == 352 + 144
-    for m, o in load("dk6as6/fit_comparison.json")["models"].items():     # rescored with its shipped FIR (PR #172)
+    for m, o in load("dk6as6/fit_comparison.json")["models"].items():  # k140 since #170
         b = o["vs_own_reference"]["burst"]
         assert b["min_rel"] < V.CRIT["burst_min_rel"] and "straddle_min_rel" in b and b["tau_tested"], (m, b)
     for mode, bias in (("P1", 0.1), ("P1", 0.25), ("P1", 0.45), ("P1", 0.6), ("T", 0.45)):
