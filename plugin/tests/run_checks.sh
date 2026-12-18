@@ -2,7 +2,7 @@
 # run_checks.sh -- the plugin checks (#22), after `cmake --build plugin/build`.
 #
 #   plugin/tests/run_checks.sh [build-dir]            engine and smoothing tests, VST 3 validator (normal +
-#                                                     extensive), VST 3 null
+#                                                     extensive), VST 3 null, the paths' levels (#181)
 #   plugin/tests/run_checks.sh [build-dir] --au       also: install the AU into ~/Library/Audio/Plug-Ins/Components
 #                                                     (the user's own folder), auval, AU null (arm64, and x86_64
 #                                                     under Rosetta when it is installed)
@@ -51,6 +51,9 @@ echo "== VST 3 null, 6AS6 path (48 kHz standard P1; 44.1 kHz eco = standard, T a
 "$BIN/map_null_vst3" "$VST3" --valve 0 --seconds 1
 "$BIN/map_null_vst3" "$VST3" --valve 0 --seconds 0.5 --fs 44100 --quality 0 --drive 4 --bias6 0.6 --mode6 1 --filter6 2
 "$BIN/map_null_vst3" "$VST3" --valve 0 --seconds 0.5 --quality 2 --drive 1 --bias6 0.45 --mode6 2 --filter6 1
+
+echo "== levels through the VST 3 (#181: the reference level; the two paths' defaults matched at small signals)"
+"$BIN/map_level_vst3" "$VST3"
 
 if [[ $AU == 1 ]]; then
     DEST="$HOME/Library/Audio/Plug-Ins/Components/$BUNDLE_FILE.component"
