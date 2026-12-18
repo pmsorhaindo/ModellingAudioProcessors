@@ -14,33 +14,64 @@ will not use a brand or device name.
 | `prototypes/fit6as6/` | our 6AS6 pentode model, fitted to the Raytheon 1960 datasheet curves (the dual-control g3 law is our own empirical model), verified in ngspice |
 | `prototypes/research/` | research notes: grid-current models, the panel controls of the unit that inspires the project, 6AS6 / 5725 datasheet survey |
 | `prototypes/fullstage/` | one valve gain stage with its reactive parts: ngspice references, the nodal DK model in Python (`dk/`, `dk6as6/`), demo renders (`demo/`) |
-| `prototypes/fullstage/cpp/` | **the realtime core**: header-only C++17 port of the 12AX7 stage (`dk_core.h`), its tests and CPU benchmark |
-| `plugin/` | the AU v2 + VST 3 wrapper of that core (code name Gyre), its build, tests and checks (`plugin/README.md`) |
+| `prototypes/fullstage/cpp/` | **the realtime cores**: header-only C++17 ports of the 12AX7 stage (`dk_core.h`) and the 6AS6 stage (`dk6as6_core.h`), their tests and CPU benchmarks |
+| `plugin/` | the AU v2 + VST 3 wrapper of those cores (code name Gyre), its build, tests and checks (`plugin/README.md`) |
 | `prototypes/wdf/` | **reference only**, not the shipping core: the same 12AX7 stage as a wave digital filter in Python (R-type root, triode solved by Newton), compared with the DK stage. The plugin does not depend on it |
 
-## Status (18 Nov 2026)
-**Done**
-- **Model.** One 12AX7 common-cathode stage (nodal DK method, Dempwolf–Zölzer triode with grid current), checked
-  against an ngspice reference that runs the same valve equations. Three quality settings: hq 16×, standard 8×
-  (default) and eco 4× with pre-warped valve capacitances. All three pass every criterion; the worst small-signal
+## Status (18 Dec 2026)
+The first test release, Gyre v0.1, is tracked in the
+[v0.1 milestone][m1] ("v0.1 testable in Ableton").
+Testing is in Ableton Live only; other hosts are out of scope for now (#182, closed 13 Dec 2026).
+
+**Done** (merged on `main`)
+- **12AX7 model.** One 12AX7 common-cathode stage (nodal DK method, Dempwolf–Zölzer triode with grid current),
+  checked against an ngspice reference that runs the same valve equations. Three quality settings: hq 16×, standard
+  8× (default) and eco 4× with pre-warped valve capacitances. All three pass every criterion; the worst small-signal
   error over 20 Hz–20 kHz is 0.013 / 0.052 / 0.054 dB (`prototypes/fullstage/dk/RESULTS.md`).
-- **Aliasing.** A pass criterion against a 64× ground truth, enforced by a blocking CI job with a baseline ratchet.
-- **C++ core** (`prototypes/fullstage/cpp/README.md`). No allocation or locks in `process()`, lock-free coefficient
-  swap, denormal guard, reported latency. It reproduces the Python stage's validation results in every setting.
-- **CPU** (`prototypes/fullstage/cpp/BENCHMARK.md`, Apple M1, 48 kHz). One mono instance at standard 8× takes
+- **12AX7 C++ core** (`prototypes/fullstage/cpp/README.md`). No allocation or locks in `process()`, lock-free
+  coefficient swap, denormal guard, reported latency, recovery from NaN / Inf audio and state (#137). It reproduces
+  the Python stage's validation results in every setting.
+- **12AX7 CPU** (`prototypes/fullstage/cpp/BENCHMARK.md`, Apple M1, 48 kHz). One mono instance at standard 8× takes
   11.1–14.3 % of one core, depending on level and math path. A stereo instance (`StereoStage`, two SIMD lanes) costs
-  1.25–1.35 × one mono instance with fast math and 1.57–1.67 × with libm, over the three quality settings.
-- **6AS6.** A datasheet fit that covers the low-current region (`prototypes/fit6as6/README.md`), and a Python DK
-  stage with the circuit values inferred in #102 (HT 200 V, Ra 270k, unbypassed cathode set by a target current over
-  0.1–0.6 mA) and the T / P1 / P2 Distortion-switch wirings of #111 (inferred; P2 is our hypothesis). Its supported
-  envelope, P1 at 0.1–0.6 mA and T at 0.1–0.3 mA, passes the 12AX7 stage's criteria against same-model ngspice
-  references and the aliasing quality gate (P1 ≤ −98 dBc at 8 V, standard 8× / 48 kHz); P2 and T above 0.3 mA are
-  experimental only (`prototypes/fullstage/dk6as6/RESULTS.md`). It is not ported to C++.
-- **Plugin, first loadable build** (`plugin/README.md`, #22). AU v2 and VST 3 wrappers under the code name Gyre (#116),
-  with a Valve parameter that picks the 6AS6 stage (the default) or the stereo 12AX7 stage (#114). Parameters: Drive,
-  Output, Quality, Bypass and Valve; 12AX7 Bias; 6AS6 Bias, Mode (P2 experimental only, T capped at 0.5 mA) and
-  Filter. On the M1 it passes the Steinberg validator and `auval`, and offline renders through both plugins null
-  exactly against each path's C++ core.
+  1.25–1.35 × one mono instance with fast math and 1.57–1.67 × with libm; with the vectorised maths of #67 (the
+  default with fast math) 1.13–1.21 ×. On the x86-64 Linux benchmark (#76) a stereo instance costs 1.37–1.55 × one
+  mono instance with fast math and 1.38–1.53 × with libm (both with the per-lane maths), and 1.27–1.43 × with the
+  vector maths (fast).
+- **Host sample rates** (#74, closed). The 12AX7 stage passes its reference criteria in Python and C++ at 44.1, 48,
+  88.2, 96, 176.4 and 192 kHz with fixed factors (PR #95). At 44.1 kHz it runs a longer first FIR and has its own
+  aliasing budget (#96, PR #98), which does not claim to meet every original 48 kHz limit. The 6AS6 stage's
+  aliasing is measured and guarded at 44.1 and 48 kHz; its full ngspice comparison is at 48 kHz, with T-mode burst,
+  blocking, recovery and THD checks also at 44.1 kHz (#131, `dk6as6/results_grid_bounds_T_44100.json`); and its C++
+  tests prepare and process at the same six rates. What is still untested is under "Not done".
+- **Aliasing guards.** Blocking CI jobs with a per-tone baseline ratchet: the 12AX7 stage at 48 and 44.1 kHz,
+  against a pass criterion set from a 64× ground truth, and the 6AS6 stage, Python and C++, at 48 and 44.1 kHz.
+- **6AS6 model** (`prototypes/fullstage/dk6as6/RESULTS.md`). A datasheet fit that covers the low-current region
+  (`prototypes/fit6as6/README.md`), and a Python DK stage with the circuit values inferred in #102 (HT 200 V, Ra 270k,
+  unbypassed cathode set by a target current over 0.1–0.6 mA), the T / P1 / P2 Distortion-switch wirings of #111
+  (inferred), the post-distortion low-pass (#103), a borrowed, unvalidated g1 grid-current law (#112) and the k140
+  resampler (#134). Its supported envelope, P1 at 0.1–0.6 mA and T at 0.1–0.5 mA with grid current, passes the 12AX7
+  stage's criteria against same-model ngspice references at 48 kHz (T also at 44.1 kHz for burst, blocking,
+  recovery and THD, nominal grid law and the #131 bounds). P2 is experimental only: a voiced mode, not
+  sourced (#123, PR #179; #178).
+- **6AS6 C++ core** (`prototypes/fullstage/cpp/README-6as6.md`, #104, PR #133). `dk6as6_core.h` reproduces the
+  44 committed `dk6as6.validate` results (48 kHz, standard and hq) with the C++ core in place of the Python stage.
+  `LiveStage` moves Bias and Mode on the audio thread without allocation or locks (#115, PR #161). PR #163 adds
+  opt-in fast maths, a lazier Jacobian and a two-lane stereo kernel; the plugin does not use them yet.
+- **6AS6 CPU** (`prototypes/fullstage/cpp/m1_timing/README.md`, Apple M1, 48 kHz, one instance, quiet-window run,
+  #143). Standard 8× stereo takes 55–68 % of one core; HQ 16× stereo takes 109–119 % and overruns a 64-sample
+  callback at the median.
+- **Plugin** (`plugin/README.md`, #22). AU v2 and VST 3 wrappers under the code name Gyre (#116), with a Valve
+  parameter that picks the 6AS6 stage or the stereo 12AX7 stage (#114). A new instance opens on the 6AS6 path at
+  Standard, P1 0.45 mA, filter off (#143, PR #162). Parameters: Drive, Output, Quality, Bypass and Valve; 12AX7 Bias;
+  6AS6 Bias (T capped at 0.5 mA), Mode (P2 experimental only) and Filter. 6AS6 Bias and Mode change live,
+  sample-aligned (#115). A 6AS6 instance that a host changes from mono to stereo without re-activating resets the
+  right stage at the first stereo block (#183, PR #189). The engine test checks for no allocation, lock or listed
+  syscall on the audio thread, and offline renders through both plugins null exactly against each path's C++ core.
+  The host shows its generic parameter UI.
+- **Plugin checks and install** (#140, #142). The macOS plugin CI job builds both bundles and runs the Steinberg
+  validator, `auval` and pluginval at strictness 10 on pushes to `main`, ready PRs and manual dispatch; manual runs
+  keep the bundles as Actions artifacts for seven days. `plugin/install.sh` installs a build locally, and
+  `plugin/README.md` has an Ableton Live smoke checklist.
 - **WDF reference** (#12, `prototypes/wdf/README.md`, `prototypes/wdf/RESULTS.md`). A wave digital filter version of
   the 12AX7 stage, kept as a reference implementation for comparison, not as the shipping core. It passes the DK
   stage's criteria in every setting, with the same output as the DK stage to ≤ 7.4e-8 V. In Python it is 0.92–0.94×
@@ -51,21 +82,46 @@ will not use a brand or device name.
   [6AS6 datasheets](prototypes/research/6as6-datasheets.md).
 
 **Not done** (see the issues)
-- **The plugin is a first build only.** Still open: a working name, after which the IDs change (#75); host
-  sample rates other than 48 kHz, which are untested against the reference (#74); and a
-  calibrated mapping from host full scale to the stage's volts (the current one is provisional).
-- Stereo vector maths (#67, draft PR #68) and the x86-64 stereo benchmark (#76).
-- Octatrack effect-slot port: a cut-down table model (#23) and a DSP56300 cycle count (#24). Nothing has run on
-  that hardware; by the estimate in `prototypes/fullstage/research/octatrack-budget.md` the full model does not fit
-  a slot at any oversampling factor.
-**Known problems**
-- CI runs the Linux jobs on pull requests (including drafts) and on pushes to main. The two blocking macOS
-  jobs — a fullstage test on arm64 (#72, #85) and a plugin build-and-check (#22) — run only on pull requests
-  that are ready for review, and on manual dispatch. They are skipped on draft PRs and on pushes, including
-  to main, because macOS minutes bill at 10× on this private repository. Open PRs as drafts while iterating;
-  mark a PR ready for review to run the macOS jobs.
+- **Open v0.1 issues:** the tag-triggered public pre-release ([#141][i141]), user-view presets ([#144][i144]), the
+  12AX7-only fallback build ([#145][i145]), the graphics and design track ([#105][i105]) and the 6AS6 aliasing
+  decision ([#113][i113]).
+- **Open v0.1 pull requests** (drafts, not merged): the v0.1 WebView editor, [PR #149][p149] (#105); and the aliasing
+  rework, [PR #146][p146] (#113: standard 16×, hq 32×, a lower T cap proposed), which waits on Michael's decision.
+- **Aliasing at the default.** The default 6AS6 setting at Standard misses #113's inaudibility criterion at 8 V drive,
+  by 18.7 dB at 48 kHz and 12.7 dB at 44.1 kHz; HQ meets it for inputs below 20 kHz. Michael chose Standard for CPU
+  (27 Nov 2026, `plugin/README.md`, "Default Quality and CPU"). Inputs between 20 kHz and Nyquist image into the
+  audio band on both stages (#147).
+- **Level.** The host full scale ↔ stage volts mapping is provisional, and at the same Output the 6AS6 path plays
+  about 14–19 dB quieter than the 12AX7 path at small signals (#181; draft PR #188 is open, not merged).
+- **Sample rates still untested:** the 6AS6 stage against ngspice at any rate but 48 kHz, apart from the T-mode
+  checks at 44.1 kHz above, and its aliasing at any rate but 44.1 and 48 kHz; rates other than the six listed above
+  (the 12AX7 core's `prepare()` accepts any positive rate; the 6AS6 core's refuses host rates below about 4 kHz at
+  Standard, where the plugin runs the 12AX7 path instead, `plugin/README.md`); and a live change of the host rate.
+  The plugin's nulls ran at 44.1, 48 and 96 kHz.
+- A working name, after which the IDs change (#75).
+- P2 has no real-valve measurement behind it (#178).
+- Octatrack effect-slot port: a cut-down table model (#23, open PR #92) and a DSP56300 cycle count (#24). Nothing has
+  run on that hardware; by the estimate in `prototypes/fullstage/research/octatrack-budget.md` the full model does
+  not fit a slot at any oversampling factor.
 
-Nothing is signed, notarised, published or released.
+**CI**
+- The Linux jobs (tests, the aliasing guards, ruff) run on pull requests (including drafts) and on pushes to main.
+  The blocking macOS fullstage test on arm64 (#72, #85) runs only on pull requests that are ready for review and on
+  manual dispatch; the blocking macOS plugin job (#22, #140) also runs on pushes to main. Both are skipped on draft
+  PRs to save macOS minutes (#99). Open PRs as drafts while iterating; mark a PR ready for review to run the macOS
+  jobs.
+
+Nothing is signed with a developer identity, notarised, published or released; the builds carry ad-hoc signatures
+only (`plugin/README.md`).
+
+[m1]: https://github.com/pmsorhaindo/ModellingAudioProcessors/milestone/1
+[i105]: https://github.com/pmsorhaindo/ModellingAudioProcessors/issues/105
+[i113]: https://github.com/pmsorhaindo/ModellingAudioProcessors/issues/113
+[i141]: https://github.com/pmsorhaindo/ModellingAudioProcessors/issues/141
+[i144]: https://github.com/pmsorhaindo/ModellingAudioProcessors/issues/144
+[i145]: https://github.com/pmsorhaindo/ModellingAudioProcessors/issues/145
+[p146]: https://github.com/pmsorhaindo/ModellingAudioProcessors/pull/146
+[p149]: https://github.com/pmsorhaindo/ModellingAudioProcessors/pull/149
 
 ## Rules
 - Circuit values in the prototypes are example values, not values from any commercial unit.
