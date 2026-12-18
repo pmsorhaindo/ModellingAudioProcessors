@@ -27,7 +27,7 @@ these, so a renamed plugin looks like a new plugin to them, and old sessions wil
 | `src/au/map_au.cpp` | AU v2 effect (`ausdk::AUEffectBase`) |
 | `src/*/Info.plist.in` | bundle plists, filled from `map_identity.h` |
 | `tests/smoothing_test.cpp` | #73 / #115: full-range Drive / Output / Bias moves during a sine and silence on both paths (worst step vs a continuous reference, stated limits), 6AS6 Mode switches, block sizes 16 / 64 / 512, the Drive ramp vs aliasing ([12AX7 results](../prototypes/fullstage/cpp/RESULTS-smoothing.md), [6AS6 results](../prototypes/fullstage/cpp/RESULTS-smoothing-6as6.md)) |
-| `tests/engine_test.cpp` | engine tests, both paths: exact null vs each path's core (3 qualities × 44.1 / 48 / 96 kHz, stereo and mono; 6AS6 modes, the T cap, the filter), bypass, live quality / bias / valve / mode switches with no allocation, lock or listed syscall in `process()`, null after a switch, NaN / inf input and parameters, saved-state decoding |
+| `tests/engine_test.cpp` | engine tests, both paths: exact null vs each path's core (3 qualities × 44.1 / 48 / 96 kHz, stereo and mono; 6AS6 modes, the T cap, the filter), bypass, live quality / bias / valve / mode switches with no allocation, lock or listed syscall in `process()`, null after a switch, a 6AS6 mono → stereo change without re-activation (#183), NaN / inf input and parameters, saved-state decoding |
 | `tests/rt_hooks.cpp` | test-only dylib linked into the engine test: counts locks, waits, allocations and common syscalls on the audio thread (dyld interposing) |
 | `tests/level_vst3.cpp` | #181: both paths' levels through the built VST 3 (small signal, −18 / 0 dBFS, Drive 1 / 4 / 8, 100 Hz–10 kHz); checks the reference level and the defaults' match |
 | `tests/null_vst3.cpp`, `tests/null_au.cpp` | offline renders **through the built plugins** (VST 3 hosting classes; AudioComponent API), compared to the direct core of either path; live valve switch; saved state (round trip, pre-#114 states, refused / sanitized values) |
@@ -363,8 +363,9 @@ the host of anything. The AU tail time and VST 3 `getTailSamples()` follow the r
   A Mode change during a switch waits for it to finish (at most 27.5 ms).
 - The 6AS6 path costs about 2.6× the 12AX7's instructions per sample and has no stereo SIMD kernel (README-6as6.md,
   "CPU"); HQ stereo overruns one Apple M1 core at 48 kHz (109–119 %, p50 106–115 % of a 64-sample callback, quiet-window run), and the default is Standard ([Default Quality and CPU](#default-quality-and-cpu-143)).
-- On the 6AS6 path a mono instance runs the left stage only; a host that changes from mono to stereo without
-  re-activating would get a stale right stage until the next reset.
+- On the 6AS6 path a mono instance runs the left stage only. If a host changes from mono to stereo without
+  re-activating, the right stage is reset to the current Mode, Bias and Filter at the first stereo block (#183), so the
+  right channel starts from rest there, as after a re-activation, while the left one carries on.
 - Sample rates other than 48 kHz are untested against the reference (#74). The plugin prepares at whatever rate the
   host gives. The wrapper's nulls were run at 44.1, 48 and 96 kHz, and the validators process at many more rates;
   neither tells whether the model is accurate there.
