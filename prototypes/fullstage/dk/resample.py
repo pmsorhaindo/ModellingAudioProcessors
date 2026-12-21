@@ -240,6 +240,9 @@ def design(kind, os, fs, fir=None):
             first, later = fir if fir is not None else ((first_fir_taps(fs), FIR_FIRST[1]), FIR_LATER)
             st.append(_FirHB(*(first if i == 0 else later)))
         elif kind == "iir":
+            if tbw <= 0:
+                raise ValueError(f"no iir half-band design at a {fs:g} Hz base rate: its passband edge "
+                                 f"({PASS_HZ:g} Hz) must be below fs/2")
             st.append(_IirHB(hiir_nbr_coefs(IIR_ATTEN_DB, tbw), tbw))
         else:
             raise ValueError(kind)

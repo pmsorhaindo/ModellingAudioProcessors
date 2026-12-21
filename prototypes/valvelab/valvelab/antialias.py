@@ -54,6 +54,9 @@ def naive(tab, x):
 
 
 def adaa1(tab, x, eps=1e-6):
+    x = np.asarray(x, float)
+    if len(x) == 0:
+        return np.zeros(0)
     xp = np.concatenate([[x[0]], x[:-1]])
     dx = x - xp
     Fx = tab.F(x)
@@ -91,10 +94,14 @@ def coherent_freq(f, fs, n):
     """Nearest frequency that sits on an ODD FFT bin. With n a power of two,
     every harmonic and every aliased harmonic then lands exactly on a bin and
     no alias can coincide with a true harmonic, so a rectangular window gives
-    a leakage-free measurement."""
+    a leakage-free measurement. The bin is always below Nyquist."""
+    if not 0 < f < fs / 2:
+        raise ValueError(f"f = {f} Hz must be between 0 and fs/2 = {fs / 2} Hz")
     j = int(round(f * n / fs))
     if j % 2 == 0:
         j += 1
+    while 2 * j >= n:
+        j -= 2
     return j * fs / n
 
 
