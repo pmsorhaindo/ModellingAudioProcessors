@@ -60,3 +60,22 @@ def test_c_bench_matches_python_if_built():
     x = (float(a) * np.sin(2 * np.pi * float(f0) * np.arange(4096) / 48000.0)).astype(np.float32)
     yc = np.fromfile(out, np.float32)[:4096]
     assert np.max(np.abs(yc - np.interp(x, xs, tf))) < 1e-3
+
+
+@pytest.mark.parametrize("f", [1.0, 5000.0, 23990.0, 23999.9])
+def test_coherent_freq_is_an_odd_bin_below_nyquist(f):
+    fs, n = 48000.0, 1024
+    f0 = AA.coherent_freq(f, fs, n)
+    j = f0 * n / fs
+    assert j == round(j) and j % 2 == 1 and 0 < f0 < fs / 2
+    assert abs(f0 - f) <= 1.5 * fs / n
+
+
+@pytest.mark.parametrize("f", [0.0, -10.0, 24000.0, 30000.0])
+def test_coherent_freq_rejects_tones_outside_the_band(f):
+    with pytest.raises(ValueError, match="fs/2"):
+        AA.coherent_freq(f, 48000.0, 1024)
+
+
+def test_adaa_of_an_empty_block_is_empty(tab):
+    assert AA.adaa1(tab[0], np.zeros(0)).shape == (0,)
