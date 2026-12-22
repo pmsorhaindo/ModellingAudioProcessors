@@ -4,6 +4,7 @@
  *
  *   test_live_6as6            every check, standard 8x at 48 kHz; one JSON line of metrics; exit 1 on any failure
  *   test_live_6as6 --hq       the same moves and switches at hq 16x too (slower; for the results file)
+ *   test_live_6as6 --stereo   live stereo bit parity at 8x and 16x (compile with -ffp-contract=off, as #135)
  *   test_live_6as6 --options  also the option sweep of the switch timing (fade-out, bridge and fade-in), printed
  *   test_live_6as6 --options-only   only that sweep (standard)
  *   test_live_6as6 --bridge-sweep   the bridge's quiet-input case (4b) over 10 Hz-1 kHz, 1e-4-0.1 V and every mode
@@ -681,10 +682,11 @@ static void timings(const Bench& b) {
 }
 
 int main(int argc, char** argv) {
-    bool hq = false, options = false;
+    bool hq = false, options = false, stereo = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--hq") hq = true;
+        if (a == "--stereo") stereo = true;
         if (a == "--options") options = true;
         if (a == "--options-only") { Bench b(STANDARD); option_sweep(b); return 0; }
         if (a == "--bridge-sweep") { Bench b(STANDARD); bridge_sweep(b); return g_fail ? 1 : 0; }
@@ -692,10 +694,10 @@ int main(int argc, char** argv) {
     }
     auto t0 = std::chrono::steady_clock::now();
     std::vector<Quality> qs{STANDARD};
-    if (hq) qs.push_back(HQ);
+    if (hq || stereo) qs.push_back(HQ);
     for (const Quality& q : qs) {
         Bench b(q);
-        test_live_stereo(b);
+        if (stereo) { test_live_stereo(b); continue; }
         test_line(b);
         test_rest(b);
         test_bias_moves(b, hq);
@@ -707,7 +709,7 @@ int main(int argc, char** argv) {
         timings(b);
     }
     check(!ALLOC_HOOKS || g_process_allocs == 0,
-          fmt("no allocation in LiveStage::process() / Stage::process(), throughout (%.0f)", double(g_process_allocs)));
+          fmt("no allocation in process(), throughout (%.0f)", double(g_process_allocs)));
     metric("alloc_hooks", ALLOC_HOOKS ? 1 : 0);
     metric("process_allocations", double(g_process_allocs));
     metric("seconds", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
