@@ -39,8 +39,11 @@ static bool read_state(IBStream* s, double (&norm)[kNumParams]) {
     int32 magic = 0, ext_version = 0;
     if (!st.readInt32(magic) || magic != kStateExtMagic) return decode_state(base, nullptr, norm);   // pre-#114
     if (!st.readInt32(ext_version) || ext_version < 1) return false;
-    for (double& v : ext)
-        if (!st.readDouble(v)) return false;
+    // Extension v1 ended at Filter. A truncated v2 must still fail before applying any value.
+    const int count = ext_version == 1 ? int(kMath6) - kNumParamsV1 : kNumParamsExt;
+    ext[kMath6 - kNumParamsV1] = default_norm(kMath6);
+    for (int i = 0; i < count; ++i)
+        if (!st.readDouble(ext[i])) return false;
     return decode_state(base, ext, norm);
 }
 
@@ -197,6 +200,7 @@ private:
         case kBias6: engine_.set_bias6(to_plain(kBias6Range, n)); break;
         case kMode6: engine_.set_mode6(index_from_norm(n, kNumModes6)); break;
         case kFilter6: engine_.set_filter6(index_from_norm(n, kNumFilters6)); break;
+        case kMath6: engine_.set_math6(index_from_norm(n, kNumMaths6)); break;
         default: break;
         }
     }
@@ -231,6 +235,7 @@ public:
                                                    kBias6Range.max, kBias6Range.def, 0, ParameterInfo::kCanAutomate));
         add_list(parameters, STR16("6AS6 Mode"), kMode6, kMode6Names, kNumModes6, kMode6Default);
         add_list(parameters, STR16("6AS6 Filter"), kFilter6, kFilter6Names, kNumFilters6, kFilter6Default);
+        add_list(parameters, STR16("6AS6 Maths"), kMath6, kMath6Names, kNumMaths6, kMath6Default);
         return kResultOk;
     }
 

@@ -103,6 +103,7 @@ static void set_all(mapvs::Engine& e, const Settings& s) {
     e.set_bias6(s.bias6);
     e.set_mode6(s.mode6);
     e.set_filter6(s.filter6);
+    e.set_math6(s.math6);
 }
 
 static bool all_finite(const std::vector<float>& a, const std::vector<float>& b) {
@@ -181,7 +182,7 @@ int main() {
     {
         using namespace mapvs;
         check(default_plain(kValve) == k6AS6 && default_plain(kQuality) == kStandard && default_plain(kMode6) == kP1 &&
-                  default_plain(kBias6) == 0.45 && default_plain(kFilter6) == kFilterOff &&
+                  default_plain(kBias6) == 0.45 && default_plain(kFilter6) == kFilterOff && default_plain(kMath6) == kFast &&
                   default_plain(kDrive) == 1.0 && default_plain(kOutput) == 1.0 && default_plain(kBypass) == 0.0 &&
                   default_plain(kBias) == 1.0,
               "defaults (#143), plain: 6AS6, Standard, P1, 0.45 mA, filter off, Drive / Output 1, bypass off, 12AX7 Bias 1");
@@ -189,7 +190,7 @@ int main() {
                   default_norm(kQuality) == quality_to_norm(kStandard) &&
                   default_norm(kMode6) == index_to_norm(kP1, kNumModes6) &&
                   default_norm(kBias6) == to_norm(kBias6Range, 0.45) &&
-                  default_norm(kFilter6) == index_to_norm(kFilterOff, kNumFilters6) &&
+                  default_norm(kFilter6) == index_to_norm(kFilterOff, kNumFilters6) && default_norm(kMath6) == 0.0 &&
                   default_norm(kDrive) == to_norm(kDriveRange, 1.0) && default_norm(kOutput) == to_norm(kOutputRange, 1.0) &&
                   default_norm(kBypass) == 0.0 && default_norm(kBias) == to_norm(kBiasRange, 1.0),
               "defaults (#143), normalized: the same values");
@@ -268,6 +269,7 @@ int main() {
             s.mode6 = c.mode;
             s.bias6 = c.bias;
             s.filter6 = c.filter;
+            s.math6 = mapvs::kExact;
             null_case(e, s, describe(s));
             check(e.active_bias6() == c.want_bias && e.active_mode6() == c.mode && e.active_experimental() == c.experimental,
                   "  built at " + fmt("%.2f mA", c.want_bias) + (c.experimental ? ", experimental" : ", supported"),
@@ -487,6 +489,7 @@ int main() {
             const int n = int(std::min<std::size_t>(64, n40 - pos));
             const float* in[2] = {a.data() + pos, b.data() + pos};
             float* out[2] = {oa.data() + pos, ob.data() + pos};
+            e.set_math6((pos / 64) % 2 ? mapvs::kExact : mapvs::kFast);
             process_armed(e, in, out, 2, n);
         }
         const bool landed = e.active_mode6() == mapvs::kT && e.active_bias6() == 0.35 && e.active_valve() == mapvs::k6AS6 &&
@@ -501,6 +504,7 @@ int main() {
         const bool no_build = e.build_count() == builds0;
         e.request_reset();
         Settings t = s;
+        t.math6 = mapvs::kExact;
         t.mode6 = mapvs::kT;
         t.bias6 = 0.35;
         int lat = 0;
@@ -510,7 +514,7 @@ int main() {
         const Diff dl = compare(pL, delayed(rL, pad)), dr = compare(pR, delayed(rR, pad));
         check(landed && rt_clean && no_build && dl.max_abs <= 1e-6 && dr.max_abs <= 1e-6 && dl.nonfinite == 0 &&
                   dr.nonfinite == 0,
-              "live 6AS6 mode P1 -> T and bias 0.45 -> 0.35 mA on the running stage: landed within 40 ms, no build "
+              "live 6AS6 mode P1 -> T and bias 0.45 -> 0.35 mA while toggling Maths: landed within 40 ms, no build "
               "(counted, after the worker has polled), no allocation / lock / syscall; after reset nulls vs the core "
               "prepared there",
               fmt("mode %.0f, bias %.3g mA; max abs diff L %.3g", double(e.active_mode6()), e.active_bias6(), dl.max_abs) +
@@ -557,8 +561,9 @@ int main() {
              "mono from the start, a Standard -> HQ slot built at P1 and adopted on the first stereo block, the same change "
              "after the build"},
         };
-        for (const Case& c : cases) {
+        for (int math : {mapvs::kFast, mapvs::kExact}) for (const Case& c : cases) {
             Settings s;
+            s.math6 = math;
             s.valve = mapvs::k6AS6;
             s.seconds = 0.45;
             s.drive = 4.0;
@@ -633,7 +638,7 @@ int main() {
             check(ref_ok && built && built_other && dr.max_abs <= tol && dr.nonfinite == 0 && dr.peak_ref > 1e-2 &&
                       dl.max_abs == 0.0 && dl.nonfinite == 0 && allocs == 0 && hooked == 0 && e.active_mode6() == t.mode6 &&
                       e.active_quality() == (c.quality_switch ? mapvs::kHQ : mapvs::kStandard),
-                  std::string("6AS6 mono -> stereo without re-activation (#183), ") + c.what +
+                  std::string("6AS6 mono -> stereo without re-activation (#183), ") + mapvs::kMath6Names[math] + ", " + c.what +
                       ": right output == the core reset at the first stereo block, left unchanged, no allocation / lock",
                   fmt("right max abs diff %.3g at sample %.0f after the change (tol %.0g)", dr.max_abs, double(dr.at + skip), tol) +
                       fmt(", reference peak %.3g; left vs stereo throughout %.3g; ", dr.peak_ref, dl.max_abs) +

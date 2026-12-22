@@ -105,6 +105,7 @@ public:
         case kBias6: fill(info, CFSTR("6AS6 Bias (mA)"), kAudioUnitParameterUnit_Generic, kBias6Range); break;
         case kMode6: fill_list(info, CFSTR("6AS6 Mode"), kNumModes6, kMode6Default); break;
         case kFilter6: fill_list(info, CFSTR("6AS6 Filter"), kNumFilters6, kFilter6Default); break;
+        case kMath6: fill_list(info, CFSTR("6AS6 Maths"), kNumMaths6, kMath6Default); break;
         default: return kAudioUnitErr_InvalidParameter;
         }
         return noErr;
@@ -118,6 +119,7 @@ public:
         case kValve: list = kValveNames; count = kNumValves; break;
         case kMode6: list = kMode6Names; count = kNumModes6; break;
         case kFilter6: list = kFilter6Names; count = kNumFilters6; break;
+        case kMath6: list = kMath6Names; count = kNumMaths6; break;
         default: return kAudioUnitErr_InvalidProperty;
         }
         if (!outStrings) return noErr;                  // asking whether strings exist
@@ -254,6 +256,7 @@ private:
         case kBias6: engine_.set_bias6(v); break;
         case kMode6: engine_.set_mode6(int(v)); break;
         case kFilter6: engine_.set_filter6(int(v)); break;
+        case kMath6: engine_.set_math6(int(v)); break;
         default: break;
         }
     }
