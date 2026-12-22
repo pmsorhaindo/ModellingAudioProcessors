@@ -29,7 +29,7 @@
  *   8. no allocation in process(), throughout; informal timings.
  * Worst step = max_n |r[n] - r[n-1]|, r = y - y_ref, at the base rate, in volts at the stage output.
  * Build: c++ -std=c++17 -O2 -Wall -Wextra -pedantic -pthread -o test_live_6as6 cpp/test_live_6as6.cpp */
-#include "dk6as6_core.h"
+#include "dk6as6_stereo.h"
 
 #include <algorithm>
 #include <cfloat>
@@ -582,6 +582,64 @@ static void test_extreme_finite_input(const Bench& b) {
     }
 }
 
+// #164: exercise the plugin's live driver against two independent mono voices. Different signals force different
+// bridge fits and Newton masks. Retarget bias in flight, cross T's cap, and switch maths during a mode change.
+static void test_live_stereo(const Bench& b) {
+    constexpr std::size_t n = 8192, block = 113;
+    Vec x[2] = {sine(4.0, 220.0, n), sine(0.7, 330.0, n)};
+    x[1][3350] = NAN;
+    x[0][5400] = INFINITY;
+    for (LawMath math : {LawMath::libm, LawMath::fast}) {
+        Settings set;
+        set.math = math;
+        auto lines = std::make_unique<Lines>();
+        Pack p;
+        auto pair = std::make_unique<LiveStereoStage>();
+        auto mono = std::make_unique<LiveStage[]>(2);
+        bool ok = build_lines(*lines, FS * b.q.os, set, RANGES) == Status::ok &&
+                  build_pack(p, FS * b.q.os, set) == Status::ok &&
+                  pair->prepare(FS, b.q.os, *lines, p) == Status::ok;
+        for (int c = 0; c < 2; ++c) ok = ok && mono[c].prepare(FS, b.q.os, *lines, p) == Status::ok;
+        if (!ok) { check(false, "live stereo prepare"); return; }
+        auto toggled = std::make_unique<LiveStereoStage>();
+        if (toggled->prepare(FS, b.q.os, *lines, p) != Status::ok) { check(false, "automation prepare"); return; }
+        Vec ref[2] = {Vec(n), Vec(n)}, y[2] = {x[0], x[1]}, switched[2] = {Vec(n), Vec(n)};
+        for (std::size_t i = 0; i < n; i += block) {
+            const std::size_t len = std::min(n - i, block);
+            const Mode m = i < 1800 ? Mode::P1 : i < 3700 ? Mode::T : i < 5700 ? Mode::P2 : Mode::P1;
+            const double bias = i < 1500 ? BIAS_MA : i < 2050 ? 0.1 : i < 4600 ? 0.6 : 0.3;
+            const Lpf filter = i < 2300 ? Lpf::off : i < 5000 ? Lpf::k4 : Lpf::k7;
+            for (int c = 0; c < 2; ++c) {
+                mono[c].set_mode(m);
+                mono[c].set_bias(bias);
+                mono[c].set_lpf(filter);
+                mono[c].process(&x[c][i], &ref[c][i], len);
+            }
+            CountAllocs count;
+            pair->set_targets(m, bias, filter, math);
+            pair->process(&y[0][i], &y[1][i], &y[0][i], &y[1][i], len);
+            toggled->set_targets(m, bias, filter, (i / block) % 2 ? LawMath::fast : LawMath::libm);
+            toggled->process(&x[0][i], &x[1][i], &switched[0][i], &switched[1][i], len);
+            g_process_allocs += count.n();
+            ok = ok && pair->paired() && toggled->paired();
+        }
+        double err = 0.0, delta = 0.0;
+        bool finite = true;
+        for (int c = 0; c < 2; ++c) {
+            for (double v : y[c]) ok = ok && std::isfinite(v);
+            for (double v : switched[c]) finite = finite && std::isfinite(v);
+            err = std::max(err, maxdiff(y[c], ref[c]));
+            delta = std::max(delta, maxdiff(switched[c], ref[c]));
+            ok = ok && pair->channel(c).switches() == 3 && pair->channel(c).nonconverged() == mono[c].nonconverged();
+        }
+        check(ok && err == 0.0, std::string("live stereo ") + to_string(math) +
+              fmt(" vs two mono live voices, %.0fx, in-place, worst error %.3g V", b.q.os, err));
+        // Requiring a nonzero difference against each held path catches a selector stuck on either law.
+        check(finite && delta > 0.0 && delta <= TOL_BUILT_ABS,
+              fmt("live maths automation across ramps and bridges, worst error %.3g V", delta));
+    }
+}
+
 // ---- 8. timings (informal) ------------------------------------------------------------------------------------
 static void timings(const Bench& b) {
     using clk = std::chrono::steady_clock;
@@ -637,6 +695,7 @@ int main(int argc, char** argv) {
     if (hq) qs.push_back(HQ);
     for (const Quality& q : qs) {
         Bench b(q);
+        test_live_stereo(b);
         test_line(b);
         test_rest(b);
         test_bias_moves(b, hq);
