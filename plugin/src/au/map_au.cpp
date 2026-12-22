@@ -125,7 +125,7 @@ public:
         if (!outStrings) return noErr;                  // asking whether strings exist
         constexpr int kMaxNames = 3;
         static_assert(int(kNumQualities) <= kMaxNames && int(kNumValves) <= kMaxNames && int(kNumModes6) <= kMaxNames &&
-                      int(kNumFilters6) <= kMaxNames, "every list fits");
+                      int(kNumFilters6) <= kMaxNames && int(kNumMaths6) <= kMaxNames, "every list fits");
         CFStringRef names[kMaxNames];
         for (int i = 0; i < count; ++i)
             names[i] = CFStringCreateWithCString(kCFAllocatorDefault, list[i], kCFStringEncodingUTF8);
@@ -145,7 +145,11 @@ public:
             const UInt32 off = e.eventValues.immediate.bufferOffset;   // NOLINT union
             const bool ours = e.scope == kAudioUnitScope_Global && e.element == 0 && e.parameter < kNumParams;
             if (list.size() < list.capacity()) {
-                Base::ScheduleParameter(&e, 1);             // push_back within capacity: no allocation
+                // AUBase also writes an immediate event to the store as soon as it is queued. A lone Maths
+                // event at a later offset would then change the law at frame zero. Queue it directly within
+                // the reserve and let AUBase apply it at the slice boundary.
+                if (ours && e.parameter == kMath6 && off > 0) list.push_back(e);
+                else Base::ScheduleParameter(&e, 1);
                 if (ours) sched_.queued(e.parameter, off);
             } else {
                 // past the reserve: applied at once (as AUBase does for every immediate event when it is scheduled),

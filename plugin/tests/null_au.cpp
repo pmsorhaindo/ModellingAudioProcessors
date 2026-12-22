@@ -397,7 +397,7 @@ int main(int argc, char** argv) {
         ok = ok && st == noErr && rr == noErr && hooked == 0 && kept && adopted;
     }
 
-    // 2c. immediate events take effect at their buffer offsets (AUBase's slices): Drive 1 at frame 0, 8 at frame 128
+    // 2c. immediate events take effect at their buffer offsets (AUBase's slices): Drive 1 at frame 0, 8 and a Maths change at 128
     {
         CHECK(AudioUnitSetParameter(au, mapvs::kDrive, kAudioUnitScope_Global, 0, 1.0f, 0));
         AudioUnitUninitialize(au);
@@ -449,7 +449,7 @@ int main(int argc, char** argv) {
         ref.process(ri3, ro3, 2, 512);
         ref.release();
         const Diff a = compare(aL, eL), b = compare(aR, eR);
-        std::printf("scheduled Drive 1 @ frame 0, 8 @ frame 128: AU output vs an Engine run 0-128 at 1, then 8: max abs diff "
+        std::printf("scheduled Drive 1 @ frame 0, 8 and a Maths change @ frame 128: AU vs Engine max abs diff "
                     "L %.3g R %.3g\n", a.max_abs, b.max_abs);
         ok = ok && a.max_abs == 0.0 && b.max_abs == 0.0 && a.nonfinite == 0 && a.peak_ref > 0.0 &&
              get_param(au, mapvs::kMath6) == float(1 - s.math6);
