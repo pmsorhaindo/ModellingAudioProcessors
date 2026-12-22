@@ -9,6 +9,7 @@ exposes the two is #114 (`plugin/README.md`, "Valve paths": one Valve parameter)
 | file | what |
 |---|---|
 | `dk6as6_core.h` | the core: valve law, solvers, netlist and matrices, Rk solve, operating point, post-filter, `dk6as6::Stage` |
+| `dk6as6_stereo.h` | `StereoStage` and `LiveStereoStage` share the two-lane Newton kernel (#135, #164) |
 | `dk_core.h` | shared infrastructure: the streaming half-band FIR resampler (`ResamplerT`, now with a `FirDesign`), `ScopedFlushDenormals`, `DZ_12AX7_RSD1` (the grid law's shape) |
 | `export_vectors_6as6.py` → `vectors_6as6.txt` | reference vectors from the Python stage |
 | `test_core_6as6.cpp` | the C++ tests; also the `cli` used by the Python harnesses, and the `law` / `solve*` pipes for the bit-exact tests |
@@ -121,6 +122,18 @@ ls.prepare(48000.0, 8, lines, p);
 ls.set_bias(0.2); ls.set_mode(dk6as6::Mode::T);     // any thread
 ls.process(in, out, n);                             // audio thread
 ```
+
+### Live stereo in Gyre (#164)
+
+`LiveStereoStage` uses the same sub-block timing and per-channel bridge fits as two `LiveStage` instances.
+The two lanes share one bias-line update and one SIMD Newton solve per internal sample. Independent FIR and
+post-filter histories let a mono block run only the left voice. On the first stereo block the engine calls
+`reset_right()` after sending targets. If the left is still switching or ramping, the two channels process
+independently until they can share a pack again. Only the right history is rebased when joining.
+
+Call `prepare` off the audio thread, then `set_targets(mode, bias_ma, lpf, math)` and `process` on that thread.
+The engine applies gains outside this stage. Fast uses `VecFastLaw` and Exact uses `PerLaneLaw<LibmLaw>`.
+The core default remains libm. Gyre defaults to Fast. See [measurements](RESULTS-cpu-6as6.md#live-stereo-in-gyre-164).
 
 ## Resampler: #113's k140 by default
 
@@ -314,6 +327,9 @@ One change to the rule: with k140 at 2 V the 0.1 s window's analysis floor (−1
 
 ## CPU
 
+For the current plugin engine, see [live stereo measurements](RESULTS-cpu-6as6.md#live-stereo-in-gyre-164)
+with both maths settings, in steady state and during mode switches.
+
 **#135** measured three ways to cut this cost: fast maths for the valve law (`Settings::math = LawMath::fast`), a lazier
 Jacobian (no measurable gain: a research switch, `-DDK6AS6_LAZY_JACOBIAN`) and a two-lane stereo kernel
 (`dk6as6::StereoStage`, `cpp/dk6as6_stereo.h`). The libm path is #104's code. Speed, accuracy evidence and what was
@@ -389,9 +405,8 @@ The v0.1 default is Standard (Michael, 27 Nov 2026). It misses the #113 criterio
 ## Limitations
 
 - One valve parameter set tested (`DUAL_CONTROL`), the `circuit.VALUES` circuit, standard and hq. Eco does not exist.
-- Grid hardness is fixed for a prepared stage. Mode and bias move live only through `LiveStage` (#115); a `Stage`
-  keeps them for its run. The post-filter position can change live on both.
-- The plugin does not use the two-lane kernel (`StereoStage`, #135) yet: its 6AS6 stereo is two mono stages (#164).
+- Grid hardness is fixed for a prepared stage. Mode and bias move in `LiveStage` and `LiveStereoStage`.
+  A fixed `Stage` or `StereoStage` keeps them for its run. All four can change the post-filter live.
 - FIR resampler only. 44.1 and 48 kHz are the rates with aliasing measurements; others run with the 48 kHz-rate
   geometry and are only checked to prepare and run.
 - The core is validated against the Python stage and, through it, the same-model ngspice references; the valve fit,

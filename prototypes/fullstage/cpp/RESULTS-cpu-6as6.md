@@ -3,7 +3,86 @@
 #135 measured three ways to make `cpp/dk6as6_core.h` cheaper: fast maths for the valve law, a lazier Jacobian and a
 two-lane stereo kernel. Each option's speed and accuracy evidence are side by side below, with what was adopted.
 
-## Summary
+## Live stereo in Gyre (#164)
+
+On this M1, **Fast met the 1.333 ms period in every measured callback** at both qualities. Its steady median
+used 33–35% of the period at Standard and 70% at HQ. Switching P1 ↔ T alone took 35% and 70% respectively.
+Starting a bias ramp with each switch raised those medians to 43% and 86–87%. Exact met the period at
+Standard. At HQ its median already exceeded the period in steady state, before any mode switch.
+
+### Method
+
+22 Dec 2026, MacBook Air (MacBookAir10,1, Apple M1, 8 cores, 16 GiB), macOS 15.6.1. Apple clang 17.0.0
+(1700.6.3.2), CMake Release, native arm64 slice of the universal plugin engine, `-O3 -DNDEBUG -std=gnu++17
+-stdlib=libc++ -arch arm64 -mmacosx-version-min=11.0`, default FP contraction, IEEE semantics.
+The machine was busy with other work including tests (one-minute load sampled between runs, 90.80–98.72).
+These results describe this paced run. They are unsuitable for inferring an idle speedup from the older
+two-mono timings below.
+
+Run from the repository root after the [plugin build](../../../plugin/README.md).
+
+```sh
+for q in 1 2; do
+    plugin/build/bin/Release/map_switch_cpu --rt --quality "$q"
+    plugin/build/bin/Release/map_switch_cpu --rt --quality "$q" --exact
+done
+```
+
+The #115 harness requests a Mach time-constraint policy and paces 64-frame stereo calls to `Engine::process`
+at 48 kHz. Left is a 220 Hz sine at 0.9 FS and right is 330 Hz at 0.63 FS. Each row warms up for 400 blocks,
+times 150 steady blocks at P1, then alternates P1 and T 30 times, timing 21 blocks per switch with 10 untimed
+blocks between switches. The one-voice bridge lasts 27.5 ms. Bias stays at 0.45 mA or ramps between 0.45 and
+0.30 mA with each switch. The two columns of times are **median / p95 / max thread CPU in ms**.
+Overruns count calls longer than one period, steady / switching. Thread CPU and elapsed wall time gave the
+same counts in every row. The harness measures call duration and does not include late callback starts.
+
+| Quality | Maths | Drive | Bias ramp | Steady (ms) | Switching (ms) | Overruns (of 150 / 630) |
+|---|---|---:|---|---|---|---|
+| Standard | Fast | 1 | off | 0.446 / 0.482 / 0.491 | 0.462 / 0.482 / 0.513 | 0 / 0 |
+| Standard | Fast | 1 | on | 0.449 / 0.474 / 0.483 | 0.567 / 0.595 / 0.617 | 0 / 0 |
+| Standard | Fast | 8 | off | 0.464 / 0.474 / 0.479 | 0.464 / 0.483 / 0.617 | 0 / 0 |
+| Standard | Fast | 8 | on | 0.464 / 0.474 / 0.496 | 0.578 / 0.602 / 0.703 | 0 / 0 |
+| Standard | Exact | 1 | off | 0.723 / 0.788 / 0.795 | 0.718 / 0.787 / 0.821 | 0 / 0 |
+| Standard | Exact | 1 | on | 0.725 / 0.792 / 0.845 | 0.807 / 0.892 / 1.004 | 0 / 0 |
+| Standard | Exact | 8 | off | 0.724 / 0.740 / 0.768 | 0.723 / 0.810 / 0.947 | 0 / 0 |
+| Standard | Exact | 8 | on | 0.722 / 0.780 / 0.792 | 0.821 / 0.863 / 1.027 | 0 / 0 |
+| HQ | Fast | 1 | off | 0.933 / 0.942 / 0.959 | 0.932 / 0.943 / 0.968 | 0 / 0 |
+| HQ | Fast | 1 | on | 0.933 / 0.946 / 0.954 | 1.149 / 1.175 / 1.197 | 0 / 0 |
+| HQ | Fast | 8 | off | 0.935 / 0.947 / 0.959 | 0.934 / 0.954 / 1.040 | 0 / 0 |
+| HQ | Fast | 8 | on | 0.935 / 0.940 / 0.968 | 1.165 / 1.182 / 1.271 | 0 / 0 |
+| HQ | Exact | 1 | off | 1.450 / 1.550 / 1.584 | 1.420 / 1.513 / 1.612 | 150 / 626 |
+| HQ | Exact | 1 | on | 1.451 / 1.586 / 1.601 | 1.617 / 1.761 / 1.871 | 150 / 630 |
+| HQ | Exact | 8 | off | 1.449 / 1.568 / 1.611 | 1.452 / 1.510 / 1.622 | 150 / 621 |
+| HQ | Exact | 8 | on | 1.450 / 1.467 / 1.501 | 1.624 / 1.705 / 1.828 | 140 / 600 |
+
+### Accuracy
+
+`test_live_6as6 --stereo` checks the two-lane output against two independent mono live voices at 8× and
+16×, including a bias re-plan, T’s cap, all three modes, both filters, dissimilar inputs, non-finite samples
+and in-place processing. The bit test uses `-O2 -ffp-contract=off` as in #135. Native Apple clang at
+`-O2` and `-O3` also gave zero error with each law. Toggling maths every 113 frames while these controls moved differed
+from either uninterrupted path by at most 3.31e−11 V on the M1. For Exact, the bit reference is the mono
+live stage. The Python bit checks cover the libm law and solvers. Python has no live bridge, and independently
+built matrices can differ by rounding. As for #135, the bit guarantee assumes matching floating-point
+evaluation. In the initial Linux GCC run with default contraction, both 8× comparisons differed by up to
+8.53e−14 V. The reference build with contraction disabled passed with zero error at both qualities.
+
+A local Apple clang `-O2` harness compared two fresh `LiveStereoStage` renders on the 192 points from
+[`fastlaw_6as6.py`](fastlaw_6as6.py) (48 kHz, Standard and HQ, P1 and T, 0.05–8 V peak, 100 Hz, 1 kHz
+and 15 kHz). Each render used 256-frame chunks and fixed controls. The left input was the coherent sine
+and the right was its time reversal scaled by 0.6. After 1.25 s of settling, the left-channel Fast minus
+Exact residual over 0.5 s reached **−205.4 dBc peak, −210.4 dBc RMS and −211.8 dBc for the largest
+spectral line**, relative to the Exact fundamental. The worst peak and RMS were at P1, 0.45 mA,
+grid current on, Standard, 0.05 V, 100 Hz.
+
+The core tests reproduced all 44 validation settings with Fast stereo, Fast mono and libm. Every supported
+setting met CRIT against its same-model ngspice reference. The Fast stereo aliasing guard passed all 140 tones
+at each of 44.1 and 48 kHz, including the absolute limits and the 1.5 dB per-tone regression check.
+A second run using a local version of the guard CLI with `LiveStereoStage` in place of `StereoStage`
+gave identical measured dBc values on all 280 tones. Minimum absolute headroom was 13.10 dB at 44.1 kHz
+and 14.78 dB at 48 kHz.
+
+## Summary of #135
 
 Speed is the default setting (P1, 0.45 mA, grid current, filter off, k140), block 64, 2 V.
 - **M1**: instructions per base-rate sample, median of 11 passes. Instruction counts do not depend on load, unlike
@@ -222,7 +301,7 @@ No new allocation, lock or syscall on the audio thread: the stereo kernel and th
 `CountAllocs` checks. `ScopedFlushDenormals` is held as before. The research probes exist only in builds with
 `-DDK6AS6_PROBES`: the test binary, never the plugin or the bench.
 
-## Adopted, and what is Michael's call
+## Decisions at the end of #135
 
 - **Adopted:** nothing on the libm path, which is #104's code, bit-exact with Python, at 0.99–1.01× main on every
   x86 CPU sampled.
