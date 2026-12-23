@@ -9,7 +9,14 @@ import numpy as np
 def load_wrdata(path, ncols):
     """ngspice `wrdata` (without wr_singlescale) writes (t, v) pairs per vector.
     Returns t and an (N, ncols) array of the vectors on ngspice's own time points."""
-    d = np.loadtxt(path, skiprows=1 if open(path).readline().strip()[0].isalpha() else 0)
+    with open(path) as f:
+        lines = f.readlines()
+    first = next((i for i, s in enumerate(lines) if s.strip()), None)
+    if first is not None and lines[first].strip()[0].isalpha():      # a header line of vector names
+        first += 1
+    if first is None or not any(s.strip() for s in lines[first:]):
+        raise ValueError(f"{path}: no data (did ngspice write this file?)")
+    d = np.loadtxt(lines[first:], ndmin=2)
     return d[:, 0], d[:, 1:2 * ncols:2]
 
 

@@ -50,6 +50,7 @@ FS = 48000                         # base rate the stage and its resamplers are 
 LEVELS = {"clean": 0.5, "edge": 2.0, "driven": 8.0}   # V peak at the reference point; README.md "Levels"
 CEILING_DBTP = -1.0
 FADE_IN_S, FADE_OUT_S = 0.005, 0.05
+MIN_EXCERPT_S = 0.4                # one BS.1770 gating block: loudness is undefined below it (and it holds both fades)
 BLOCK = FS                         # Stage.process is streaming; 1 s blocks keep the internal-rate buffers small
 SNDFILE_EXT = {".wav", ".flac", ".aif", ".aiff", ".ogg"}
 
@@ -118,7 +119,11 @@ def excerpt(path, start, dur, mono=False):
     x = x[i0:i1]
     if mono:
         x = x.mean(axis=1, keepdims=True)
-    return fade(to_fs(x, sr))
+    x = to_fs(x, sr)
+    if len(x) < MIN_EXCERPT_S * FS:
+        raise SystemExit(f"{path}: the excerpt is {len(x) / FS:.3f} s; "
+                         f"loudness matching needs {MIN_EXCERPT_S} s or more")
+    return fade(x)
 
 
 # ---- measurement ------------------------------------------------------------------------------------------
@@ -135,6 +140,14 @@ def true_peak(y):
 def lufs(y):
     import pyloudnorm
     return float(pyloudnorm.Meter(FS).integrated_loudness(y))
+
+
+def matchable_lufs(y, what):
+    """lufs(y), or exit: silence (every block under the -70 LUFS gate) reads -inf, which has no matching gain."""
+    v = lufs(y)
+    if not math.isfinite(v):
+        raise SystemExit(f"cannot loudness-match: {what} is silent (integrated loudness {v} LUFS)")
+    return v
 
 
 def level_metrics(y):
@@ -193,7 +206,7 @@ def finish(results, idx, dry, target_lufs, ceiling_dbtp, keep_polarity=False):
         y = -y
     y = y - y.mean(axis=0)
     y = fade(y, fade_in=0.0)
-    raw_lufs = lufs(y)
+    raw_lufs = matchable_lufs(y, "the rendered output")
     gain_db, limit_db = safe_gain(y, target_lufs - raw_lufs, ceiling_dbtp)
     y = y * 10 ** (gain_db / 20)
     rs = [results[i] for i in sorted(set(idx))]
@@ -228,7 +241,7 @@ def Stage_cost(job):
 def cmd_render(a):
     volts = LEVELS[a.level] if a.volts is None else a.volts
     dry, dry_info = prepare_dry(excerpt(a.input, a.start, a.dur, a.mono), a.ceiling)
-    target = lufs(dry)
+    target = matchable_lufs(dry, "the dry excerpt")
     jobs, idx = channel_jobs(dry, volts, a.ref, a.quality, a.filt, "x")
     res = run_jobs(jobs, a.jobs)
     y, info = finish([res[j["key"]] for j in jobs], idx, dry, target, a.ceiling, a.keep_polarity)
@@ -262,7 +275,7 @@ def cmd_batch(a):
     drys, jobs, plan = {}, [], []
     for e in exs:
         dry, dry_info = prepare_dry(excerpt(src / e["file"], e["start"], e["dur"], e.get("mono", False)), ceiling)
-        drys[e["name"]] = (dry, dry_info, lufs(dry))
+        drys[e["name"]] = (dry, dry_info, matchable_lufs(dry, f"the dry excerpt {e['name']!r}"))
         for r in man["renders"]:
             volts = levels[r["level"]]
             js, idx = channel_jobs(dry, volts, ref, r["quality"], r.get("filt", "fir"), (e["name"], r["name"]))

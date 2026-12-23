@@ -16,9 +16,10 @@ will not use a brand or device name.
 | `prototypes/fullstage/` | one valve gain stage with its reactive parts: ngspice references, the nodal DK model in Python (`dk/`, `dk6as6/`), demo renders (`demo/`) |
 | `prototypes/fullstage/cpp/` | **the realtime cores**: header-only C++17 ports of the 12AX7 stage (`dk_core.h`) and the 6AS6 stage (`dk6as6_core.h`), their tests and CPU benchmarks |
 | `plugin/` | the AU v2 + VST 3 wrapper of those cores (code name Gyre), its build, tests and checks (`plugin/README.md`) |
+| `docs/` | [Gyre v0.1 user manual](docs/gyre-user-manual.md) (and plain-text pre-release copy `docs/gyre-user-manual.txt`), [licensing and wrapper plan](docs/licensing-and-wrapper-plan.md) |
 | `prototypes/wdf/` | **reference only**, not the shipping core: the same 12AX7 stage as a wave digital filter in Python (R-type root, triode solved by Newton), compared with the DK stage. The plugin does not depend on it |
 
-## Status (18 Dec 2026)
+## Status (23 Dec 2026)
 The first test release, Gyre v0.1, is tracked in the
 [v0.1 milestone][m1] ("v0.1 testable in Ableton").
 Testing is in Ableton Live only; other hosts are out of scope for now (#182, closed 13 Dec 2026).
@@ -72,6 +73,9 @@ Testing is in Ableton Live only; other hosts are out of scope for now (#182, clo
   validator, `auval` and pluginval at strictness 10 on pushes to `main`, ready PRs and manual dispatch; manual runs
   keep the bundles as Actions artifacts for seven days. `plugin/install.sh` installs a build locally, and
   `plugin/README.md` has an Ableton Live smoke checklist.
+- **User manual** (#185, PR #193). The tester-facing
+  [Gyre v0.1 user manual and quick start](docs/gyre-user-manual.md), with a plain-text copy
+  (`docs/gyre-user-manual.txt`) that manually dispatched CI plugin runs pack with each bundle.
 - **WDF reference** (#12, `prototypes/wdf/README.md`, `prototypes/wdf/RESULTS.md`). A wave digital filter version of
   the 12AX7 stage, kept as a reference implementation for comparison, not as the shipping core. It passes the DK
   stage's criteria in every setting, with the same output as the DK stage to ≤ 7.4e-8 V. In Python it is 0.92–0.94×

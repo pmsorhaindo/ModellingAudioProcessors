@@ -158,18 +158,18 @@ jobs:
         run: plugin/tests/run_checks.sh plugin/build --au
       # Archive first so GitHub's artifact ZIP preserves the bundle executables' modes inside the tarball.
       # Manual runs make the validated test builds available for seven days.
-      - name: Archive validated bundles with licenses
+      - name: Archive validated bundles with licenses and manual
         if: github.event_name == 'workflow_dispatch'
         run: |
           notices="$RUNNER_TEMP/gyre-notices"
           mkdir -p "$notices/licenses"
           cp plugin/build/_deps/vst3sdk-src/LICENSE.txt "$notices/licenses/VST3-SDK.txt"
           cp plugin/build/_deps/audiounitsdk-src/LICENSE.txt "$notices/licenses/AudioUnitSDK.txt"
-          cp LICENSE THIRD_PARTY_NOTICES.md "$notices/"
+          cp LICENSE THIRD_PARTY_NOTICES.md docs/gyre-user-manual.txt "$notices/"
           tar -czf "$RUNNER_TEMP/Gyre.vst3.tar.gz" -C plugin/build/VST3/Release Gyre.vst3 \
-            -C "$notices" LICENSE THIRD_PARTY_NOTICES.md licenses
+            -C "$notices" LICENSE THIRD_PARTY_NOTICES.md gyre-user-manual.txt licenses
           tar -czf "$RUNNER_TEMP/Gyre.component.tar.gz" -C plugin/build/AU Gyre.component \
-            -C "$notices" LICENSE THIRD_PARTY_NOTICES.md licenses
+            -C "$notices" LICENSE THIRD_PARTY_NOTICES.md gyre-user-manual.txt licenses
       - name: Upload Gyre.vst3
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
