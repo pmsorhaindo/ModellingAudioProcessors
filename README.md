@@ -16,6 +16,7 @@ will not use a brand or device name.
 | `prototypes/fullstage/` | one valve gain stage with its reactive parts: ngspice references, the nodal DK model in Python (`dk/`, `dk6as6/`), demo renders (`demo/`) |
 | `prototypes/fullstage/cpp/` | **the realtime core**: header-only C++17 port of the 12AX7 stage (`dk_core.h`), its tests and CPU benchmark |
 | `plugin/` | the AU v2 + VST 3 wrapper of that core (code name Gyre), its build, tests and checks (`plugin/README.md`) |
+| `docs/` | [Gyre v0.1 user manual](docs/gyre-user-manual.md) (and plain-text pre-release copy `docs/gyre-user-manual.txt`), [licensing and wrapper plan](docs/licensing-and-wrapper-plan.md) |
 | `prototypes/wdf/` | **reference only**, not the shipping core: the same 12AX7 stage as a wave digital filter in Python (R-type root, triode solved by Newton), compared with the DK stage. The plugin does not depend on it |
 
 ## Status (18 Nov 2026)

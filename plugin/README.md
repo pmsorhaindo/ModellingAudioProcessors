@@ -45,8 +45,8 @@ plugin/tests/run_checks.sh plugin/build --au     # + installs the AU to ~/Librar
 - The hosted macOS plugin job runs on pushes to `main`, ready PRs and manual dispatches. It validates both
   bundles with pluginval in addition to the Steinberg validator and auval. Only successful manual runs upload
   the `Gyre.vst3` and `Gyre.component` Actions artifacts, retained for seven days. Each artifact contains a
-  `.tar.gz` with its bundle and licenses. Extract the `.tar.gz` after downloading to preserve the bundle's
-  executable permissions.
+  `.tar.gz` with its bundle, licences and the plain-text user manual (`gyre-user-manual.txt`). Extract the
+  `.tar.gz` after downloading to preserve the bundle's executable permissions.
 - Output: `plugin/build/VST3/Release/Gyre.vst3` and `plugin/build/AU/Gyre.component`. The build is universal
   (`arm64;x86_64`) with a macOS 11.0 deployment target (AudioUnitSDK's minimum). Use
   `-DCMAKE_OSX_ARCHITECTURES=arm64` for arm64 only.
@@ -59,6 +59,10 @@ plugin/tests/run_checks.sh plugin/build --au     # + installs the AU to ~/Librar
 - `dk_core.h` must not be built with `-ffast-math` (it `#error`s).
 
 ## Install for a local Ableton Live smoke test (#142)
+
+For tester-facing install steps, controls, views, presets and a quick start, see the
+[Gyre v0.1 user manual](../docs/gyre-user-manual.md) (plain-text pre-release copy:
+[`docs/gyre-user-manual.txt`](../docs/gyre-user-manual.txt)).
 
 Quit Live before installing. From the repo root, install an existing local build with `plugin/install.sh`
 (or `plugin/install.sh path/to/build` for a custom build directory).
