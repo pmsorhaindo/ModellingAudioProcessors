@@ -1,7 +1,7 @@
 /* null_common.h -- shared by the null tests (#22, #114): the test signal, the direct-core references, the comparison.
  *
  * The reference is the path's core called directly with the same settings, set_drive(drive * kVoltsPerFullScale),
- * set_output(output * kFullScalePerVolt), float I/O, one call for the whole signal:
+ * set_output(output * full_scale_per_volt(valve)), float I/O, one call for the whole signal:
  *   12AX7  dkcore::StereoStage::prepare(fs, quality, bias)
  *   6AS6   one dk6as6::Stage per channel, Stage::prepare(fs, quality, settings) with the settings written out here from
  *          #114's rules, not taken from the engine: Eco runs STANDARD, T at most 0.5 mA, P2 experimental, the filter.
@@ -75,7 +75,7 @@ inline bool reference(const Settings& s, const std::vector<float>& L, const std:
         for (int c = 0; c < 2; ++c) {
             if (ref[c].prepare(s.fs, quality_6as6(s.quality), set) != dk6as6::Status::ok) return false;
             ref[c].set_drive(s.drive * mapvs::kVoltsPerFullScale);
-            ref[c].set_output(s.output * mapvs::kFullScalePerVolt);
+            ref[c].set_output(s.output * mapvs::kFullScalePerVolt6AS6);
             ref[c].process((c == 0 ? L : R).data(), (c == 0 ? oL : oR).data(), L.size());
         }
         latency = ref[0].latency_samples();
@@ -84,7 +84,7 @@ inline bool reference(const Settings& s, const std::vector<float>& L, const std:
     dkcore::StereoStage ref;
     if (ref.prepare(s.fs, mapvs::Engine::core_quality(s.quality), s.bias) != dkcore::BuildStatus::ok) return false;
     ref.set_drive(s.drive * mapvs::kVoltsPerFullScale);
-    ref.set_output(s.output * mapvs::kFullScalePerVolt);
+    ref.set_output(s.output * mapvs::kFullScalePerVolt12AX7);
     oL.assign(L.size(), 0.0f);
     oR.assign(R.size(), 0.0f);
     ref.process(L.data(), R.data(), oL.data(), oR.data(), L.size());

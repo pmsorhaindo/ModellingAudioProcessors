@@ -21,7 +21,7 @@ these, so a renamed plugin looks like a new plugin to them, and old sessions wil
 |---|---|
 | `CMakeLists.txt` | the build: fetches both SDKs at pinned tags, builds the bundles, the validator and the tests |
 | `src/map_identity.h` | the identity, single source of truth |
-| `src/map_params.h` | the parameters of both paths, their ranges, the **provisional volts mapping**, the saved-state layout |
+| `src/map_params.h` | the parameters of both paths, their ranges, the **volts mapping** (the reference level, #181), the saved-state layout |
 | `src/map_engine.{h,cpp}` | the realtime engine both formats share: the two paths, smoothing, bypass, the slot switch and its worker |
 | `src/vst3/map_vst3.cpp` | VST 3 processor, controller and factory |
 | `src/au/map_au.cpp` | AU v2 effect (`ausdk::AUEffectBase`) |
@@ -29,6 +29,7 @@ these, so a renamed plugin looks like a new plugin to them, and old sessions wil
 | `tests/smoothing_test.cpp` | #73 / #115: full-range Drive / Output / Bias moves during a sine and silence on both paths (worst step vs a continuous reference, stated limits), 6AS6 Mode switches, block sizes 16 / 64 / 512, the Drive ramp vs aliasing ([12AX7 results](../prototypes/fullstage/cpp/RESULTS-smoothing.md), [6AS6 results](../prototypes/fullstage/cpp/RESULTS-smoothing-6as6.md)) |
 | `tests/engine_test.cpp` | engine tests, both paths: exact null vs each path's core (3 qualities × 44.1 / 48 / 96 kHz, stereo and mono; 6AS6 modes, the T cap, the filter), bypass, live quality / bias / valve / mode switches with no allocation, lock or listed syscall in `process()`, null after a switch, a 6AS6 mono → stereo change without re-activation (#183), NaN / inf input and parameters, saved-state decoding |
 | `tests/rt_hooks.cpp` | test-only dylib linked into the engine test: counts locks, waits, allocations and common syscalls on the audio thread (dyld interposing) |
+| `tests/level_vst3.cpp` | #181: both paths' levels through the built VST 3 (small signal, −18 / 0 dBFS, Drive 1 / 4 / 8, 100 Hz–10 kHz); checks the reference level and the defaults' match |
 | `tests/null_vst3.cpp`, `tests/null_au.cpp` | offline renders **through the built plugins** (VST 3 hosting classes; AudioComponent API), compared to the direct core of either path; live valve switch; saved state (round trip, pre-#114 states, refused / sanitized values) |
 | `tests/run_checks.sh` | runs the tests, the Steinberg validator, auval with `--au`, and strictness-10 pluginval when `PLUGINVAL` points to the external executable |
 | `install.sh` | installs both macOS bundles for a local smoke test |
@@ -132,9 +133,11 @@ plugin reported the stage's own latency, so its latency grows by that pad.
   [RESULTS-smoothing-6as6.md](../prototypes/fullstage/cpp/RESULTS-smoothing-6as6.md).
   - *Bias*: the #73 method ported. A 20 ms linear ramp along the mode's bias line, one exact pack per **internal**
     sample (the 6AS6 stage has no cathode bypass capacitor, so Rk is in the signal path), landing on the Rk that draws
-    the target current. No matrix build, lock or allocation. A full-range move steps by at most 1.1e-6 FS (limits
-    4.69e-6 FS in silence, 3.13e-4 FS with a sine, the #73 ones), against 0.7–1.3 FS for a single swap. The circuit's
-    own operating-point transient remains, as on the 12AX7 path.
+    the target current. No matrix build, lock or allocation. A full-range move steps by at most 7.3e-6 FS (limits
+    3.07e-5 FS in silence, 2.05e-3 FS with a sine: the #73 limits, 0.3 mV and 20 mV at the stage output, through this
+    path's output map since #181), against 4.6–8.4 FS for a single swap. The circuit's own operating-point transient
+    remains, as on the 12AX7 path. (Before #181, at 1/64 FS per volt: 1.1e-6 FS, limits 4.69e-6 / 3.13e-4 FS; every
+    6AS6 figure in FS here scales by 64 / 9.772, +16.3 dB, so the margins are unchanged.)
   - *Mode*: one voice per channel throughout (Michael, PR #161, 1 Dec 2026). The slot's prepared bias lines hold all
     three modes. A switch fades the old mode out over 2.5 ms into a linear stand-in (the input, delayed by the stage's
     latency, times the old mode's least-squares gain; silent instead where that fit is not trustworthy: an input below
@@ -144,10 +147,10 @@ plugin reported the stage's own latency, so its latency grows by that pad.
     20 ms. A switch costs no more CPU than the stage: 51–53 % of a 64-sample period in stereo at Standard on this
     repo's M1, against 133–208 % for the first, two-voice design (`map_switch_cpu`).
   - *Mode limits*: a mode switch with a signal has its own, loosened step limit (Michael, 1 Dec 2026): 0.5 V at the
-    stage, 7.81e-3 FS here, and 2× below a hard switch. It covers the reported 0.023–0.23 V with 2.2× margin; the
-    switch measures 3.4e-4–1.32e-3 FS at Drive 1 here (at least 67.5× below a hard switch). In silence, and for bias,
-    filter, Drive and Output, the #73 limits are unchanged. At Drive 8 the new mode's own settling (its ~0.1 s coupling
-    and grid-leak states start from rest) differs from "always running" by up to 0.023 FS in worst step: reported,
+    stage, 5.12e-2 FS here (#181's output map), and 2× below a hard switch. It covers the reported 0.023–0.23 V with
+    2.2× margin; the switch measures 2.2e-3–8.7e-3 FS at Drive 1 here (at least 67.5× below a hard switch). In silence,
+    and for bias, filter, Drive and Output, the #73 limits are unchanged. At Drive 8 the new mode's own settling (its
+    ~0.1 s coupling and grid-leak states start from rest) differs from "always running" by up to 0.155 FS in worst step: reported,
     not asserted (Michael, 27 Nov 2026).
 - **T cap (Michael, #114, 22 Nov 2026).** T's supported envelope ends at 0.5 mA with the grid current
   (`dk6as6::envelope`, PR #128), so in T the plugin builds at most 0.5 mA: a 6AS6 Bias above 0.5 mA in T runs at
@@ -205,9 +208,10 @@ it when #135's kernel (or other CPU work) brings 6AS6 HQ stereo clearly under on
 One plugin, one parameter (Valve), as #75's "optional swap-in" and Michael's v0.1 slice ask: not a compile-time or
 separate binary. A 12AX7-only build is #145's fallback and is not built here.
 
-**Shared by both paths:** Drive, Output, Quality, Bypass and their ramps; the host full scale ↔ volts map below
-(unchanged, the same constants for both); the engine's 256-sample chunking, dry-delay ring and bypass crossfade; the
-worker thread and the two-slot switch; latency reporting. **Per path:** the stage objects; 12AX7 Bias (Rk scale) on
+**Shared by both paths:** Drive, Output, Quality, Bypass and their ramps; the host full scale → volts input map
+([below](#host-full-scale--volts-the-reference-level-181)); the engine's 256-sample chunking, dry-delay ring and bypass crossfade; the
+worker thread and the two-slot switch; latency reporting. **Per path:** the stage objects; the volts → full scale
+output map (#181, below), which the Output gain lands on at the switch's silent point; 12AX7 Bias (Rk scale) on
 the 12AX7 path; 6AS6 Bias (mA), Mode and Filter on the 6AS6 path. A control of the other path is kept but has no
 effect: the 12AX7 Rk-scale Bias and the 6AS6 cathode-current Bias are different quantities, so neither is mapped onto
 the other.
@@ -220,8 +224,9 @@ switch, now carrying a valve change too. The new stage starts from its operating
 locks, waits or makes a syscall: the build runs on the worker; the audio thread only reads relaxed / acquire atomics
 and the published slot (`engine_test` counts operator new, and through `tests/rt_hooks.cpp` the libSystem lock,
 wait, allocation and common syscall entry points, during every switch; every atomic is checked lock-free at compile
-time). A valve or quality switch is not click-free beyond those fades, and the output level changes with the path
-(below; #22). Crossfading those too is not in #115's scope.
+time). A valve or quality switch is not click-free beyond those fades. At the defaults both paths play small signals
+at the same level (#181, below); away from them the level changes with the path's own gain. Crossfading those too is
+not in #115's scope.
 On the 6AS6 path a change between Eco and Standard builds nothing (both run 8×).
 
 **Saved state and presets.** Every save carries both paths' values, so switching the path and back restores the
@@ -257,24 +262,85 @@ about 4 kHz at Standard; the Steinberg validator activates at 1234.5678 Hz). The
 instead of failing activation (`active_valve()`, `build_status()`); the reported latency is the rate's constant, as
 everywhere.
 
-## Host full scale ↔ volts (provisional)
+## Host full scale ↔ volts: the reference level (#181)
 
-The stage works in volts, and the mapping to digital full scale is still undefined (#22). The wrapper sets it in one
-place, `src/map_params.h`:
+The stages work in volts. [`src/map_params.h`](src/map_params.h) is the one place that maps host full scale to them,
+and [`tests/level_vst3.cpp`](tests/level_vst3.cpp) (`map_level_vst3`, run by `run_checks.sh`) measures and checks the
+result through the built VST 3. Every level below was measured that way: Standard quality, 48 kHz, Drive = Output = 1
+unless stated, filter off, a 1 kHz sine unless stated, 1 s of settling then 0.25 s measured, on an Apple M1 on
+17 Dec 2026 (`map_level_vst3 --report`). Levels are dBFS for a sine (AES17: a full-scale sine is 0 dBFS); a gain is the
+output's fundamental over the input's. None of this is a calibration to hardware: no hardware level was measured.
 
-- **Input:** a host sample of 1.0 (0 dBFS) at Drive 1 is 1.0 V at the stage input. This is the convention
-  `demo/render.py` uses for a single render. Drive 8 at 0 dBFS gives 8 V, the demo's "driven" level.
-- **Output:** 1/64 of full scale per volt. With that, small signals through the 12AX7 path at Drive = Bias = Output =
-  1 come out at about the level they went in. The stage's small-signal gain, measured through the core for this choice
-  (1 kHz, 0.05 V peak, Standard, 48 kHz), is 64.5× (36.2 dB).
-- **The 6AS6 path uses the same map** (#114 does not invent a new one). Its small-signal gain, measured the same way
-  through `dk6as6::Stage` (grid current on, filter off), is 9.8× (19.9 dB) at P1 0.45 mA, 6.9× (16.8 dB) at P1 0.3 mA
-  and 12.9× (22.2 dB) at T 0.45 mA. So at the same Output it plays about 14–19 dB quieter than the 12AX7 path at
-  small signals. Level matching between the paths belongs with the volts mapping (#22) and the user-mode defaults,
-  not here.
+**Input, both paths (unchanged since #22).** 0 dBFS at Drive 1 is 1.0 V peak at the stage input, and Drive scales it:
+Drive 8 at 0 dBFS is 8 V, the demo's "driven" level (`demo/render.py`'s convention for a single render). So a sine at
+−18 dBFS is 0.126 V peak at Drive 1 and 1.0 V at Drive 8.
+- Why keep it: the plugin's records are stated at these stage volts. The #113 aliasing criterion at 2 V and 8 V and
+  #143's default-quality decision on it, the smoothing limits (#73, #115) and the M1 CPU timing at 0.5–8 V would all
+  move with a new input map.
+- At Drive 1 both stages stay close to linear up to 0 dBFS (below). Drive is where the amount of distortion is chosen.
+- The stage input is the valve's grid. The hardware's own input and drive stages in front of it are not modelled, so
+  there is no line level to calibrate it to.
 
-Both are placeholders, not a calibration. The mapping is folded into the wrapper's drive and output ramps; the
-cores' own drive and output stay 1.0.
+**Output, per path (#181).** Each path's map makes small signals at Drive = Output = 1 and the path's default setting
+leave at the level they came in. So the two paths play at the same level there, and switching the plugin in or out
+(Bypass, or the host's device switch) leaves the level where it was.
+
+| path | full scale per volt at the stage output | where it comes from |
+|---|---|---|
+| 12AX7 | 1/64 (unchanged, #22) | its small-signal gain at Bias 1.0 is 64.51× (36.19 dB), so the path plays at +0.07 dB |
+| 6AS6 | **1/9.772** (was 1/64) | the 12AX7 map × 64.51 / 9.850, where 9.850× (19.87 dB) is the 6AS6 small-signal gain at P1 0.45 mA, grid current on, filter off. It plays at the 12AX7's level: +0.07 dB |
+
+Levels at the small-signal level, 0.05 V peak at the stage (−26.0 dBFS in), 1 kHz, before and after #181:
+
+| setting | stage gain | before | after | after, re the 12AX7 path |
+|---|---|---|---|---|
+| 12AX7, Bias 1.0 (default) | 64.51× | +0.07 dB | +0.07 dB | 0 |
+| 6AS6 P1 0.3 mA | 6.887× | −19.36 dB | −3.04 dB | −3.11 dB |
+| 6AS6 P1 0.45 mA (default) | 9.850× | −16.26 dB | +0.07 dB | 0.00 dB |
+| 6AS6 T 0.45 mA | 12.91× | −13.90 dB | +2.42 dB | +2.35 dB |
+| 6AS6 P2 0.45 mA (experimental) | 0.882× | −37.21 dB | −20.89 dB | −20.96 dB |
+
+- **Tolerance.** The two defaults match within 0.1 dB, and each plays at unity within 0.1 dB. `map_level_vst3` checks
+  both, at the small-signal calibration point above, and measures 0.000 dB and +0.069 dB. `engine_test` checks the
+  same unity within 0.25 dB in the engine. After a live valve switch it checks that the level 10–20 ms after the
+  adoption (the 5 ms fade-in is over) is within 0.5 dB of the level 0.3 s later: measured +0.069 / +0.070 dB in
+  both windows, both directions. Without the snap at the switch it reads −1.9 dB (to 6AS6) and +8.2 dB (to 12AX7)
+  there. **Michael's decision (PR #188, 17 Dec 2026):** keep this small-signal match at the defaults, the 1/9.772 map
+  and the 0.1 dB tolerance; leave the other biases and modes uncompensated; trim heavy drive with Output (later with
+  #144's user-view defaults). His listening check of the chosen level is still to come; its result goes on #181.
+- **Other biases and modes are not compensated.** They keep the stage's own gain change: −3.1 dB (P1 0.3 mA) to
+  +2.4 dB (T 0.45 mA) against the 12AX7 path, and P2 about 21 dB below (the quiet mode, as documented:
+  [dk6as6/RESULTS.md](../prototypes/fullstage/dk6as6/RESULTS.md)). Bias and Mode change the circuit's gain, and that is
+  part of what those controls do. Compensating them would also need gain changes timed to the core's 20 ms bias ramp
+  and 27.5 ms mode switch, which is a change to the DSP and is not done here.
+- **Frequency.** At the small-signal level the 6AS6 path (filter off) is flat at 100 Hz, 1 kHz and 10 kHz within
+  0.01 dB. The 12AX7 path is +0.01 dB at 100 Hz, +0.07 dB at 1 kHz and −1.65 dB at 10 kHz, which is its own response.
+- **Drive 1, larger inputs.** At −18 dBFS both defaults are still at +0.07 dB (0.00 dB apart). At 0 dBFS (1 V) the
+  12AX7 path starts to compress: −0.15 dB against the 6AS6 default's +0.05 dB, a 0.20 dB gap. That is outside the
+  0.1 dB tolerance, which applies at the small-signal calibration point only.
+
+**Driven, the paths part.** The two stages compress differently. At 8 V the 12AX7 stage's gain is 22.1 dB, 14 dB
+below its small-signal gain. The 6AS6 stage at P1 0.45 mA is at 18.1 dB, only 1.7 dB below its own. So, with the same
+small-signal level, the 6AS6 path is 11 dB louder at Drive 8 and goes above full scale. Output RMS for a 0 dBFS
+1 kHz input (sample peak in brackets), after #181:
+
+| setting | Drive 1 | Drive 4 | Drive 8 |
+|---|---|---|---|
+| 12AX7, Bias 1.0 | −0.14 dBFS (+0.12) | +4.97 dBFS (+5.70) | +5.36 dBFS (+6.64) |
+| 6AS6 P1 0.3 mA | −3.05 dBFS | +8.81 dBFS | +13.81 dBFS |
+| 6AS6 P1 0.45 mA | +0.05 dBFS (+0.12) | +11.81 dBFS (+11.94) | +16.41 dBFS (+15.89) |
+| 6AS6 T 0.45 mA | +2.42 dBFS | +14.45 dBFS | +18.91 dBFS |
+| 6AS6 P2 0.45 mA (experimental) | −19.11 dBFS | −0.40 dBFS | +5.37 dBFS |
+
+Before #181 the 6AS6 default at Drive 8 was at +0.09 dBFS. The output is float and carries levels above full scale,
+but the host's meters show them as over, and a hard limit after the plugin clips them. Lower Output when driving
+the 6AS6 path: Output 0.15 is −16.5 dB.
+
+**Re-measure** after any change to a core's gain, in particular #164 (the 6AS6 path on `StereoStage`). Run
+`plugin/build/bin/Release/map_level_vst3 --report`, set `kFullScalePerVolt6AS6` from the new stage gains, and update
+this section. The user-view defaults and presets (#144) are set after this choice. The map is folded into the
+wrapper's drive and output ramps, and the cores' own drive and output stay 1.0. A valve switch lands the Output gain
+on the new path's map while the switch is faded out, so the new path fades in at its own level.
 
 ## Threads and realtime rules
 
@@ -294,7 +360,8 @@ the host of anything. The AU tail time and VST 3 `getTailSamples()` follow the r
 
 ## Known limits
 
-- A valve or quality switch is a 5 ms fade out / in around a rebuilt stage, and the paths differ in level (#22).
+- A valve or quality switch is a 5 ms fade out / in around a rebuilt stage. The paths are level-matched at small
+  signals at their defaults only; driven, and at other biases and modes, they differ (#181, [below](#host-full-scale--volts-the-reference-level-181)).
 - A 6AS6 Mode switch passes for 27.5 ms through a linear stand-in of the stage, so the distortion of both modes is
   partly missing there (the loosened switch limit, above). At Drive 8 the new mode then settles over ~0.1 s from rest.
   A Mode change during a switch waits for it to finish (at most 27.5 ms).

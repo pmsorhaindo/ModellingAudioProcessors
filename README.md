@@ -53,8 +53,9 @@ will not use a brand or device name.
 
 **Not done** (see the issues)
 - **The plugin is a first build only.** Still open: a working name, after which the IDs change (#75); host
-  sample rates other than 48 kHz, which are untested against the reference (#74); and a
-  calibrated mapping from host full scale to the stage's volts (the current one is provisional).
+  sample rates other than 48 kHz, which are untested against the reference (#74). The mapping from host full
+  scale to the stage's volts is a chosen reference level (#181: both paths' defaults play small signals at unity), not a
+  calibration to hardware.
 - Stereo vector maths (#67, draft PR #68) and the x86-64 stereo benchmark (#76).
 - Octatrack effect-slot port: a cut-down table model (#23) and a DSP56300 cycle count (#24). Nothing has run on
   that hardware; by the estimate in `prototypes/fullstage/research/octatrack-budget.md` the full model does not fit
