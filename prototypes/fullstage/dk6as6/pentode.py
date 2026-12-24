@@ -89,6 +89,15 @@ def sigmoid(x):
     return e / (1.0 + e)
 
 
+def softplus_sigmoid(x):
+    """(softplus(x), sigmoid(x)), bit for bit, from one exp."""
+    if x >= 0.0:
+        e = math.exp(-x)
+        return x + math.log1p(e), 1.0 / (1.0 + e)
+    e = math.exp(x)
+    return 0.0 + math.log1p(e), e / (1.0 + e)
+
+
 def cathode_share(vg1, vg2, vg3, va, p=DUAL_CONTROL):
     """(Ik, dIk, f, df): the fit's cathode current and plate share and their gradients d/d(Vg1k, Vg2k, Vg3k, Vak), each
     computed directly (never as Ip / Ik, which loses f where Ik underflows: #112 review)."""
@@ -99,10 +108,10 @@ def cathode_share(vg1, vg2, vg3, va, p=DUAL_CONTROL):
     floor = vg2 <= VG2_FLOOR
     g2 = VG2_FLOOR if floor else vg2
     a = KP * (1.0 / MU + vg1 / g2)
-    e1 = g2 / KP * softplus(a)
-    sa = sigmoid(a)
+    spa, sa = softplus_sigmoid(a)
+    e1 = g2 / KP * spa
     de1_g1 = sa
-    de1_g2 = 0.0 if floor else softplus(a) / KP - sa * vg1 / g2
+    de1_g2 = 0.0 if floor else spa / KP - sa * vg1 / g2
     ik0 = 2.0 * e1 ** EX / KG1
     dik0 = 2.0 * EX * e1 ** (EX - 1.0) / KG1
     dik0_g1, dik0_g2 = dik0 * de1_g1, dik0 * de1_g2
@@ -117,8 +126,8 @@ def cathode_share(vg1, vg2, vg3, va, p=DUAL_CONTROL):
     z = (vg3 + up - V3C - RI * ik0) / S3
     dz_g1, dz_g2, dz_g3, dz_a = -RI * dik0_g1 / S3, -RI * dik0_g2 / S3, 1.0 / S3, dup / S3
     # g3 acceptance s = (1 + e^-z)^-P3 and the KR cathode-current term
-    s = math.exp(-P3 * softplus(-z))
-    sm = sigmoid(-z)                       # 1/(1 + e^z)
+    spz, sm = softplus_sigmoid(-z)         # sm = 1/(1 + e^z)
+    s = math.exp(-P3 * spz)
     ds = s * P3 * sm                       # ds/dz
     knee = 2.0 / math.pi * math.atan(va / KVB) if va > 0.0 else 0.0
     dknee = 2.0 / math.pi / KVB / (1.0 + (va / KVB) ** 2) if va > 0.0 else 0.0
@@ -128,17 +137,16 @@ def cathode_share(vg1, vg2, vg3, va, p=DUAL_CONTROL):
     ik = ik0 * kf
     dik_z = ik0 * KR * sm * (1.0 - sm)     # d/dz of -KR/(1 + e^z) is +KR sm (1 - sm)
     dik = (dik0_g1 * kf + dik_z * dz_g1, dik0_g2 * kf + dik_z * dz_g2, dik_z * dz_g3, dik_z * dz_a)
-    dzs = (dz_g1, dz_g2, dz_g3, dz_a)
-    dfs = tuple(df_z * d for d in dzs[:3]) + (df_z * dz_a + df_a,)
+    dfs = (df_z * dz_g1, df_z * dz_g2, df_z * dz_g3, df_z * dz_a + df_a)
     return ik, dik, f, dfs
 
 
 def currents(vg1, vg2, vg3, va, p=DUAL_CONTROL):
     """Return (Ip, Ig2) and the Jacobian d(Ip, Ig2)/d(Vg1k, Vg2k, Vg3k, Vak) as a 2x4 tuple-of-tuples."""
-    ik, dik, f, dfs = cathode_share(vg1, vg2, vg3, va, p)
+    ik, (a0, a1, a2, a3), f, (f0, f1, f2, f3) = cathode_share(vg1, vg2, vg3, va, p)
     ip = ik * f
-    dip = tuple(dik[j] * f + ik * dfs[j] for j in range(4))
-    return ip, ik - ip, (dip, tuple(dik[j] - dip[j] for j in range(4)))
+    d0, d1, d2, d3 = a0 * f + ik * f0, a1 * f + ik * f1, a2 * f + ik * f2, a3 * f + ik * f3
+    return ip, ik - ip, ((d0, d1, d2, d3), (a0 - d0, a1 - d1, a2 - d2, a3 - d3))
 
 
 def currents_only(vg1, vg2, vg3, va, p=DUAL_CONTROL):
@@ -172,13 +180,13 @@ def currents_grid(vg1, vg2, vg3, va, p=DUAL_CONTROL, g=GRID):
     with the product rule on each. f and its gradient come straight from the fit (cathode_share), so the law and its
     Jacobian stay finite and continuous into cut-off, where Ik underflows (#112 review). With GG = 0 Ip and Ig2 are
     currents()' to rounding."""
-    ik, dik, f, dfs = cathode_share(vg1, vg2, vg3, va, p)
+    ik, (a0, a1, a2, a3), f, (f0, f1, f2, f3) = cathode_share(vg1, vg2, vg3, va, p)
     ig1, dig1 = grid_current(vg1, g)
     ipk = ik - ig1                                                   # Ip + Ig2
-    dipk = (dik[0] - dig1, dik[1], dik[2], dik[3])
+    a0 -= dig1
     ip = ipk * f
-    dip = tuple(dipk[j] * f + ipk * dfs[j] for j in range(4))
-    return ip, ipk - ip, ig1, (dip, tuple(dipk[j] - dip[j] for j in range(4)), (dig1, 0.0, 0.0, 0.0))
+    d0, d1, d2, d3 = a0 * f + ipk * f0, a1 * f + ipk * f1, a2 * f + ipk * f2, a3 * f + ipk * f3
+    return ip, ipk - ip, ig1, ((d0, d1, d2, d3), (a0 - d0, a1 - d1, a2 - d2, a3 - d3), (dig1, 0.0, 0.0, 0.0))
 
 
 def currents_grid_only(vg1, vg2, vg3, va, p=DUAL_CONTROL, g=GRID):
