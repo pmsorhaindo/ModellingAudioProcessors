@@ -31,6 +31,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 
@@ -45,6 +46,8 @@ static os_log_t gyre_log() {
 namespace mapvs::ui {
 
 namespace {
+// map_ui_test only: the "hardware" button state is the test's (synthetic events leave the real one untouched)
+const bool g_fake_hardware = std::getenv("MAP_UI_TEST_FAKE_HARDWARE") != nullptr;
 // process-wide, so the spike's choice survives closing and reopening the editor
 std::atomic<int> g_focus_mode{int(kDefaultFocusMode)};
 const char kStateKey = 0;           // associated-object key on the WKWebView
@@ -65,6 +68,12 @@ struct WebEditor::Impl {
     std::uint64_t press_id = 0;
     id mouse_monitor = nil;                 // NSEvent local monitor (retained)
     double last_mouse = 0.0;                // when the web view last got a press, drag or release (s, monotonic)
+    bool press_hw = false;                  // the hardware said the left button was down when the press began
+    bool webkit_down = false;               // WebKit got a mouse-down and has not had its mouse-up
+    NSPoint last_loc = NSZeroPoint;         // where WebKit last saw the mouse (window coordinates)
+    void webkit_up();
+    unsigned fake_buttons = 0;              // MAP_UI_TEST_FAKE_HARDWARE only: the "hardware" button state
+    unsigned hw_buttons() const;
     void check_hardware_release();
     void native_press();
     void native_release(const char* how);
@@ -176,19 +185,40 @@ BOOL wv_becomeFirstResponder(id self, SEL sel) {
  * So every press in the web view tells the page before WebKit gets it (the JS goes first on the same IPC queue): any
  * drag still open ends, and the page knows a new press is down. Its release tells the page too. */
 void wv_mouseDown(id self, SEL sel, NSEvent* e) {
-    if (auto* s = state_of(self)) {
+    auto* s = state_of(self);
+    if (s) {
+        if (g_fake_hardware) s->fake_buttons = 1;
         s->last_mouse = [NSDate timeIntervalSinceReferenceDate];
-        s->native_press();
+        s->native_press();                  // ends a press WebKit still thinks is down (webkit_up) first
     }
     call_super<void>(self, sel, e);
+    if (s) {
+        s->webkit_down = true;
+        s->last_loc = [e locationInWindow];
+    }
 }
+/* #105 Live 12 VST 3 P3 (24 Dec): after a release Live kept from the app (no event for it anywhere), Live went on
+ * delivering mouse-dragged events to the web view, including the pointer's way up to Power; each was taken as the
+ * drag, so Drive followed the pointer to its top, 8.00, before the next press ended the drag. They also kept the
+ * hardware fallback from firing (it waits for 250 ms without mouse events). A dragged event while the hardware says
+ * the left button is up is not a drag: it ends the page's drag and is not passed on. Only for a press the hardware
+ * confirmed when it began (press_hw), so a source with no hardware state behind it is not cut short. */
 void wv_mouseDragged(id self, SEL sel, NSEvent* e) {
-    if (auto* s = state_of(self)) s->last_mouse = [NSDate timeIntervalSinceReferenceDate];
+    if (auto* s = state_of(self)) {
+        if (s->native_down && s->press_hw && (s->hw_buttons() & 1u) == 0) {
+            s->native_release("drag event with the button up (hardware)");   // WebKit gets its mouse-up here
+            return;
+        }
+        s->last_mouse = [NSDate timeIntervalSinceReferenceDate];
+        s->last_loc = [e locationInWindow];
+    }
     call_super<void>(self, sel, e);
 }
 void wv_mouseUp(id self, SEL sel, NSEvent* e) {
     call_super<void>(self, sel, e);
     if (auto* s = state_of(self)) {
+        s->webkit_down = false;
+        if (g_fake_hardware) s->fake_buttons = 0;
         s->last_mouse = [NSDate timeIntervalSinceReferenceDate];
         s->native_release("web view");
     }
@@ -286,7 +316,27 @@ void WebEditor::Impl::tick() {
     web->evaluateJavascript("window.gyre && gyre.onHost({" + js + "})");
 }
 
+unsigned WebEditor::Impl::hw_buttons() const {
+    return g_fake_hardware ? fake_buttons : unsigned([NSEvent pressedMouseButtons]);
+}
+
+/* A press the editor ended without WebKit seeing its release (the release went elsewhere, or nowhere): WebKit still
+ * thinks the button is down, and would keep the pointer on the dragged control and drop the next press. Give it the
+ * mouse-up at the last place it saw the mouse, as AppKit would have. (WebKit's own method, not our override.) */
+void WebEditor::Impl::webkit_up() {
+    if (!webkit_down) return;
+    webkit_down = false;
+    NSWindow* w = [wk window];
+    if (!w) return;
+    NSEvent* up = [NSEvent mouseEventWithType:NSEventTypeLeftMouseUp location:last_loc modifierFlags:0
+                                    timestamp:[[NSProcessInfo processInfo] systemUptime] windowNumber:[w windowNumber]
+                                      context:nil eventNumber:0 clickCount:1 pressure:0.0f];
+    call_super<void>(wk, @selector(mouseUp:), up);
+}
+
 void WebEditor::Impl::native_press() {
+    webkit_up();                            // a press while WebKit thinks one is still down: its release was lost
+    press_hw = (hw_buttons() & 1u) != 0;
     if (native_down || page_drag) GYRE_LOG("press while %{public}s: the last release was lost; drag ended",
                                            native_down ? "pressed" : "dragging");
     native_down = true;
@@ -298,6 +348,7 @@ void WebEditor::Impl::native_press() {
 }
 
 void WebEditor::Impl::native_release(const char* how) {
+    if (std::strcmp(how, "web view") != 0) webkit_up();
     if (!native_down && !page_drag) return;
     // a normal release in the web view is not news; any other way of ending a drag is what a host test needs to see
     if (page_drag && std::strcmp(how, "web view") != 0) GYRE_LOG("release (%{public}s) ends the page's drag", how);
@@ -311,6 +362,7 @@ void WebEditor::Impl::native_release(const char* how) {
 void WebEditor::Impl::on_app_mouse(NSEvent* e) {
     const NSEventType t = [e type];
     if (t == NSEventTypeLeftMouseUp) {
+        if (g_fake_hardware) fake_buttons = 0;
         if (native_down || page_drag) native_release("app");
     } else if (t == NSEventTypeLeftMouseDown && (native_down || page_drag)) {
         // a press outside the web view (another window, the host's part of this one): the earlier one is over
@@ -326,7 +378,7 @@ void WebEditor::Impl::on_app_mouse(NSEvent* e) {
 void WebEditor::Impl::check_hardware_release() {
     if (!native_down && !page_drag) return;
     if ([NSDate timeIntervalSinceReferenceDate] - last_mouse < 0.25) return;
-    if (([NSEvent pressedMouseButtons] & 1u) == 0) native_release("button up (hardware)");
+    if ((hw_buttons() & 1u) == 0) native_release("button up (hardware)");
 }
 
 void WebEditor::Impl::poll_params() {
@@ -484,6 +536,12 @@ WebEditor::WebEditor(Callbacks cb, int w, int h, const char* format) : impl_(std
         }
         return {};
     });
+    if (g_fake_hardware)                            // map_ui_test only: declare the physical button state
+        s.web->bind("gyre_testHardware", [sp](const choc::value::ValueView& a) -> choc::value::Value {
+            int v = 0;
+            if (arg_int(a, 0, 0, 1, v)) sp->fake_buttons = unsigned(v);
+            return {};
+        });
     s.web->bind("gyre_uiState", [sp](const choc::value::ValueView&) -> choc::value::Value {
         return choc::value::Value(sp->cb.get_ui_state ? sp->cb.get_ui_state() : std::string());
     });

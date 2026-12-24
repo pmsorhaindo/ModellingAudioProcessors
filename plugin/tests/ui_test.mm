@@ -588,6 +588,7 @@ void smoke_p3_p4_checks(Window& w, WKWebView* wk, Probe& probe) {
             mouse(w.win, NSEventTypeLeftMouseDragged, NSMakePoint(kk.x, kk.y + 5.0 * i));
             spin(0.03);
         }
+        js(wk, "typeof gyre_testHardware === 'function' && gyre_testHardware(0); 0");   // released: no event at all
         spin(0.6);                                      // no release anywhere; the hardware button is up
         probe.set_norm(kDrive, 0.25);                   // the host changes Drive (an undo, automation)
         const bool follows = wait_for([&] { return drive_text(wk) == norm_text(0.25); }, 1.5);
@@ -599,6 +600,61 @@ void smoke_p3_p4_checks(Window& w, WKWebView* wk, Probe& probe) {
                       probe.norm(kDrive));
         check(follows && std::abs(probe.norm(kDrive) - 0.25) < kTol && pairing_violation(probe.log).empty(), buf,
               pairing_violation(probe.log));
+    }
+
+    // Live 12 VST 3 P3, 24 Dec: the release reaches nothing (no event anywhere) and Live keeps delivering mouse-dragged
+    // events to the web view, on the pointer's way up to Power (variant "moves"), or one at Power's place before the
+    // click (variant "warp", a click that moves the pointer there); then the Power click. Five cycles as in the run
+    // (+/-36 pt in 12 pt steps). Drive must keep its dragged value through the moves and the click.
+    for (const char* variant : {"moves", "warp"}) {
+        probe.set_norm(kDrive, 0.5);
+        probe.set_norm(kBypass, 0.0);
+        spin(0.3);
+        int bad3 = 0;
+        std::string why;
+        for (int c = 1; c <= 5; ++c) {
+            probe.reset({kDrive, kBypass});
+            const NSPoint kd = element_point(wk, kDriveSel), pw = element_point(wk, kBypassSel);
+            const double step = (c % 2) ? -12.0 : 12.0;         // window coordinates are y-up: odd cycles drag down
+            const double start = probe.norm(kDrive);
+            mouse(w.win, NSEventTypeLeftMouseDown, kd);
+            spin(0.05);
+            for (int i = 1; i <= 3; ++i) {
+                mouse(w.win, NSEventTypeLeftMouseDragged, NSMakePoint(kd.x, kd.y + step * i));
+                spin(0.05);
+            }
+            spin(0.1);
+            const double dragged = probe.norm(kDrive);
+            js(wk, "typeof gyre_testHardware === 'function' && gyre_testHardware(0); 0");   // released; no event
+            if (std::string(variant) == "moves")
+                for (int i = 1; i <= 10; ++i) {
+                    mouse(w.win, NSEventTypeLeftMouseDragged,
+                          NSMakePoint(kd.x + (pw.x - kd.x) * i / 10.0, kd.y + step * 3 + (pw.y - kd.y - step * 3) * i / 10.0));
+                    spin(0.02);
+                }
+            else
+                mouse(w.win, NSEventTypeLeftMouseDragged, pw);
+            spin(0.15);
+            const double moved = probe.norm(kDrive);
+            click(w.win, pw);
+            spin(0.2);
+            const double after = probe.norm(kDrive);
+            const bool ok = std::abs(dragged - start) > 0.01 && std::abs(moved - dragged) < kTol && std::abs(after - dragged) < kTol &&
+                            probe.norm(kBypass) >= 0.5 == (c % 2 == 1) && drive_text(wk) == norm_text(after) &&
+                            pairing_violation(probe.log).empty();
+            if (!ok) {
+                ++bad3;
+                char t[160];
+                std::snprintf(t, sizeof t, " [cycle %d: start %.4f, dragged %.4f, after the moves %.4f, after Power %.4f]", c, start,
+                              dragged, moved, after);
+                why += t;
+            }
+        }
+        std::snprintf(buf, sizeof buf, "Live 12 VST 3 P3 pattern (%s): release lost, dragged events forwarded on the way to "
+                                       "Power, then the Power click, 5 cycles: Drive keeps its dragged value (%d bad)", variant, bad3);
+        check(bad3 == 0, buf, why);
+        probe.set_norm(kBypass, 0.0);
+        spin(0.2);
     }
 
     // P3: ten rounds of drag Drive (a little), release, click Power at once; every other round loses the mouse-up
@@ -1474,6 +1530,9 @@ int main(int argc, char** argv) {
             else vst3 = argv[i];
         }
         std::setvbuf(stdout, nullptr, _IOLBF, 0);
+        // the editors read the "hardware" button state from the test (synthetic NSEvents leave the real one alone):
+        // down on a press, up on a release the app sees, and gyre_testHardware(0) for a release no event reports
+        setenv("MAP_UI_TEST_FAKE_HARDWARE", "1", 1);
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         [NSApp finishLaunching];
