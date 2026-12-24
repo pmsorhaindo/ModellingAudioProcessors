@@ -19,8 +19,32 @@ env:
   MPLBACKEND: Agg
 
 jobs:
+  # On a pull request, skip the half of CI its files cannot affect (rules and self-test in the script). Everything runs
+  # on main and on manual dispatch.
+  changes:
+    name: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      python: ${{ steps.filter.outputs.python }}
+      plugin: ${{ steps.filter.outputs.plugin }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2          # a PR checks out its merge commit; the first parent is the base
+      - id: filter
+        env:
+          PR: ${{ github.event_name == 'pull_request' }}
+        run: |
+          set -o pipefail
+          files=""
+          if [ "$PR" = true ]; then files=$(git diff --name-only --no-renames HEAD^1 HEAD); fi
+          printf '%s' "$files" | python3 .github/scripts/ci_changes.py | tee -a "$GITHUB_OUTPUT"
+
   test:
     name: test (${{ matrix.prototype }}${{ matrix.shard && format(' {0}', matrix.shard) || '' }})
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -88,7 +112,8 @@ jobs:
     # macOS minutes bill at 10x on private repos: run only on non-draft PRs and manual
     # dispatch, not on pushes to main or draft PRs. ready_for_review is in the workflow
     # types so marking a draft ready starts these jobs.
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false)
+    needs: changes
+    if: needs.changes.outputs.python == 'true' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false))
     runs-on: macos-15
     # Keep the 30 min cap from PR #151 for runner variability. Validation took 12m37s on run 45386062646.
     timeout-minutes: 30
@@ -130,7 +155,8 @@ jobs:
   # Validate the universal AU and VST 3 bundles on main, ready PRs and manual dispatch (#140).
   plugin-macos:
     name: plugin (AU + VST3, macos arm64)
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false)
+    needs: changes
+    if: needs.changes.outputs.plugin == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false))
     runs-on: macos-15
     timeout-minutes: 20
     steps:
@@ -195,6 +221,8 @@ jobs:
   # python -m dk.aliasing_guard --update-baseline --reason "..."
   aliasing:
     name: aliasing
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -232,6 +260,8 @@ jobs:
   # python -m dk6as6.aliasing_guard [--fs 44100] --update-baseline --reason "..."
   aliasing-6as6:
     name: aliasing (6as6, ${{ matrix.fs }} Hz)
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # One job per host rate (#113 review): the subset grew with the band-edge tones; split, each rate stays well under
@@ -268,6 +298,8 @@ jobs:
   # python -m cpp.aliasing_6as6 guard --fs N --update-baseline --reason "..."
   aliasing-6as6-cpp:
     name: aliasing (6as6 C++ core, ${{ matrix.fs }} Hz)
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -319,7 +351,8 @@ jobs:
 
   # Merge gate (#113 review). One stable check name for main's branch protection: .github/scripts/ci_gate.py reads every
   # job of this run from the API and fails unless each expected job (its list, by name, every matrix leg) is present and
-  # passed (the fullstage macOS matrix may be skipped on drafts and main, and the plugin job on drafts), and no
+  # passed (the fullstage macOS matrix may be skipped on drafts and main, the plugin job on drafts, and either half of
+  # CI where `changes` found it unaffected), and no
   # unlisted job exists. The workflow cannot block a merge by itself: making
   # "ci gate" a required status check on main is a repository setting (Settings -> Branches / Rulesets).
   ci-gate:
@@ -328,7 +361,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    needs: [test, test-macos, plugin-macos, aliasing, aliasing-6as6, aliasing-6as6-cpp, lint]
+    needs: [changes, test, test-macos, plugin-macos, aliasing, aliasing-6as6, aliasing-6as6-cpp, lint]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -340,5 +373,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           FULLSTAGE_MACOS_EXPECTED: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false) }}
-          PLUGIN_EXPECTED: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false) }}
+          # Anything but an explicit "false" keeps the jobs required, so a failed `changes` job cannot open the gate.
+          PYTHON_EXPECTED: ${{ needs.changes.outputs.python != 'false' }}
+          PLUGIN_EXPECTED: ${{ needs.changes.outputs.plugin != 'false' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false)) }}
         run: python3 .github/scripts/ci_gate.py
