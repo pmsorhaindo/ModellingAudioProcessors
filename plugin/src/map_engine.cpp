@@ -1,10 +1,16 @@
 /* map_engine.cpp -- see map_engine.h for the thread rules. */
 #include "map_engine.h"
 
+#include <algorithm>
 #include <cfloat>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
+#include <exception>
+#include <mutex>
 #include <new>
+#include <thread>
+#include <vector>
 
 namespace mapvs {
 
@@ -184,8 +190,8 @@ bool Engine::prepare(double sample_rate) {
     switch_len_ = seconds_to_samples(kSwitchSeconds, fs_);
     reset_audio_state();
     reset_req_.store(false, std::memory_order_relaxed);
+    if (!start_worker()) return false;
     prepared_.store(true, std::memory_order_release);
-    start_worker();
     return true;
 }
 
@@ -414,32 +420,56 @@ void Engine::process_chunk(const float* const* in, float* const* out, int nch, i
 
 // ---- worker thread -----------------------------------------------------------------------------------------------
 
-void Engine::start_worker() {
-    {
-        std::lock_guard<std::mutex> lk(wmu_);
-        wstop_ = false;
+// One thread for all prepared engines, from the first start_worker() to the last stop_worker(). mu is held for a whole
+// round of polls, builds included: that is what lets stop_worker() promise that no build of its engine is running, and
+// makes a prepare() or release() wait for at most one round. Never taken by the audio thread.
+struct Engine::Worker {
+    std::mutex mu;
+    std::condition_variable cv;
+    std::vector<Engine*> engines;
+    std::thread thread;                                 // joinable while engines is not empty
+    unsigned generation = 0;                            // of the thread that may run; a new one ends the old one's loop
+
+    static Worker& get() {
+        static Worker& w = *new Worker;                 // never destroyed: valid whatever the static destruction order
+        return w;
     }
-    worker_ = std::thread([this] { worker_main(); });
+    void run(unsigned mine) {
+        std::unique_lock<std::mutex> lk(mu);
+        while (generation == mine) {
+            for (Engine* e : engines) e->worker_poll();
+            cv.wait_for(lk, kWorkerPeriod, [&] { return generation != mine; });
+        }
+    }
+};
+
+bool Engine::start_worker() {
+    Worker& w = Worker::get();
+    std::lock_guard<std::mutex> lk(w.mu);
+    try {
+        w.engines.reserve(w.engines.size() + 1);        // first what can throw, so a failure changes nothing
+        if (w.engines.empty()) w.thread = std::thread([&w, mine = w.generation] { w.run(mine); });
+    } catch (const std::exception&) {                   // no memory, or no thread (std::system_error)
+        return false;
+    }
+    w.engines.push_back(this);
+    return true;
 }
 
 void Engine::stop_worker() {
-    if (!worker_.joinable()) return;
+    Worker& w = Worker::get();
+    std::thread last;
     {
-        std::lock_guard<std::mutex> lk(wmu_);
-        wstop_ = true;
-    }
-    wcv_.notify_all();
-    worker_.join();
-}
-
-void Engine::worker_main() {
-    std::unique_lock<std::mutex> lk(wmu_);
-    while (!wstop_) {
-        lk.unlock();
-        worker_poll();
-        lk.lock();
-        wcv_.wait_for(lk, kWorkerPeriod, [this] { return wstop_; });
-    }
+        std::lock_guard<std::mutex> lk(w.mu);
+        const auto it = std::find(w.engines.begin(), w.engines.end(), this);
+        if (it == w.engines.end()) return;
+        w.engines.erase(it);
+        if (!w.engines.empty()) return;
+        ++w.generation;                                 // the last one out ends the thread, and joins it below: none is
+        last = std::move(w.thread);                     // left when the host unloads the plugin. A start_worker() from
+    }                                                   // now on starts a new one, whether or not this one has ended.
+    w.cv.notify_all();
+    last.join();
 }
 
 void Engine::worker_poll() {
