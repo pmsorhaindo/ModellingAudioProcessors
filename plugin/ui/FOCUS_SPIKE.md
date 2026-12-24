@@ -248,6 +248,51 @@ footer was cut too. Live's window could not be widened to show it. The VST 3 win
 
 **Needed:** AU P3 in Live 12 on the fixed build (VST 3 P3 / P4 and AU P4 have passed).
 
+## VST 3 P3 in Live 12: re-tests on `ebfe490` and `0e81f1e` (observed by Nina, not by the agent)
+
+On both builds AU P3, AU P4, VST 3 P4 and the clipping check passed. VST 3 P3 failed: Drive jumped to 8.00× in 3 of
+10 cycles.
+
+Nina's script did each step separately, with a frame after each: drag Drive (press, three 12 pt moves, release), then
+move the pointer to Power (one plain pointer move), then click Power. The `local.map.gyre` log showed that, in
+both formats and in every cycle, Live kept the drag's release from the app: no release reached the web view or the
+app-wide monitor.
+
+- **`ebfe490`.** Live went on sending mouse-dragged events to the web view on the pointer's way to Power. They
+  dragged Drive to its top before the click.
+- **The `0e81f1e` fix** ended the drag on a dragged event that arrives with the hardware button up.
+- **`0e81f1e` re-test.**
+  - The log has 32 drags in both formats, including two discarded runs whose Power clicks missed.
+  - 24 ended that way at the move to Power, and 1 through the hardware fallback, also at the move.
+  - 7 did not, all VST 3; 4 of them are in the valid runs. Each drag jumped at the move, before the click, and ended
+    only at the next press ("press while pressed").
+  - In those cycles no native method saw the move. The 250 ms hardware fallback did not fire during the 4 s gap either.
+- **Analysis (the agent's, from the log, Nina's script and the test host; not observed inside Live).**
+  - In those cycles the move reached WebKit as a plain mouse move. WebKit takes plain moves through its own tracking
+    area, whose owner is a WebKit object, not the web view, so none of the editor's web-view methods sees them.
+    Live's events also bypass `-[NSApplication sendEvent:]`, where the app-wide monitor runs: it never saw the lost
+    releases.
+  - WebKit gives such a move to the page as a `pointermove` with `buttons` 0. But the page trusted the native press,
+    still open, and moved Drive to its top.
+  - The fallback timer runs on the main queue. It did not fire in any cycle in the gap between the release and the
+    move, nor in the failing cycles' 4 s, though the hardware said the button was up. So Live evidently did not
+    service the main queue while it tracked the press. The one time the fallback did fire, it fired at the moment of
+    the move.
+  - The AU never showed it because Live delivered the AU's moves as dragged events in all its cycles. The plugin's
+    code paths are the same in both formats: the test host reproduces the jump in both.
+- **Fix.** The native side tells the page whether the hardware confirmed the press (`gyre.nativePress(id, hw)`). During
+  such a press, a move whose `PointerEvent.buttons` says the button is up ends the drag without moving the control.
+  The check happens where every path into WebKit ends, so it needs neither a native hook nor the timer.
+- **Regression check (`map_ui_test`, both formats).** A lost release, then plain mouse moves handed to WebKit through
+  its tracking area, in the window WebKit treats as key, as Live's is; then the Power click; 5 cycles, stepwise and
+  as one jump.
+  - On `0e81f1e` it fails in both formats: Drive goes to 1.0 (8.00×) at the move, and the moves reach the page.
+  - It passes now; the log shows each drag ended by the page's check.
+  - The test now gives `+[NSEvent pressedMouseButtons]` the test's button state, so WebKit's `buttons` and the
+    editor's hardware check both follow it.
+
+**Needed:** VST 3 P3 in Live 12 on the new build.
+
 ## Phase 2 smoke in Live 12 (the checklist)
 
 The checklist for the v0.1 editor (Phase 2), run in Live 12 on the target Mac, AU and VST 3; install as in the

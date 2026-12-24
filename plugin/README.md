@@ -160,11 +160,13 @@ one page (`ui/index.html`, `gyre.css`, `gyre.js`, three small textures), from Oh
   - every press and release in the web view reaches the page before WebKit acts on it (`gyre.nativePress` /
     `gyre.nativeRelease`), and a press while a drag is open ends that drag;
   - an NSEvent local monitor ends a drag on a release the host routed anywhere else in its app;
-  - if no release arrives at all, the hardware button state ends it within ~0.3 s;
+  - if no release arrives at all, the hardware button state ends it: a dragged event with the button up (Live 12
+    VST 3 P3), a move the page gets with `PointerEvent.buttons` up during a press the hardware confirmed (Live 12 hands
+    WebKit plain moves no native hook sees, while the editor's timer does not run), or, after ~0.3 s, the timer;
   - after every gesture the editor re-sends the host's value, and every tick it polls the host's values, so a host
     change without a notification (an AU host's `AudioUnitSetParameter`, a deferred undo) is shown.
-  `map_ui_test` covers these: the lost-release and host-undo sequences, ten P3 rounds, and an AU set with no
-  notification, in both formats.
+  `map_ui_test` covers these: the lost-release and host-undo sequences, the Live 12 VST 3 P3 pattern (dragged events
+  and plain moves after a lost release), ten P3 rounds, and an AU set with no notification, in both formats.
 - **Diagnostics:** the editor logs gesture begins and ends, and any drag it had to end abnormally, to os_log
   (subsystem `local.map.gyre`): `/usr/bin/log stream --predicate 'subsystem == "local.map.gyre"' --style compact`.
 - **Objective-C names.** The AU's view classes carry a per-build suffix (`MAP_OBJC_SUFFIX`: version + a token drawn at

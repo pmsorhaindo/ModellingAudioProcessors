@@ -70,6 +70,24 @@ using namespace Steinberg::Vst;
 - (void)mouseDown:(NSEvent*)e { [[self window] makeFirstResponder:self]; }
 @end
 
+/* The test window. The test app is never active, so its window is never key, and WebKit passes plain mouse moves to
+ * the page only in an active window: asKey makes the window say it is key, as a host's window is while the user works
+ * in it (WebKit learns it from the key-window notifications, set_as_key posts them). */
+@interface MapUITestWindow : NSWindow {
+@public
+    BOOL asKey;
+}
+@end
+@implementation MapUITestWindow
+- (BOOL)isKeyWindow { return asKey || [super isKeyWindow]; }
+@end
+void set_as_key(NSWindow* w, bool on) {
+    if (![w isKindOfClass:[MapUITestWindow class]]) return;
+    ((MapUITestWindow*)w)->asKey = on;
+    [[NSNotificationCenter defaultCenter] postNotificationName:on ? NSWindowDidBecomeKeyNotification
+                                                                   : NSWindowDidResignKeyNotification object:w];
+}
+
 namespace {
 
 int g_fail = 0;
@@ -144,6 +162,21 @@ double resident_mb() {
 NSTimeInterval g_t = 1000.0;
 NSInteger g_evn = 1;
 
+/* The "hardware" left button. Synthetic NSEvents leave the real button state alone, so +[NSEvent pressedMouseButtons],
+ * which the editor and WebKit read (WebKit for PointerEvent.buttons), answers from here instead: down on every press
+ * the test sends, up on every release it sends, and up through hardware_up() for a release that no event reports. */
+unsigned g_buttons = 0;
+NSUInteger test_pressed_buttons(id, SEL) { return g_buttons; }
+void install_test_buttons() {
+    method_setImplementation(class_getClassMethod([NSEvent class], @selector(pressedMouseButtons)),
+                             (IMP)test_pressed_buttons);
+}
+void track_buttons(NSEventType type) {
+    if (type == NSEventTypeLeftMouseDown) g_buttons |= 1u;
+    else if (type == NSEventTypeLeftMouseUp) g_buttons &= ~1u;
+}
+void hardware_up() { g_buttons &= ~1u; }               // the button is released; no event says so
+
 // centre of a page element, in window coordinates
 NSPoint element_point(WKWebView* wk, const char* selector) {
     const std::string r = js(wk, std::string("(() => { const b = document.querySelector('") + selector +
@@ -156,6 +189,7 @@ NSPoint element_point(WKWebView* wk, const char* selector) {
 }
 
 void mouse(NSWindow* w, NSEventType type, NSPoint p) {
+    track_buttons(type);
     NSEvent* e = [NSEvent mouseEventWithType:type location:p modifierFlags:0 timestamp:(g_t += 0.05)
                                 windowNumber:[w windowNumber] context:nil eventNumber:g_evn++ clickCount:1
                                     pressure:type == NSEventTypeLeftMouseUp ? 0.0f : 1.0f];
@@ -273,6 +307,23 @@ void mouse_moved(NSWindow* w, NSPoint p) {
     NSEvent* e = [NSEvent mouseEventWithType:NSEventTypeMouseMoved location:p modifierFlags:0 timestamp:(g_t += 0.02)
                                 windowNumber:[w windowNumber] context:nil eventNumber:g_evn++ clickCount:0 pressure:0];
     [w sendEvent:e];
+}
+/* A plain mouse move, handed to WebKit the way AppKit hands it one: through WebKit's own tracking area (its owner is a
+ * WebKit object, not the web view, so none of the editor's web-view methods sees the move), else WebKit's own
+ * -[WKWebView mouseMoved:]. Returns which. */
+const char* webkit_mouse_moved(NSWindow* w, WKWebView* wk, NSPoint p) {
+    NSEvent* e = [NSEvent mouseEventWithType:NSEventTypeMouseMoved location:p modifierFlags:0 timestamp:(g_t += 0.02)
+                                windowNumber:[w windowNumber] context:nil eventNumber:g_evn++ clickCount:0 pressure:0];
+    for (NSTrackingArea* a in [wk trackingAreas]) {
+        id owner = [a owner];
+        if (owner != wk && ([a options] & NSTrackingMouseMoved) && [owner respondsToSelector:@selector(mouseMoved:)]) {
+            [owner mouseMoved:e];
+            return "tracking area";
+        }
+    }
+    ((void (*)(id, SEL, NSEvent*))class_getMethodImplementation([WKWebView class], @selector(mouseMoved:)))(
+        wk, @selector(mouseMoved:), e);
+    return "WKWebView";
 }
 
 /* The #105 Bypass -> Drive bug (Live 12, VST 3: a Bypass click after a knob drag set Drive to 0, and undo did not
@@ -465,7 +516,7 @@ struct Window {
     MapUITestHostView* host = nil;
     Window() {
         // larger than the editor, so the test can click the host outside it
-        win = [[NSWindow alloc] initWithContentRect:NSMakeRect(40, 40, 1700, 900)
+        win = [[MapUITestWindow alloc] initWithContentRect:NSMakeRect(40, 40, 1700, 900)
                                           styleMask:NSWindowStyleMaskTitled
                                             backing:NSBackingStoreBuffered defer:NO];
         [win setReleasedWhenClosed:NO];
@@ -488,7 +539,8 @@ void show_view(WKWebView* wk, const char* view);
 void click_sel(NSWindow* win, WKWebView* wk, const std::string& sel) { click(win, element_point(wk, sel.c_str())); }
 
 
-NSEvent* mouse_event(NSWindow* w, NSEventType type, NSPoint p) {
+NSEvent* mouse_event(NSWindow* w, NSEventType type, NSPoint p) {          // sent at once by the caller
+    track_buttons(type);
     return [NSEvent mouseEventWithType:type location:p modifierFlags:0 timestamp:(g_t += 0.05)
                           windowNumber:[w windowNumber] context:nil eventNumber:g_evn++ clickCount:1
                               pressure:type == NSEventTypeLeftMouseUp ? 0.0f : 1.0f];
@@ -588,7 +640,7 @@ void smoke_p3_p4_checks(Window& w, WKWebView* wk, Probe& probe) {
             mouse(w.win, NSEventTypeLeftMouseDragged, NSMakePoint(kk.x, kk.y + 5.0 * i));
             spin(0.03);
         }
-        js(wk, "typeof gyre_testHardware === 'function' && gyre_testHardware(0); 0");   // released: no event at all
+        hardware_up();                                  // released: no event at all
         spin(0.6);                                      // no release anywhere; the hardware button is up
         probe.set_norm(kDrive, 0.25);                   // the host changes Drive (an undo, automation)
         const bool follows = wait_for([&] { return drive_text(wk) == norm_text(0.25); }, 1.5);
@@ -602,11 +654,19 @@ void smoke_p3_p4_checks(Window& w, WKWebView* wk, Probe& probe) {
               pairing_violation(probe.log));
     }
 
-    // Live 12 VST 3 P3, 24 Dec: the release reaches nothing (no event anywhere) and Live keeps delivering mouse-dragged
-    // events to the web view, on the pointer's way up to Power (variant "moves"), or one at Power's place before the
-    // click (variant "warp", a click that moves the pointer there); then the Power click. Five cycles as in the run
-    // (+/-36 pt in 12 pt steps). Drive must keep its dragged value through the moves and the click.
-    for (const char* variant : {"moves", "warp"}) {
+    // Live 12 VST 3 P3, 24 Dec: the release reaches nothing (no event anywhere), then the pointer goes to Power, then
+    // the Power click. Five cycles as in the run (+/-36 pt in 12 pt steps). Drive must keep its dragged value through
+    // the move and the click. How the move reaches the editor:
+    //   dragged       Live goes on delivering mouse-dragged events to the web view (the 0e81f1e run, most cycles)
+    //   moved         Live hands the move to WebKit as a plain mouse move, at once, before the editor's timer can see
+    //                 the button is up (the 0e81f1e run's failing cycles: no native hook saw anything, the timer did not
+    //                 fire, and Drive followed the pointer to 8.00)
+    // each on the pointer's way up to Power (10 steps) or as one event at Power's place (a warp).
+    const char* moved_path = "";
+    for (const char* variant : {"dragged, moves", "dragged, warp", "moved, moves", "moved, warp"}) {
+        const bool as_drag = std::string(variant).rfind("dragged", 0) == 0;
+        const bool steps = std::string(variant).find("moves") != std::string::npos;
+        set_as_key(w.win, !as_drag);                    // WebKit passes plain moves to the page only in a key window
         probe.set_norm(kDrive, 0.5);
         probe.set_norm(kBypass, 0.0);
         spin(0.3);
@@ -623,36 +683,46 @@ void smoke_p3_p4_checks(Window& w, WKWebView* wk, Probe& probe) {
                 mouse(w.win, NSEventTypeLeftMouseDragged, NSMakePoint(kd.x, kd.y + step * i));
                 spin(0.05);
             }
-            spin(0.1);
+            spin(0.1);                                          // under the 250 ms the hardware fallback waits
             const double dragged = probe.norm(kDrive);
-            js(wk, "typeof gyre_testHardware === 'function' && gyre_testHardware(0); 0");   // released; no event
-            if (std::string(variant) == "moves")
+            // count the moves the page gets: the check is void if WebKit dropped them
+            js(wk, "window.__moves = 0; if (!window.__movesOn) { window.__movesOn = 1; "
+                   "addEventListener('pointermove', () => ++window.__moves, true); } 0");
+            hardware_up();                                      // released; no event says so
+            auto move = [&](NSPoint p) {
+                if (as_drag) mouse(w.win, NSEventTypeLeftMouseDragged, p);
+                else moved_path = webkit_mouse_moved(w.win, wk, p);
+            };
+            if (steps)
                 for (int i = 1; i <= 10; ++i) {
-                    mouse(w.win, NSEventTypeLeftMouseDragged,
-                          NSMakePoint(kd.x + (pw.x - kd.x) * i / 10.0, kd.y + step * 3 + (pw.y - kd.y - step * 3) * i / 10.0));
-                    spin(0.02);
+                    move(NSMakePoint(kd.x + (pw.x - kd.x) * i / 10.0, kd.y + step * 3 + (pw.y - kd.y - step * 3) * i / 10.0));
+                    spin(0.01);
                 }
             else
-                mouse(w.win, NSEventTypeLeftMouseDragged, pw);
+                move(pw);
             spin(0.15);
             const double moved = probe.norm(kDrive);
+            const int page_moves = std::atoi(js(wk, "String(window.__moves)").c_str());
             click(w.win, pw);
             spin(0.2);
             const double after = probe.norm(kDrive);
-            const bool ok = std::abs(dragged - start) > 0.01 && std::abs(moved - dragged) < kTol && std::abs(after - dragged) < kTol &&
+            const bool ok = std::abs(dragged - start) > 0.01 && (as_drag || page_moves > 0) &&
+                            std::abs(moved - dragged) < kTol && std::abs(after - dragged) < kTol &&
                             probe.norm(kBypass) >= 0.5 == (c % 2 == 1) && drive_text(wk) == norm_text(after) &&
                             pairing_violation(probe.log).empty();
             if (!ok) {
                 ++bad3;
-                char t[160];
-                std::snprintf(t, sizeof t, " [cycle %d: start %.4f, dragged %.4f, after the moves %.4f, after Power %.4f]", c, start,
-                              dragged, moved, after);
+                char t[200];
+                std::snprintf(t, sizeof t, " [cycle %d: start %.4f, dragged %.4f, after the moves %.4f (%d reached the page), "
+                              "after Power %.4f]", c, start, dragged, moved, page_moves, after);
                 why += t;
             }
         }
-        std::snprintf(buf, sizeof buf, "Live 12 VST 3 P3 pattern (%s): release lost, dragged events forwarded on the way to "
-                                       "Power, then the Power click, 5 cycles: Drive keeps its dragged value (%d bad)", variant, bad3);
+        std::snprintf(buf, sizeof buf, "Live 12 VST 3 P3 pattern (%s%s%s): release lost, the pointer moves to Power, then "
+                                       "the Power click, 5 cycles: Drive keeps its dragged value (%d bad)", variant,
+                      as_drag ? "" : ", via ", as_drag ? "" : moved_path, bad3);
         check(bad3 == 0, buf, why);
+        set_as_key(w.win, false);
         probe.set_norm(kBypass, 0.0);
         spin(0.2);
     }
@@ -1530,9 +1600,7 @@ int main(int argc, char** argv) {
             else vst3 = argv[i];
         }
         std::setvbuf(stdout, nullptr, _IOLBF, 0);
-        // the editors read the "hardware" button state from the test (synthetic NSEvents leave the real one alone):
-        // down on a press, up on a release the app sees, and gyre_testHardware(0) for a release no event reports
-        setenv("MAP_UI_TEST_FAKE_HARDWARE", "1", 1);
+        install_test_buttons();                         // the "hardware" button state is the test's (g_buttons)
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         [NSApp finishLaunching];

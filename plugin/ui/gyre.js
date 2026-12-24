@@ -18,6 +18,10 @@
  *   in the plugin, the native side reports every press and release before WebKit acts on them (gyre.nativePress /
  *   gyre.nativeRelease, map_webui.mm), including a release the host sent anywhere else in its app; a drag belongs to
  *   one press, and a move after that press is over, or during a later press, ends it instead of moving the control;
+ *   and for a press the hardware confirmed (nativePress's second argument), a move whose PointerEvent.buttons says the
+ *   button is up ends it too: Live 12 (VST 3 P3, 24 Dec) kept a drag's release from the app and then delivered the
+ *   pointer's way to Power to WebKit as a plain mouse move, which no native hook sees (WebKit takes it through its own
+ *   tracking area), while the editor's timer did not run; the move dragged Drive to 8.00 before the click;
  *   in a browser (mock host), PointerEvent.buttons says whether the button is still held.
  * When a drag ends the native side resends the host's value, so whatever the host did meanwhile is shown. */
 "use strict";
@@ -149,7 +153,7 @@
   // ---- drag (the #105 bug fix lives here) -------------------------------------------------------------------------
   let activeDrag = null;                                // {el, finish, id: () => the parameter it edits (-1: none)}
   // the native press state (plugin only): set before WebKit dispatches the press / release it belongs to
-  const press = { id: 0, down: false };
+  const press = { id: 0, down: false, hw: false };     // hw: the hardware said the button was down at the press
   function endActiveDrag(why) { if (activeDrag) activeDrag.finish(typeof why === "string" ? why : "blur"); }
   // any press somewhere else ends a drag first (its gesture ends before the next one begins)
   window.addEventListener("pointerdown", e => {
@@ -170,8 +174,10 @@
       h.end();
       if (why !== "pointerup") host.log("drag ended: " + why);
     };
-    // is this drag's press still the one held down? (plugin: the native press; browser: the button state)
-    const held = e => (native ? press.down && press.id === a.press : (e.buttons & 1) !== 0);
+    // is this drag's press still the one held down? (plugin: the native press, and the button state when the hardware
+    // confirmed the press: WebKit takes PointerEvent.buttons from the hardware; browser: the button state)
+    const held = e => (native ? press.down && press.id === a.press && (!press.hw || (e.buttons & 1) !== 0)
+                              : (e.buttons & 1) !== 0);
     el.addEventListener("pointerdown", e => {
       if (e.button !== 0) return;
       e.preventDefault();
@@ -186,7 +192,11 @@
     });
     el.addEventListener("pointermove", e => {
       if (!a || e.pointerId !== a.pointerId) return;
-      if (!held(e)) { finish("move after the press ended"); return; }   // never move a control after its press
+      if (!held(e)) {                                                    // never move a control after its press
+        finish(native && press.down && press.id === a.press ? "move with the button up (its release was lost)"
+                                                            : "move after the press ended");
+        return;
+      }
       h.move(e, (e.clientX - a.x) / scale, (e.clientY - a.y) / scale);
     });
     for (const t of ["pointerup", "pointercancel", "lostpointercapture"])
@@ -828,7 +838,10 @@
     blurText() { if (isText(document.activeElement)) document.activeElement.blur(); },
     endDrag: () => endActiveDrag("native"),
     // the native side, before WebKit gets the event (map_webui.mm): a new press ends any drag; a release too
-    nativePress(id) { press.id = id; press.down = true; endActiveDrag("next press (its release was lost)"); },
+    nativePress(id, hw) {
+      press.id = id; press.down = true; press.hw = !!hw;
+      endActiveDrag("next press (its release was lost)");
+    },
     nativeRelease() { press.down = false; endActiveDrag("native release (WebKit had not ended it)"); },
     // for tests and the inspector
     state: S, param: id => S.norm[id], setView, plain, metersLive, dragging: () => !!activeDrag,
