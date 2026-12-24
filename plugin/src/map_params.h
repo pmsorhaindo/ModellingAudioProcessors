@@ -178,6 +178,40 @@ inline double default_norm(std::uint32_t id) {
     }
 }
 
+/* Normalized <-> plain for any parameter (the web editor, #105): the page works in normalized values for both formats,
+ * the AU's values are plain. Both go through the sanitizers above, so NaN / inf and out-of-range values come out as a
+ * valid value (NaN: the default) and never reach an integer cast. */
+inline double param_to_plain(std::uint32_t id, double norm) {
+    if (std::isnan(norm)) return default_plain(id);
+    switch (id) {
+    case kDrive: return to_plain(kDriveRange, norm);
+    case kBias: return to_plain(kBiasRange, norm);
+    case kOutput: return to_plain(kOutputRange, norm);
+    case kBias6: return to_plain(kBias6Range, norm);
+    case kQuality: return double(index_from_norm(norm, kNumQualities));
+    case kValve: return double(index_from_norm(norm, kNumValves));
+    case kMode6: return double(index_from_norm(norm, kNumModes6));
+    case kFilter6: return double(index_from_norm(norm, kNumFilters6));
+    case kBypass: return clamp01(norm) >= 0.5 ? 1.0 : 0.0;
+    default: return 0.0;
+    }
+}
+inline double param_to_norm(std::uint32_t id, double plain) {
+    const double v = sanitize_plain(id, plain);
+    switch (id) {
+    case kDrive: return to_norm(kDriveRange, v);
+    case kBias: return to_norm(kBiasRange, v);
+    case kOutput: return to_norm(kOutputRange, v);
+    case kBias6: return to_norm(kBias6Range, v);
+    case kQuality: return index_to_norm(int(v), kNumQualities);
+    case kValve: return index_to_norm(int(v), kNumValves);
+    case kMode6: return index_to_norm(int(v), kNumModes6);
+    case kFilter6: return index_to_norm(int(v), kNumFilters6);
+    case kBypass: return v;
+    default: return 0.0;
+    }
+}
+
 /* ---- saved state -------------------------------------------------------------------------------------------------
  * VST 3 (processor getState / setState, controller setComponentState), little endian (IBStreamer):
  *   int32 kStateVersion (1), then the 5 shared / 12AX7 normalized doubles (Drive, Bias, Output, Quality, Bypass):
