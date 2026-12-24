@@ -27,37 +27,23 @@ jobs:
       fail-fast: false
       matrix:
         # wdf (#12): the WDF stage reuses prototypes/fullstage (its requirements.txt includes fullstage's); Linux only.
-        # Fullstage runs the same shards on Linux and macOS. The 6AS6 envelope re-checks are split by pytest's
-        # quality parameter IDs: hq cases in one leg and every other case in the other (#127). The combined
-        # leg hit the old 20 min macOS cap (run 45386062646) and took 11m45s on Linux main (run 46249598053).
+        # Fullstage runs in pytest-xdist workers, one per vCPU; --dist loadgroup keeps the tests that share a slow
+        # module fixture on one worker (prototypes/fullstage/conftest.py). Four legs of about equal length: the 12AX7
+        # stage with every C++ core test, the 6AS6 live validation, its envelope re-checks, and the rest of the 6AS6.
         include:
           - prototype: valvelab
           - prototype: fullstage
-            pytest_args: --ignore=dk6as6 --ignore=spice6as6 --ignore=cpp/tests/test_cpp_core_6as6.py --ignore=cpp/tests/test_cpp_live_6as6.py
-          # #104: the C++ 6AS6 core against the Python stage (vectors, bit-exact law and solvers, the ngspice
-          # validation reproduced at standard and hq) in its own shard
-          - prototype: fullstage
-            shard: cpp 6as6
-            pytest_args: cpp/tests/test_cpp_core_6as6.py
-          # #115: live bias / mode / filter on the C++ 6AS6 core (its continuous references take about a minute)
-          - prototype: fullstage
-            shard: cpp 6as6 live
-            pytest_args: cpp/tests/test_cpp_live_6as6.py
-          - prototype: fullstage
-            shard: 6as6 stage
-            pytest_args: dk6as6/tests/test_dk6as6_stage.py
+            pytest_args: -n auto --dist loadgroup --ignore=dk6as6 --ignore=spice6as6
+          # test_dk6as6_validation.py first: its hq cases are the longest, so they must not start last
           - prototype: fullstage
             shard: 6as6 validation
-            pytest_args: dk6as6/tests/test_dk6as6_validation.py
+            pytest_args: -n auto --dist loadgroup dk6as6/tests/test_dk6as6_validation.py dk6as6/tests/test_dk6as6_stage.py
           - prototype: fullstage
-            shard: 6as6 envelope hq
-            pytest_args: dk6as6/tests/test_dk6as6_envelope.py -k hq
-          - prototype: fullstage
-            shard: 6as6 envelope rest
-            pytest_args: dk6as6/tests/test_dk6as6_envelope.py -k 'not hq'
+            shard: 6as6 envelope
+            pytest_args: -n auto --dist loadgroup dk6as6/tests/test_dk6as6_envelope.py
           - prototype: fullstage
             shard: 6as6 rest
-            pytest_args: dk6as6 spice6as6 --ignore=dk6as6/tests/test_dk6as6_stage.py --ignore=dk6as6/tests/test_dk6as6_validation.py --ignore=dk6as6/tests/test_dk6as6_envelope.py
+            pytest_args: -n auto --dist loadgroup dk6as6 spice6as6 --ignore=dk6as6/tests/test_dk6as6_stage.py --ignore=dk6as6/tests/test_dk6as6_validation.py --ignore=dk6as6/tests/test_dk6as6_envelope.py
           - prototype: fit6as6
           - prototype: wdf
     defaults:
@@ -79,6 +65,8 @@ jobs:
       # The DK and WDF tests compare against committed ngspice reference JSONs
       # (spice/reference_*.json), so ngspice itself is not needed here.
       - name: Pytest
+        env:          # one BLAS thread per xdist worker (empty = OpenBLAS's default, for the single-process suites)
+          OPENBLAS_NUM_THREADS: ${{ matrix.prototype == 'fullstage' && '1' || '' }}
         run: python -m pytest -q ${{ matrix.pytest_args }}
 
   # Apple silicon (#72): the plugin's first target (AU is macOS-only). The same fullstage suite as above, on an
@@ -90,28 +78,16 @@ jobs:
     # types so marking a draft ready starts these jobs.
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false)
     runs-on: macos-15
-    # Keep the 30 min cap from PR #151 for runner variability. Validation took 12m37s on run 45386062646.
     timeout-minutes: 30
-    # Keep these arguments in sync with the Linux fullstage shards above.
+    # The Linux fullstage legs in two jobs, not four: GitHub runs at most 5 macOS jobs at once for this account, and
+    # sometimes gives a queued one no runner at all, which fails the gate. Between them they must cover the whole suite.
     strategy:
       fail-fast: false
       matrix:
         include:
-          - pytest_args: --ignore=dk6as6 --ignore=spice6as6 --ignore=cpp/tests/test_cpp_core_6as6.py --ignore=cpp/tests/test_cpp_live_6as6.py
-          - shard: cpp 6as6
-            pytest_args: cpp/tests/test_cpp_core_6as6.py
-          - shard: cpp 6as6 live
-            pytest_args: cpp/tests/test_cpp_live_6as6.py
-          - shard: 6as6 stage
-            pytest_args: dk6as6/tests/test_dk6as6_stage.py
+          - pytest_args: --ignore=dk6as6/tests/test_dk6as6_stage.py --ignore=dk6as6/tests/test_dk6as6_validation.py --ignore=dk6as6/tests/test_dk6as6_envelope.py
           - shard: 6as6 validation
-            pytest_args: dk6as6/tests/test_dk6as6_validation.py
-          - shard: 6as6 envelope hq
-            pytest_args: dk6as6/tests/test_dk6as6_envelope.py -k hq
-          - shard: 6as6 envelope rest
-            pytest_args: dk6as6/tests/test_dk6as6_envelope.py -k 'not hq'
-          - shard: 6as6 rest
-            pytest_args: dk6as6 spice6as6 --ignore=dk6as6/tests/test_dk6as6_stage.py --ignore=dk6as6/tests/test_dk6as6_validation.py --ignore=dk6as6/tests/test_dk6as6_envelope.py
+            pytest_args: dk6as6/tests/test_dk6as6_validation.py dk6as6/tests/test_dk6as6_stage.py dk6as6/tests/test_dk6as6_envelope.py
     defaults:
       run:
         working-directory: prototypes/fullstage
@@ -125,7 +101,7 @@ jobs:
       - name: Install requirements
         run: python -m pip install -r requirements.txt
       - name: Pytest
-        run: python -m pytest -q ${{ matrix.pytest_args }}
+        run: python -m pytest -q -n auto --dist loadgroup ${{ matrix.pytest_args }}
 
   # Validate the universal AU and VST 3 bundles on main, ready PRs and manual dispatch (#140).
   plugin-macos:
