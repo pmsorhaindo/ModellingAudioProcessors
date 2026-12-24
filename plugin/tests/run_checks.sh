@@ -8,7 +8,7 @@
 #                                                     under Rosetta when it is installed)
 #   PLUGINVAL=/path/to/pluginval                      also: validate each requested format at strictness 10
 #
-# Exits non-zero at the first failure. No signing identity is used (only ad-hoc signatures: the linker's, and the
+# Exits non-zero if any check failed. No signing identity is used (only ad-hoc signatures: the linker's, and the
 # VST 3 SDK's post-build one on the .vst3), and nothing is published.
 set -euo pipefail
 BUILD="${1:-$(cd "$(dirname "$0")/.." && pwd)/build}"
@@ -32,37 +32,40 @@ AU_MANUFACTURER="$(ident MAP_AU_MANUFACTURER)"
 VST3="$BUILD/VST3/Release/$BUNDLE_FILE.vst3"
 COMPONENT="$BUILD/AU/$BUNDLE_FILE.component"
 
-echo "== engine test (both valve paths: nulls, bypass, live switches, no allocation / lock / syscall, saved state)"
-"$BIN/map_engine_test"
+# The checks are independent processes, so they run in three lanes at once (CI's macOS runner has three cores). Each
+# lane is sequential and stops at its first failure; its output is printed whole when the lane ends.
+lane_engine() {
+    echo "== engine test (both valve paths: nulls, bypass, live switches, no allocation / lock / syscall, saved state)"
+    "$BIN/map_engine_test"
 
-echo "== smoothing test (#73, #115: Drive / Output / Bias moves and 6AS6 Mode switches, block sizes, drive ramp vs aliasing)"
-"$BIN/map_smoothing_test"
+    echo "== smoothing test (#73, #115: Drive / Output / Bias moves and 6AS6 Mode switches, block sizes, drive ramp vs aliasing)"
+    "$BIN/map_smoothing_test"
+}
 
-echo "== VST 3 validator"
-"$BIN/validator" "$VST3" | tail -n 3
-echo "== VST 3 validator, extensive (-e)"
-"$BIN/validator" -e "$VST3" | tail -n 3
+lane_vst3() {
+    echo "== VST 3 validator"
+    "$BIN/validator" "$VST3" | tail -n 3
+    echo "== VST 3 validator, extensive (-e)"
+    "$BIN/validator" -e "$VST3" | tail -n 3
 
-echo "== VST 3 null, 12AX7 path (48 kHz standard; 44.1 kHz eco; 96 kHz hq)"
-"$BIN/map_null_vst3" "$VST3"
-"$BIN/map_null_vst3" "$VST3" --fs 44100 --quality 0 --drive 4 --bias 1.0 --output 0.5
-"$BIN/map_null_vst3" "$VST3" --fs 96000 --quality 2 --drive 1 --bias 1.5 --output 1
-echo "== VST 3 null, 6AS6 path (48 kHz standard P1; 44.1 kHz eco = standard, T at the 0.5 mA cap, 7k; 48 kHz hq P2 4k)"
-"$BIN/map_null_vst3" "$VST3" --valve 0 --seconds 1
-"$BIN/map_null_vst3" "$VST3" --valve 0 --seconds 0.5 --fs 44100 --quality 0 --drive 4 --bias6 0.6 --mode6 1 --filter6 2
-"$BIN/map_null_vst3" "$VST3" --valve 0 --seconds 0.5 --quality 2 --drive 1 --bias6 0.45 --mode6 2 --filter6 1
+    echo "== VST 3 null, 12AX7 path (48 kHz standard; 44.1 kHz eco; 96 kHz hq)"
+    "$BIN/map_null_vst3" "$VST3"
+    "$BIN/map_null_vst3" "$VST3" --fs 44100 --quality 0 --drive 4 --bias 1.0 --output 0.5
+    "$BIN/map_null_vst3" "$VST3" --fs 96000 --quality 2 --drive 1 --bias 1.5 --output 1
+    echo "== VST 3 null, 6AS6 path (48 kHz standard P1; 44.1 kHz eco = standard, T at the 0.5 mA cap, 7k; 48 kHz hq P2 4k)"
+    "$BIN/map_null_vst3" "$VST3" --valve 0 --seconds 1
+    "$BIN/map_null_vst3" "$VST3" --valve 0 --seconds 0.5 --fs 44100 --quality 0 --drive 4 --bias6 0.6 --mode6 1 --filter6 2
+    "$BIN/map_null_vst3" "$VST3" --valve 0 --seconds 0.5 --quality 2 --drive 1 --bias6 0.45 --mode6 2 --filter6 1
+    if [[ -n "${PLUGINVAL:-}" ]]; then
+        "$PLUGINVAL" --version
+        echo "== pluginval VST 3, strictness 10"
+        "$PLUGINVAL" --strictness-level 10 --validate "$VST3"
+    fi
+}
 
-if [[ $AU == 1 ]]; then
-    DEST="$HOME/Library/Audio/Plug-Ins/Components/$BUNDLE_FILE.component"
-    echo "== install AU -> $DEST"
-    # the pre-#116 temporary identity (aufx vls1 MapT), so it does not stay registered beside the renamed one
-    rm -rf "$HOME/Library/Audio/Plug-Ins/Components/MAPValveStage-temporary.component"
-    rm -rf "$DEST"
-    ditto "$COMPONENT" "$DEST"
-    killall -9 AudioComponentRegistrar 2>/dev/null || true
-    sleep 1
+lane_au() {
+    local auval_status=0 auval_log
     echo "== auval"
-    auval_status=0
     auval_log=$(auval -v "$AU_TYPE" "$AU_SUBTYPE" "$AU_MANUFACTURER") || auval_status=$?
     printf '%s\n' "$auval_log"
     if [[ $auval_status != 0 || "$auval_log" != *"AU VALIDATION SUCCEEDED"* ]]; then
@@ -81,14 +84,39 @@ if [[ $AU == 1 ]]; then
         echo "== AU null, x86_64 slice (Rosetta)"
         arch -x86_64 "$BIN/map_null_au"
     fi
-fi
-if [[ -n "${PLUGINVAL:-}" ]]; then
-    "$PLUGINVAL" --version
-    echo "== pluginval VST 3, strictness 10"
-    "$PLUGINVAL" --strictness-level 10 --validate "$VST3"
-    if [[ $AU == 1 ]]; then
+    if [[ -n "${PLUGINVAL:-}" ]]; then
         echo "== pluginval AU, strictness 10"
         "$PLUGINVAL" --strictness-level 10 --validate "$COMPONENT"
     fi
+}
+
+LANES=(lane_engine lane_vst3)
+if [[ $AU == 1 ]]; then
+    DEST="$HOME/Library/Audio/Plug-Ins/Components/$BUNDLE_FILE.component"
+    echo "== install AU -> $DEST"
+    # the pre-#116 temporary identity (aufx vls1 MapT), so it does not stay registered beside the renamed one
+    rm -rf "$HOME/Library/Audio/Plug-Ins/Components/MAPValveStage-temporary.component"
+    rm -rf "$DEST"
+    ditto "$COMPONENT" "$DEST"
+    killall -9 AudioComponentRegistrar 2>/dev/null || true
+    sleep 1
+    LANES+=(lane_au)
+fi
+
+LOGS="$(mktemp -d)"
+trap 'rm -rf "$LOGS"' EXIT
+PIDS=()
+for lane in "${LANES[@]}"; do
+    ( set -e; start=$SECONDS; "$lane"; echo "== $lane passed in $((SECONDS - start)) s" ) >"$LOGS/$lane" 2>&1 &
+    PIDS+=($!)
+done
+FAILED=()
+for i in "${!LANES[@]}"; do
+    wait "${PIDS[$i]}" || FAILED+=("${LANES[$i]}")
+    cat "$LOGS/${LANES[$i]}"
+done
+if (( ${#FAILED[@]} )); then
+    echo "FAIL: ${FAILED[*]} (see the output above)" >&2
+    exit 1
 fi
 echo "== all plugin checks passed"
