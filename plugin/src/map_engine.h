@@ -39,6 +39,15 @@
  *
  * Bypass (parameter or host bypass): a 10 ms crossfade to the dry input delayed by the reported latency, so the
  * bypassed signal lines up with the wet one. The stage keeps running while bypassed.
+ *
+ * Sleep on silence: a stage whose input is exactly zero settles to a constant output and then computes that constant at
+ * full cost (several Newton solves per host sample). Once the driven input has been exactly 0 and each channel's stage
+ * output has stayed within a band of kSleepVolts for kSleepSeconds, with no reset, switch or stage parameter change in
+ * that time, process_chunk() stops running the stage and holds its last output. The state is kept, not reset. The first
+ * chunk with a non-zero (or non-finite) input, a changed stage target, a slot switch, a reset or another channel count
+ * runs the stage again, from that chunk's first sample. Drive, Output, the pad, the bypass crossfade and both delay
+ * rings always run. Not bit-exact against a stage that never sleeps; the measured difference is in plugin/README.md,
+ * "Sleep on silence" (engine_test 9).
  */
 #ifndef MAP_ENGINE_H
 #define MAP_ENGINE_H
@@ -60,6 +69,12 @@ public:
     static constexpr int kChunk = 256;          // internal block: the scratch buffers live in the object
     static constexpr int kRing = 512;           // dry / wet delay rings, >= kChunk + the reported latency (130 at 44.1 kHz)
     static constexpr int kMaxChannels = 2;
+    // Sleep on silence (top of this file). Stage volts: 1e-8 V is 1.6e-10 FS (-196 dBFS) at Output 1. A band, not a
+    // distance from 0: a settled stage may keep a constant offset (up to 3.5e-6 V on the 12AX7 path after a Bias move)
+    // and dithers around it in its last bits (1e-10 V). The time covers what a stage may still have in
+    // progress after its last target: two queued 6AS6 mode switches (55 ms), a 20 ms bias ramp, the FIR history (< 3 ms
+    // at 44.1 kHz), and an output that turns around slowly.
+    static constexpr double kSleepVolts = 1e-8, kSleepSeconds = 0.1;
 
     // What a slot is built for. On the 12AX7 path mode6 and bias6 are not used (0); on the 6AS6 path quality is never
     // Eco (quality_6as6) and bias6 is bias6_effective(). Only valve and quality need a build (same_build()); the 6AS6
@@ -129,6 +144,8 @@ public:
     std::uint64_t build_count() const { return builds_.load(std::memory_order_relaxed); }
     // a slot the worker has built and published, which the audio thread has not adopted yet (engine_test 4d)
     bool switch_pending() const { return pending_.load(std::memory_order_acquire) >= 0; }
+    // the stage is not being run, its last output is held: silent input, settled output (updated once per chunk)
+    bool asleep() const { return asleep_.load(std::memory_order_relaxed); }
     static int latency_for(int valve, int quality, double sample_rate);      // a stage's own latency
     static int latency_for(int quality, double sample_rate) { return latency_for(k12AX7, quality, sample_rate); }
     static int reported_latency_for(double sample_rate);                     // max of latency_for over valves, qualities
@@ -182,6 +199,7 @@ private:
     int build(Slot& s, const Config& c, double bias12);
     void process_chunk(const float* const* in, float* const* out, int nch, int off, int n) noexcept;
     void begin_chunk() noexcept;
+    void track_rest(int n) noexcept;
     void adopt(int slot) noexcept;
     void publish_6as6(const Slot& s) noexcept;
     void send_6as6_targets(Slot& s) noexcept;          // the Mode, Bias and Filter targets to both 6AS6 stages
@@ -211,7 +229,7 @@ private:
     std::atomic<int> build_status_{0}, build_status_valve_{kValveDefault};
     std::atomic<double> applied_bias_{kBiasRange.def};
     std::atomic<std::uint64_t> builds_{0};
-    std::atomic<bool> prepared_{false};
+    std::atomic<bool> prepared_{false}, asleep_{false};
 
     // audio-thread state
     int active_ = 0;
@@ -219,6 +237,19 @@ private:
     // the last block was stereo (either path), or the stages were just reset: the running 6AS6 right stage is up to
     // date. False after a mono block; the next stereo block on the 6AS6 path resets the right stage first (#183)
     bool right6_current_ = true;
+    // sleep on silence: the stage targets last seen, the channel count last run, and for how many samples the input was
+    // zero and the stage's output in the band rest_lo_ .. rest_hi_ with nothing changed (saturates at sleep_len_, from
+    // where on the stage is skipped)
+    struct StageTargets {
+        double bias12 = 0.0, bias6 = 0.0;
+        int mode6 = 0, filter6 = 0;
+        bool operator==(const StageTargets& o) const {
+            return bias12 == o.bias12 && bias6 == o.bias6 && mode6 == o.mode6 && filter6 == o.filter6;
+        }
+    };
+    StageTargets seen_;
+    int last_nch_ = 0, quiet_ = 0, sleep_len_ = 0;
+    double rest_lo_[kMaxChannels] = {}, rest_hi_[kMaxChannels] = {}, held_[kMaxChannels] = {};   // stage volts
     Ramp drive_, output_, bypass_, sw_env_;
     int ramp_len_ = 0, bypass_len_ = 0, switch_len_ = 0;
     int dry_delay_ = 0, pad_ = 0;                       // dry delay = the reported latency; pad = reported - stage's

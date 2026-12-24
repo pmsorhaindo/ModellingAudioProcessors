@@ -833,6 +833,121 @@ int main() {
               "AU values: NaN -> the default, out of range -> clamped, list values rounded");
     }
 
+    // 9. sleep on silence (map_engine.h). The reference is a second engine fed 1e-30 wherever the first gets 0: not
+    // silent, so it never sleeps, and far below what the stage's arithmetic resolves. While asleep the outputs may
+    // differ by about the rest band (what a settling stage still moves after the window: under twice the band); after a wake by what a state frozen that close to rest leaves (float rounding).
+    {
+        using namespace mapvs;
+        struct Case { int valve, quality, mode; const char* name; };
+        const Case cases[] = {{k6AS6, kStandard, kP1, "6AS6 Standard P1"}, {k6AS6, kStandard, kT, "6AS6 Standard T"},
+                              {k6AS6, kHQ, kP2, "6AS6 HQ P2"}, {k12AX7, kStandard, kP1, "12AX7 Standard"}};
+        const double fs = 48000.0, lsb = 2.4e-7;                    // two float steps at 1..2 FS
+        for (const Case& c : cases) {
+            auto a = std::make_unique<Engine>(), ref = std::make_unique<Engine>();
+            for (Engine* x : {a.get(), ref.get()}) {
+                x->set_valve(c.valve);
+                x->set_quality(c.quality);
+                x->set_mode6(c.mode);
+                x->set_drive(4.0);
+                x->prepare(fs);
+            }
+            const double rest = Engine::kSleepVolts * kFullScalePerVolt;     // Output 1
+            Settings g;
+            g.fs = fs;
+            g.seconds = 0.2;
+            std::vector<float> sl, sr;
+            make_signal(g, sl, sr);
+            double worst = 0.0;
+            bool finite = true, ref_awake = true;
+            // both engines over `seconds` of the signal or of silence; worst: the largest difference of this run
+            auto run = [&](bool signal, double seconds, int nch) {
+                const std::size_t n = std::size_t(seconds * fs);
+                std::vector<float> L(n, 0.0f), R(n, 0.0f), aL, aR, rL, rR;
+                for (std::size_t i = 0; signal && i < n; ++i) { L[i] = sl[i % sl.size()]; R[i] = sr[i % sr.size()]; }
+                run_engine(*a, L, R, aL, aR, nch);
+                for (std::size_t i = 0; i < n; ++i) { if (L[i] == 0.0f) L[i] = 1e-30f; if (R[i] == 0.0f) R[i] = 1e-30f; }
+                run_engine(*ref, L, R, rL, rR, nch);
+                worst = std::max(compare(aL, rL).max_abs, compare(aR, rR).max_abs);
+                finite = finite && all_finite(aL, aR);
+                ref_awake = ref_awake && !ref->asleep();
+                float peak = 0.0f;
+                for (std::size_t i = n - n / 8; i < n; ++i) peak = std::max({peak, std::fabs(aL[i]), std::fabs(aR[i])});
+                return peak;                                        // the last eighth's peak
+            };
+            const std::string name = c.name;
+            map_rt_clear();
+            g_allocs = 0;
+            run(true, 0.2, 2);
+            const bool awake = !a->asleep();
+            const double d_play = worst;
+            const float tail = run(false, 4.0, 2);
+            check(awake && d_play == 0.0 && a->asleep() && ref_awake && tail <= 1e-7f && worst <= 2.0 * rest,
+                  "sleeps in silence: " + name, fmt("max diff to a running stage %.3g FS (limit %.3g)", worst, 2.0 * rest));
+            run(true, 0.2, 2);
+            check(!a->asleep() && worst <= lsb, "wakes on input: " + name, fmt("max diff %.3g FS (limit %.3g)", worst, lsb));
+
+            // a stage parameter moved in silence is not slept through: the same thump as a running stage's, then sleep
+            run(false, 4.0, 2);
+            const bool slept = a->asleep();
+            for (Engine* x : {a.get(), ref.get()}) { x->set_bias(1.5); x->set_bias6(0.3); }
+            run(false, 0.05, 2);
+            const bool woke = !a->asleep();
+            const double d_bias = worst;
+            run(false, 4.0, 2);
+            check(slept && woke && a->asleep() && d_bias <= lsb && worst <= lsb,
+                  "a bias change in silence wakes it: " + name, fmt("max diff %.3g / %.3g FS", d_bias, worst));
+            if (c.valve == k6AS6) {
+                for (Engine* x : {a.get(), ref.get()}) { x->set_mode6(c.mode == kP1 ? kT : kP1); x->set_filter6(kFilter7k); }
+                run(false, 0.05, 2);
+                const bool woke_mode = !a->asleep() && a->active_mode6() == (c.mode == kP1 ? kT : kP1);
+                const double d_mode = worst;
+                run(false, 4.0, 2);
+                check(woke_mode && a->asleep() && d_mode <= lsb && worst <= lsb,
+                      "a mode and filter change in silence wakes it: " + name, fmt("max diff %.3g / %.3g FS", d_mode, worst));
+            }
+
+            // mono: sleeps too; the first stereo block after it starts the right 6AS6 stage from rest as before (#183)
+            run(true, 0.2, 1);
+            run(false, 4.0, 1);
+            const bool mono_slept = a->asleep();
+            run(true, 0.2, 2);
+            check(mono_slept && !a->asleep() && worst <= lsb, "mono sleeps, then stereo input: " + name, fmt("max diff %.3g FS", worst));
+
+            // a reset, a non-finite sample and a drive or output move while asleep
+            run(false, 4.0, 2);
+            bool ok = a->asleep();
+            for (Engine* x : {a.get(), ref.get()}) { x->set_drive(1.0); x->set_output(2.0); }
+            run(false, 0.1, 2);
+            ok = ok && a->asleep();                                 // wrapper gains only: the stage's input is still 0
+            run(true, 0.2, 2);
+            ok = ok && worst <= lsb;
+            run(false, 4.0, 2);
+            ok = ok && a->asleep();
+            for (Engine* x : {a.get(), ref.get()}) x->request_reset();
+            run(false, 0.05, 2);
+            ok = ok && !a->asleep();
+            run(false, 0.2, 2);
+            ok = ok && a->asleep();                                 // at rest from the reset: after kSleepSeconds
+            float bad[4] = {NAN, 0.0f, 0.0f, 0.0f}, o0[4], o1[4];
+            const float* bi[2] = {bad, bad};
+            float* bo[2] = {o0, o1};
+            process_armed(*a, bi, bo, 2, 4);
+            ok = ok && !a->asleep() && std::isfinite(o0[0]) && std::isfinite(o1[3]);
+            check(ok && finite, "gain moves, a reset and a NaN while asleep: " + name, fmt("max diff %.3g FS", worst));
+
+            // a quality switch while asleep still gets through, and the new stage then sleeps as well
+            const int q = c.quality == kHQ ? kStandard : kHQ;
+            std::vector<float> z(std::size_t(0.5 * fs), 0.0f), oL, oR;
+            bool fin = true;
+            a->set_quality(q);
+            const bool got = run_until(*a, z, z, oL, oR, fin, [&] { return a->active_quality() == q; });
+            run_engine(*a, z, z, oL, oR, 2);
+            check(got && fin && a->asleep(), "a quality switch while asleep is adopted: " + name);
+            check(g_allocs == 0 && map_rt_count() == 0, "no allocation, lock or syscall falling asleep, asleep or waking: " + name,
+                  fmt("%.0f allocations, %.0f calls", double(g_allocs), double(map_rt_count())));
+        }
+    }
+
     e.release();
     std::printf("%s (%d failed)\n", g_fail ? "FAIL" : "PASS", g_fail);
     return g_fail ? 1 : 0;

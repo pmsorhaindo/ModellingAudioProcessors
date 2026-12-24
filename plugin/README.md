@@ -292,6 +292,22 @@ in for 5 ms. The worker reuses a slot only after that acknowledgement. Latency r
 and `getLatencySamples()` return the rate's constant (above), before and after activation, so neither format notifies
 the host of anything. The AU tail time and VST 3 `getTailSamples()` follow the running valve.
 
+## Sleep on silence
+
+A stage whose input is exactly zero settles to a constant output and then computes that constant at 55–70 % of its
+playing cost. The engine stops running it, and holds its last output, once the driven input has been exactly 0 and the
+stage's output has stayed within a band of 1e-8 V (1.6e-10 FS, -196 dBFS, at Output 1) for 0.1 s, with no reset, slot
+switch, channel-count change or stage parameter change (12AX7 Bias; 6AS6 Bias, Mode, Filter) in that time. After loud
+material that takes about 2–3 s of silence on the 6AS6 path. The state is kept, so the first chunk with input, or with
+any such change, carries on from it. Bypass does not matter: a bypassed instance sleeps in silence too, and runs its
+stage when there is input, as before.
+
+This is not bit-exact and cannot be: about half the settings never reach a bitwise fixed point (they dither around
+1e-10 V). Against an engine that never sleeps, over both valves, every quality, mode and three bias points at 44.1–192
+kHz, the largest difference is 1.3e-10 FS during silence and 1.2e-07 FS after it (one float step near full scale)
+(`engine_test` section 9 guards a subset). It lowers the average load of a session, not the worst callback: when every
+instance plays, nothing sleeps.
+
 ## Known limits
 
 - A valve or quality switch is a 5 ms fade out / in around a rebuilt stage, and the paths differ in level (#22).

@@ -1,6 +1,7 @@
 /* map_engine.cpp -- see map_engine.h for the thread rules. */
 #include "map_engine.h"
 
+#include <algorithm>
 #include <cfloat>
 #include <chrono>
 #include <cmath>
@@ -167,6 +168,7 @@ bool Engine::prepare(double sample_rate) {
     ramp_len_ = seconds_to_samples(kRampSeconds, fs_);
     bypass_len_ = seconds_to_samples(kBypassSeconds, fs_);
     switch_len_ = seconds_to_samples(kSwitchSeconds, fs_);
+    sleep_len_ = seconds_to_samples(kSleepSeconds, fs_);
     reset_audio_state();
     reset_req_.store(false, std::memory_order_relaxed);
     prepared_.store(true, std::memory_order_release);
@@ -245,6 +247,7 @@ void Engine::reset_audio_state() noexcept {
     sw_env_.snap(1.0);
     sw_ = Switch::idle;
     right6_current_ = true;
+    quiet_ = 0;
     dry_delay_ = latency_samples();
     pad_ = dry_delay_ - s.latency;
     if (pad_ < 0) pad_ = 0;
@@ -256,6 +259,15 @@ void Engine::reset_audio_state() noexcept {
 }
 
 void Engine::begin_chunk() noexcept {
+    // sleep on silence: a changed stage target keeps the stage running. Read before the targets are sent below: one
+    // stored in between is sent now and seen here at the next chunk, so it cannot be slept through.
+    StageTargets t;
+    t.bias12 = bias_t_.load(std::memory_order_relaxed);
+    t.bias6 = bias6_t_.load(std::memory_order_relaxed);
+    t.mode6 = mode6_t_.load(std::memory_order_relaxed);
+    t.filter6 = filter6_t_.load(std::memory_order_relaxed);
+    if (!(t == seen_)) { seen_ = t; quiet_ = 0; }
+
     if (reset_req_.exchange(false, std::memory_order_relaxed)) reset_audio_state();
 
     // slot switch (quality, valve): idle -> fade_out -> (swap at the block boundary) -> fade_in
@@ -311,6 +323,28 @@ void Engine::process(const float* const* in, float* const* out, int nch, int n) 
     }
 }
 
+// Silent input, stage run: extend the band its output has stayed in, or start a new one where it left kSleepVolts.
+void Engine::track_rest(int n) noexcept {
+    const double* buf[kMaxChannels] = {bufL_, bufR_};    // mono on the 6AS6 path leaves bufR_ at the (zero) driven input
+    double lo[kMaxChannels], hi[kMaxChannels];
+    bool settled = true, held = quiet_ > 0;
+    for (int c = 0; c < kMaxChannels; ++c) {
+        lo[c] = hi[c] = buf[c][0];
+        for (int i = 1; i < n; ++i) {
+            lo[c] = std::min(lo[c], buf[c][i]);
+            hi[c] = std::max(hi[c], buf[c][i]);
+        }
+        settled = settled && hi[c] - lo[c] <= kSleepVolts;
+        held = held && std::max(hi[c], rest_hi_[c]) - std::min(lo[c], rest_lo_[c]) <= kSleepVolts;
+        held_[c] = buf[c][n - 1];
+    }
+    for (int c = 0; c < kMaxChannels; ++c) {
+        rest_lo_[c] = held ? std::min(lo[c], rest_lo_[c]) : lo[c];
+        rest_hi_[c] = held ? std::max(hi[c], rest_hi_[c]) : hi[c];
+    }
+    quiet_ = !settled ? 0 : std::min((held ? quiet_ : 0) + n, sleep_len_);
+}
+
 void Engine::process_chunk(const float* const* in, float* const* out, int nch, int off, int n) noexcept {
     begin_chunk();
     const float* inL = in[0] + off;
@@ -319,6 +353,7 @@ void Engine::process_chunk(const float* const* in, float* const* out, int nch, i
     static_assert((kRing & (kRing - 1)) == 0, "ring size is a power of two");
 
     // 1. read the whole chunk of input first (in and out may alias): dry ring and the driven stage input
+    bool silent = true;
     for (int i = 0; i < n; ++i) {
         const double xl = double(inL[i]), xr = double(inR[i]);
         const std::uint32_t w = (ring_pos_ + std::uint32_t(i)) & mask;
@@ -327,12 +362,20 @@ void Engine::process_chunk(const float* const* in, float* const* out, int nch, i
         const double d = drive_.next();
         bufL_[i] = xl * d;                              // NaN / inf stay non-finite: the cores replace them by 0
         bufR_[i] = xr * d;
+        silent &= bufL_[i] == 0.0 && bufR_[i] == 0.0;   // false for NaN
     }
+    if (!silent || nch != last_nch_ || sw_ != Switch::idle) quiet_ = 0;
+    last_nch_ = nch;
+    const bool asleep = quiet_ >= sleep_len_;
+    asleep_.store(asleep, std::memory_order_relaxed);
 
     // 2. the stage (core drive and output are 1.0); in place on the scratch buffers. The 6AS6 path has one stage per
     // channel: mono runs the left one only, and the right one is reset at the next stereo block (#183).
+    // Asleep (map_engine.h): the stage is not run, its state is kept, and its last output is held.
     Slot& s = *slot_[active_];
-    if (s.cfg.valve == k12AX7) {
+    if (asleep) {
+        for (int i = 0; i < n; ++i) { bufL_[i] = held_[0]; bufR_[i] = held_[1]; }
+    } else if (s.cfg.valve == k12AX7) {
         s.tri.process(bufL_, bufR_, bufL_, bufR_, std::size_t(n));
     } else {
         s.pen[0].process(bufL_, bufL_, std::size_t(n));
@@ -354,6 +397,7 @@ void Engine::process_chunk(const float* const* in, float* const* out, int nch, i
         }
         publish_6as6(s);
     }
+    if (!asleep && silent) track_rest(n);
     right6_current_ = nch > 1;                          // either path: a mono block leaves the 6AS6 right stage behind
     // 3. output gain, on the stage's own timeline (as before the pad existed: an Output move lines up with the same
     // stage samples), then the pad from the stage's latency up to the reported one: an exact integer delay
