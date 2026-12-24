@@ -631,6 +631,75 @@ void smoke_p3_p4_checks(Window& w, WKWebView* wk, Probe& probe) {
     spin(0.2);
 }
 
+/* #105 Live 12 AU P3 blocker: the Power button and the end of the footer were cut off at the window's right edge. The
+ * cause was in the page (a long footer widened the faceplate past its slot), not the window size. For each zoom the
+ * re-test uses (75 %, 100 %), both views, and two footers (the defaults; the legacy engine with the meters running,
+ * the longest), check: the host's view is the size the page asked for and the web view fills it; the page's plugin box
+ * fits the viewport; the plate keeps its slot; Power and the gear lie inside the plate and the viewport, and are what is
+ * under their centres; nothing overflows the head, footer or plate; a real click on Power toggles Bypass.
+ * What this does not prove: how Live sizes its AU window. Nina's screenshots show Live's window at the requested size
+ * (about 1000 x 600 pt for VST 3 at 100 %, 750 x 450 for the AU at 75 %); this checks everything inside that. */
+void layout_checks(Window& w, WKWebView* wk, Probe& probe, const char* fmt, const std::function<NSSize()>& host_size) {
+    using namespace mapvs;
+    char buf[400];
+    const char* live_meters =
+        "gyre.onHost({m:{w:Date.now(),pk:[0.1,0.1],rms:[0.05,0.05],in:[0.1,0.1],inr:[0.05,0.05],s:{samples:1,it:1,max:1,"
+        "nc:0,rs:0,ol:0,rec:0,nfi:0,nfo:0},a:{valve:1,quality:1,mode:0,bias6:0,exp:0,lat:82,fs:48000},run:1}}); 0";
+    int bad = 0;
+    std::string where;
+    for (double zoom : {0.75, 1.0})
+        for (const char* view : {"user", "dev"})
+            for (int legacy = 0; legacy < 2; ++legacy) {
+                probe.set_norm(kValve, index_to_norm(legacy ? k12AX7 : k6AS6, kNumValves));
+                probe.set_norm(kBypass, 0.0);
+                char z[120];
+                std::snprintf(z, sizeof z, "gyre.state.zoom = %g; gyre.setView('%s'); 0", zoom, view);
+                js(wk, z);
+                spin(0.5);
+                if (legacy) { js(wk, live_meters); spin(0.06); }
+                const std::string m = js(wk,
+                    "(() => { const q = s => document.querySelector(s), r = s => q(s).getBoundingClientRect(); "
+                    "const p = r('.plugin'), pl = r('.plate'), out = []; const ok = (c, why) => { if (!c) out.push(why); }; "
+                    "const inside = (a, b, t) => a.left >= b.left - t && a.right <= b.right + t && a.top >= b.top - t && a.bottom <= b.bottom + t; "
+                    "const vp = {left: 0, top: 0, right: innerWidth, bottom: innerHeight}; "
+                    "ok(inside(p, vp, 0.6), 'plugin outside the viewport'); "
+                    "ok(Math.abs((p.width - pl.width) - 44 * (p.width / (q('.plugin').classList.contains('dev') ? 1200 : 1000))) < 1.0, "
+                    "'plate wider than its slot: ' + pl.width.toFixed(1)); "
+                    "for (const s of ['#power', '#gear', '#viewseg']) { const e = r(s); ok(inside(e, pl, 0.6) && inside(e, vp, 0.6), s + ' outside'); "
+                    "  const c = document.elementFromPoint(e.left + e.width / 2, e.top + e.height / 2); ok(c && q(s).contains(c), s + ' covered'); } "
+                    "for (const s of ['.head', '.foot', '.plate', '.toolbar']) { const e = q(s); if (e && e.offsetParent !== null) "
+                    "  ok(e.scrollWidth <= e.clientWidth + 1, s + ' overflows ' + e.scrollWidth + ' > ' + e.clientWidth); } "
+                    "return out.length ? out.join('; ') : 'ok'; })()");
+                const NSSize hs = host_size();
+                const NSRect wf = [wk frame];
+                const double ww = std::round((std::string(view) == "dev" ? 1200 : 1000) * zoom),
+                             wh = std::round((std::string(view) == "dev" ? 800 : 600) * zoom);
+                const bool sized = std::abs(hs.width - ww) < 0.5 && std::abs(hs.height - wh) < 0.5 &&
+                                   std::abs(wf.size.width - hs.width) < 0.5 && std::abs(wf.size.height - hs.height) < 0.5;
+                // a real click on Power toggles Bypass (re-measured after the size change)
+                const double b0 = probe.norm(kBypass);
+                if (legacy) { js(wk, live_meters); spin(0.03); }
+                click(w.win, element_point(wk, "#power"));
+                spin(0.2);
+                const bool toggled = (probe.norm(kBypass) >= 0.5) != (b0 >= 0.5);
+                if (m != "ok" || !sized || !toggled) {
+                    ++bad;
+                    std::snprintf(buf, sizeof buf, " [%g %s %s: %s; host view %.0fx%.0f want %.0fx%.0f, web view %.0fx%.0f; power click %s]",
+                                  zoom, view, legacy ? "legacy+meters" : "default", m.c_str(), hs.width, hs.height, ww, wh,
+                                  wf.size.width, wf.size.height, toggled ? "ok" : "no toggle");
+                    where += buf;
+                }
+            }
+    std::snprintf(buf, sizeof buf, "%s: at 75 %% and 100 %%, user and dev views, default and longest footer, the whole header "
+                                   "(Power, gear, view switch) and footer lie inside the faceplate and the view, the host view is the "
+                                   "requested size, and Power is clickable", fmt);
+    check(bad == 0, buf, where);
+    probe.set_norm(kValve, index_to_norm(k6AS6, kNumValves));
+    probe.set_norm(kBypass, 0.0);
+    js(wk, "gyre.state.zoom = 1; gyre.setView('user'); 0");
+    spin(0.5);
+}
+
 /* Before closing (PR #149 review): change the UI state the page keeps (notes, a standby-slot edit, zoom) and leave an
  * edit gesture open, then close at once. Returns the slot B snapshot to compare after reopening. */
 std::string prepare_close(NSWindow* win, WKWebView* wk, Probe& probe) {
@@ -1007,6 +1076,7 @@ int run_vst3(const std::string& path) {
         probe.set_norm = [ctrl](int id, double v) { ctrl->setParamNormalized(Vst::ParamID(id), v); };
         handler.probe = &probe;
         editor_checks(w, wk, probe, "VST3");
+        layout_checks(w, wk, probe, "VST 3", [&] { return [[find_webview(w.host) superview] frame].size; });
         handler.probe = nullptr;
 
         // resize: the page asks, the host (frame) calls onSize
@@ -1260,6 +1330,8 @@ int run_au() {
         };
         g.probe = &probe;
         editor_checks(w, wk, probe, "AU");
+        spin(0.3);
+        layout_checks(w, wk, probe, "AU", [&] { return [v frame].size; });
         g.probe = nullptr;
         // a host that sets a parameter without notifying listeners (AudioUnitSetParameter only, as an AU host may for
         // an undo): the page still follows (the editor polls the AU's values every tick)

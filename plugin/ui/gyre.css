@@ -368,3 +368,23 @@ html, body { width: 100%; height: 100%; user-select: none; -webkit-user-select: 
 .later-grid div { padding: 4px 8px; }
 .abbtn { min-width: 168px; }
 .abbtn .t small, .listen span { white-space: nowrap; }
+
+/* Nothing may widen the faceplate past its slot (#105, Live 12 AU P3: the Power button off the window's right edge).
+   The plate is a flex item, so by default it could not shrink below its content; a long footer (the legacy engine with
+   the meters running: path, quality, resampler, rate and latency, the version line) made it ~1089 pt wide instead of
+   956, the header's spacers spread into that, and .plugin's overflow: hidden cut off the right end (Power, the end of
+   the footer). Now the plate keeps its slot, the controls on the right never shrink, and the text that can give way
+   (the preset name, the footer's version line, then the other footer items) shrinks with an ellipsis. */
+.plate { min-width: 0; }
+.head, .foot, .toolbar { min-width: 0; }
+.head > *, .toolbar > * { flex: none; }
+.head > .spacer, .toolbar > .spacer { flex: 1 1 0; min-width: 0; }
+.head > .preset { flex: 0 1 300px; min-width: 120px; }
+.preset .pname { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.foot { overflow: hidden; }
+.foot > span { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.foot > .spacer { flex: 1 1 0; }
+.foot > span:last-child { flex-shrink: 1000; }    /* the version / "inspired by" line gives way first */
+/* dev view toolbar: the listening note gives way (it overflowed the 1156 pt row by ~23 pt) */
+.toolbar > .listen { flex: 0 1 auto; min-width: 0; overflow: hidden; }
+.listen > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
