@@ -205,6 +205,49 @@ A healthy run logs gesture begin / end pairs and nothing else. A line such as "r
 "release (button up (hardware))" or "press while dragging" means the host lost a release and the editor recovered it.
 If P3 or P4 still fails, that log says which path it took.
 
+## P3 / P4 re-test in Live 12: 23 Dec 2026 on `67efe02` (observed by Nina, not by the agent)
+
+| check | AU | VST 3 |
+|---|---|---|
+| P3 drag Drive, click Power ×5 | **not run: blocked** (Power was off the window, see below) | pass: Drive alternated 4.96× / 6.40× across 5 Power clicks with no jump, 6.40× after close / reopen; undo "Bypass", then the Drive drag |
+| P4 drag variant (drag, Space ×2, Tab ×2, Cmd-Z, Edit menu + Esc) | pass: 1.44× → 2.96×, held through the keys, Cmd-Z back to 1.44×, held after the menu | pass: 6.40× → 7.92×, held, Cmd-Z back to 6.40×, held after the menu |
+
+The editor's `local.map.gyre` log showed all 7 Drive drags ending cleanly through the app-wide release monitor: no lost
+releases, no jumps. So the 3 Dec P3 / P4 fix works in Live.
+
+**AU blocker: the right end of the header and footer was off the window.** In Live 12's floating AU window, at 75 % and
+100 %, the header ended just after the settings gear: Power was not visible and could not be clicked. The end of the
+footer was cut too. Live's window could not be widened to show it. The VST 3 window was cut less (the end of
+"POWER" and of the footer).
+
+- **Measured** from the screenshots (screen 1680 × 1050 pt): the windows were the size the editor asked for (AU about
+  750 × 450 pt at 75 %, the page drawn at 0.75; VST 3 about 1000 × 600 pt at 100 %, drawn at 1.0). Inside them, the
+  header items sat further right than in the design, more so towards the right.
+- **Cause (in the page, not the window):** the faceplate (`.plate`) is a flex item that could not shrink below its
+  content, and the footer's text does not wrap. With the legacy engine and the meters running (the longest footer:
+  path, quality, resampler, rate and latency, the version line), the plate became 1088.7 pt wide in its 956 pt slot.
+  The header's spacers spread into that, and the plugin box's `overflow: hidden` cut off the last ~133 design points:
+  Power and the end of the footer.
+- The overflow is the same in design points at every zoom, so on screen it is about 100 pt at 75 % and 133 pt at 100 %.
+- The AU's footer was the longer one (meters running: rate and latency); the VST 3's said "not processing", hence less
+  clipping. The dev view's toolbar overflowed its row the same way (by ~23 pt).
+- **Fix:** the plate, header, footer and toolbar keep their slots. Power, the gear and the view switch never shrink.
+  The preset name, the footer items (the version line first) and the dev view's listening note shrink with an
+  ellipsis.
+- **Regression check (`map_ui_test`, both formats):** at 75 % and 100 %, user and dev views, the default and the longest
+  footer:
+  - the host view is the requested size and the web view fills it;
+  - the plugin box fits the viewport, and the plate keeps its slot;
+  - Power, the gear and the view switch lie inside the plate and the viewport, and are what is under their centres;
+  - nothing overflows;
+  - a real click on Power toggles Bypass.
+
+  On the `67efe02` build it fails exactly there (user view, 75 %, legacy + meters: plate 816.5 pt in a 717 pt slot,
+  Power outside, the click does nothing). It passes now. It does not show how Live sizes its AU window; the
+  screenshots show Live using the requested size.
+
+**Needed:** AU P3 in Live 12 on the fixed build (VST 3 P3 / P4 and AU P4 have passed).
+
 ## Phase 2 smoke in Live 12 (the checklist)
 
 The checklist for the v0.1 editor (Phase 2), run in Live 12 on the target Mac, AU and VST 3; install as in the
