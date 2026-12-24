@@ -34,9 +34,10 @@ jobs:
           - prototype: valvelab
           - prototype: fullstage
             pytest_args: -n auto --dist loadgroup --ignore=dk6as6 --ignore=spice6as6
+          # test_dk6as6_validation.py first: its hq cases are the longest, so they must not start last
           - prototype: fullstage
             shard: 6as6 validation
-            pytest_args: -n auto --dist loadgroup dk6as6/tests/test_dk6as6_stage.py dk6as6/tests/test_dk6as6_validation.py
+            pytest_args: -n auto --dist loadgroup dk6as6/tests/test_dk6as6_validation.py dk6as6/tests/test_dk6as6_stage.py
           - prototype: fullstage
             shard: 6as6 envelope
             pytest_args: -n auto --dist loadgroup dk6as6/tests/test_dk6as6_envelope.py
@@ -86,7 +87,7 @@ jobs:
         include:
           - pytest_args: --ignore=dk6as6/tests/test_dk6as6_stage.py --ignore=dk6as6/tests/test_dk6as6_validation.py --ignore=dk6as6/tests/test_dk6as6_envelope.py
           - shard: 6as6 validation
-            pytest_args: dk6as6/tests/test_dk6as6_stage.py dk6as6/tests/test_dk6as6_validation.py dk6as6/tests/test_dk6as6_envelope.py
+            pytest_args: dk6as6/tests/test_dk6as6_validation.py dk6as6/tests/test_dk6as6_stage.py dk6as6/tests/test_dk6as6_envelope.py
     defaults:
       run:
         working-directory: prototypes/fullstage
