@@ -556,6 +556,7 @@ def test_aliasing_records():
     from dk import aliasing_guard as AG
     if not os.path.exists(AQ.SWEEP_JSON):
         pytest.skip("no cpp/aliasing_6as6.json")
+    _exe()                                                 # default_fir() asks the CLI: skip without a compiler
     assert AQ.default_fir() == "k140"                      # dk6as6_core.h DEFAULT_FIR, as the CLI reports it
     sw = json.load(open(AQ.SWEEP_JSON))
     recs = sw["records"]

@@ -78,7 +78,7 @@ The Python stage has no such path (NaN would propagate).
 ```cpp
 #include "dk6as6_core.h"          // includes dk_core.h (and ../dk/fastmath.h through it)
 
-dk6as6::Stage s;                                   // one per channel (no SIMD 6AS6 kernel: "CPU" below)
+dk6as6::Stage s;                                   // one per channel (two lanes: StereoStage, "CPU" below)
 dk6as6::Settings set;                              // P1, 0.45 mA, grid current on, filter off
 set.bias_ma = 0.3;
 if (s.prepare(48000.0, dk6as6::STANDARD, set) != dk6as6::Status::ok) { /* unsupported, out of range, ... */ }
@@ -324,10 +324,10 @@ signal (the Karplus–Strong guitar phrase), counters, clocks, warm-up, round-ro
 percentiles through `bench_common.h`, and is run by `python -m cpp.bench --core 6as6`, which records the host, the
 build and the host state before and after. `-O3`, no `-march` (x86-64: the SSE2 baseline; Apple clang: apple-m1).
 Configurations: the default setting (P1, 0.45 mA, grid current, filter off, the default k140 FIR) at standard / hq ×
-0.5 / 2 / 8 V × blocks 64 / 512 × one instance (x1) or two on one thread (x2, the stereo cost: there is no 6AS6 SIMD
-kernel), plus x1 / block-64 rows that change one thing: T 0.5 mA, P1 0.1 and 0.6 mA, no grid current, the 7k filter,
-the shipped FIR. No cycle budget is set (none exists for this stage; the Octatrack figure is for a later cut-down
-model).
+0.5 / 2 / 8 V × blocks 64 / 512 × one instance (x1) or two on one thread (x2, the stereo cost of two mono
+stages; #135's two-lane kernel came later), plus x1 / block-64 rows that change one thing: T 0.5 mA, P1 0.1 and
+0.6 mA, no grid current, the 7k filter, the shipped FIR. No cycle budget is set (none exists for this stage; the
+Octatrack figure is for a later cut-down model).
 
 **x86-64: GitHub's ubuntu-latest runner** (`.github/workflows/bench-6as6.yml`, g++ 15.2, 5 × 1 s passes, idle VM,
 no hardware counters). Two runs, which landed on different runner CPUs: `bench_6as6_x86_64_linux_ci_epyc9v45.json`
@@ -366,11 +366,11 @@ type or on preemption is the instruction count, and against the 12AX7 core's com
 
 The grid current costs 18 % of the instructions (the third current and the 3×3 step).
 
-**Why no SIMD or fast path here.** #104 asks for SIMD only where it measurably pays, and none was measured: the core
-mirrors the Python reference's libm arithmetic (that is what makes the law and solvers bit-exact), and a two-lane
+**Why #104 had no SIMD or fast path.** #104 asks for SIMD only where it measurably pays, and none was measured: the
+core mirrors the Python reference's libm arithmetic (that is what makes the law and solvers bit-exact), and a two-lane
 kernel would have to carry the per-lane Newton and restart contract. The one change made for speed keeps the bits:
 `softplus` and `sigmoid` share their `exp(-|x|)` (~4 % fewer instructions). Fast maths, a lazier Jacobian and a
-two-lane kernel are #135.
+two-lane kernel came with #135 (above).
 
 **M1, quiet window (#143, 1 Dec 2026; `cpp/m1_timing/README.md`).** Two full runs of this harness (`-O3`, 11 × 2 s
 passes), agreeing to within 1.00–1.04×. Conditions were near-quiet, not idle: owner-essential apps and system daemons
@@ -391,7 +391,7 @@ The v0.1 default is Standard (Michael, 27 Nov 2026). It misses the #113 criterio
 - One valve parameter set tested (`DUAL_CONTROL`), the `circuit.VALUES` circuit, standard and hq. Eco does not exist.
 - Grid hardness is fixed for a prepared stage. Mode and bias move live only through `LiveStage` (#115); a `Stage`
   keeps them for its run. The post-filter position can change live on both.
-- No stereo SIMD kernel; stereo is two mono stages (see CPU).
+- The plugin does not use the two-lane kernel (`StereoStage`, #135) yet: its 6AS6 stereo is two mono stages (#164).
 - FIR resampler only. 44.1 and 48 kHz are the rates with aliasing measurements; others run with the 48 kHz-rate
   geometry and are only checked to prepare and run.
 - The core is validated against the Python stage and, through it, the same-model ngspice references; the valve fit,
