@@ -17,6 +17,10 @@ on:
       - .github/workflows/bench-6as6.yml
   workflow_dispatch:
 
+concurrency:
+  group: bench-6as6-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 

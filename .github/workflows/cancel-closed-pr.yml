@@ -1,0 +1,25 @@
+name: Cancel runs of closed PRs
+
+# A PR that is merged or closed while its checks run leaves up to 26 jobs, 9 of them on macOS, going to the end; after
+# a merge main's own push run repeats the Linux and plugin jobs. Concurrency groups are shared by every workflow of the
+# repository, so joining a run's group with cancel-in-progress ends it. The group names must match ci.yml's and
+# bench-6as6.yml's (`<prefix>-${{ github.ref }}`, whose ref for a PR is refs/pull/<number>/merge).
+on:
+  pull_request:
+    types: [closed]
+
+permissions: {}
+
+jobs:
+  cancel:
+    name: cancel ${{ matrix.prefix }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    strategy:
+      matrix:
+        prefix: [ci, bench-6as6]
+    concurrency:
+      group: ${{ matrix.prefix }}-refs/pull/${{ github.event.pull_request.number }}/merge
+      cancel-in-progress: true
+    steps:
+      - run: echo "Runs in progress in this group are cancelled."
