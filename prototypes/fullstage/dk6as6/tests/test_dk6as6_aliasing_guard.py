@@ -154,3 +154,34 @@ def test_values_by_key_uses_the_6as6_keys():
                                                                                          "f_hz": 19040.0}}}}
     with pytest.raises(ValueError):
         AG.values_by_key([r, r])
+
+
+def _measure_baseline(offsets, seen):
+    """A stand-in for AG.measure: every tone reads its committed baseline plus offsets[key] dB."""
+    def measure(fs, mode, bias, setting, drive, tone):
+        k = AG.key(mode, bias, setting, drive)
+        seen.append(k)
+        b = G.load_baseline(AG.baseline_path(fs))["values"][k]["tones"][str(tone)]
+        return dict(mode=mode, bias_ma=bias, setting=setting, drive=drive, tone=tone, f_hz=b["f_hz"],
+                    total_dbc=b["total_dbc"] + offsets.get(k, 0.0))
+    return measure
+
+
+def test_only_checks_the_matching_keys_and_still_fails_a_regression(monkeypatch, capsys):
+    """--only measures the matching keys alone, passes on their baselines and fails when one of them reads worse."""
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    bad, seen = AG.key("T", 0.5, "standard", 8.0), []
+    monkeypatch.setattr(AG, "measure", _measure_baseline({bad: G.TOLERANCE_DB + 0.1}, seen))
+    assert AG.main(["--workers", "1", "--only", "P1/0.6mA/standard"]) == 0
+    assert set(seen) == {AG.key("P1", 0.6, "standard", d) for d in (2.0, 8.0)}
+    assert AG.main(["--workers", "1", "--only", bad]) == 1
+    assert AG.main(["--workers", "1"]) == 1                                # the whole guard sees it too
+    capsys.readouterr()
+
+
+@pytest.mark.parametrize("args", [["--only", "no such key"], ["--only", "T", "--update-baseline", "--reason", "x"]])
+def test_only_rejects_unknown_keys_and_baseline_updates(monkeypatch, capsys, args):
+    monkeypatch.setattr(AG, "measure", lambda *a: pytest.fail("must reject before DSP"))
+    with pytest.raises(SystemExit) as e:
+        AG.main(["--workers", "1", *args])
+    assert e.value.code == 2 and "--only" in capsys.readouterr().err

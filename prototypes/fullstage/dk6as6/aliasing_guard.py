@@ -19,6 +19,7 @@ dk6as6.aliasing.SETTLE_S (1.25 s; the #102 coupling caps), so a tone moves to th
 
 Run (from prototypes/fullstage):
   python -m dk6as6.aliasing_guard [--fs 44100] [--workers N] [--json out.json]     exit status 1 on any failure
+  python -m dk6as6.aliasing_guard --only T/0.5mA/standard      one part of it, while working on that setting
   python -m dk6as6.aliasing_guard [--fs 44100] --update-baseline --reason "..."
 Writes a markdown table to $GITHUB_STEP_SUMMARY when that is set. The CI job `aliasing (6as6)` runs both rates.
 """
@@ -150,8 +151,10 @@ def _job(a):
     return measure(*a)
 
 
-def run_subset(fs, workers=None):
-    jobs = [(fs, m, b, s, d, f) for (m, b, s, d), (_, tones) in CI[fs].items() for f in tones]
+def run_subset(fs, workers=None, keys=None):
+    """Measure every CI tone at fs, or only those of `keys` (key() strings)."""
+    jobs = [(fs, m, b, s, d, f) for (m, b, s, d), (_, tones) in CI[fs].items() for f in tones
+            if keys is None or key(m, b, s, d) in keys]
     jobs.sort(key=lambda j: -OS[j[3]])                 # the slow (hq) points first
     if workers and workers > 1:
         with ProcessPoolExecutor(workers) as ex:
@@ -186,7 +189,11 @@ def main(argv=None):
     ap.add_argument("--json", help="write the full results here")
     ap.add_argument("--update-baseline", action="store_true")
     ap.add_argument("--reason")
+    ap.add_argument("--only", metavar="TEXT", help="check only the keys containing TEXT, e.g. T/0.5mA/standard, "
+                    "against their usual limits and baselines: a quick local check, not the guard (CI runs every key)")
     a = ap.parse_args(argv)
+    if a.only is not None and a.update_baseline:
+        ap.error("--update-baseline measures every key; it cannot be combined with --only")
     if a.update_baseline and not (a.reason and a.reason.strip()):
         ap.error("--update-baseline needs --reason \"...\" (stored in the baseline; also put it in the commit)")
     a.baseline = a.baseline or baseline_path(a.fs)
@@ -196,14 +203,21 @@ def main(argv=None):
         ap.error(str(exc))
     if base["values"] and base.get("method", {}).get("fs_base") != a.fs:
         ap.error("baseline host rate differs from --fs; each rate has its own baseline file")
+    limits, tones, values = limits_by_key(a.fs), tones_by_key(a.fs), base["values"]
+    if a.only is not None:
+        keys = [k for k in limits if a.only in k]
+        if not keys:
+            ap.error(f"--only {a.only}: no such key at {a.fs} Hz; the keys are {', '.join(limits)}")
+        limits, tones, values = ({k: v for k, v in d.items() if k in keys} for d in (limits, tones, values))
     t0 = time.perf_counter()
-    recs = run_subset(a.fs, a.workers)
+    recs = run_subset(a.fs, a.workers, list(limits))
     wall = time.perf_counter() - t0
     measured = values_by_key(recs)
-    rows = G.compare(measured, base["values"], limits_by_key(a.fs), tones_by_key(a.fs))
+    rows = G.compare(measured, values, limits, tones)
     meta = {k: base[k] for k in ("updated", "reason") if k in base} or None
     md = G.markdown(rows, baseline_meta=meta, wall_s=wall, baseline_name=G.shown_path(a.baseline), fs=a.fs,
-                    title="6AS6 aliasing guard", limit_name="dk6as6.aliasing_guard.CI", module="dk6as6.aliasing_guard")
+                    title="6AS6 aliasing guard" + (f" (only {a.only})" if a.only is not None else ""),
+                    limit_name="dk6as6.aliasing_guard.CI", module="dk6as6.aliasing_guard")
     print(md)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         open(os.environ["GITHUB_STEP_SUMMARY"], "a").write(md)
