@@ -18,7 +18,7 @@ reference (ii), ngspice running the same valve law. The bias control (#110) is i
 > aliasing gate from 19957 Hz up; with k140 it reads −162.9 dBc there (gate −118.3). The sweeps of the aliasing sections
 > below (`aliasing*.json`, `lpf_aliasing.json`, `aliasing_quality.json`, `results_4x.json`, `resampler_study.json`)
 > are the shipped-FIR records of #110–#113: the helpers that reproduce them name that design, and they are not re-run.
-> So is `fit_comparison.json` (#102; found in #167, where only its burst comparisons were rescored, with that FIR; #170).
+> `fit_comparison.json` (#102) was one too until #170, which regenerated it with k140 ("#51 vs #55 valve fit" below).
 > The CI guard measures k140 ("Limits, baselines and the CI guard" below). Details:
 > [cpp/README-6as6.md](../cpp/README-6as6.md), "Resampler" and "Antialiasing".
 
@@ -758,9 +758,9 @@ No listening test was run, and none is claimed; audibility stays open for produc
 - A 4×-accurate post-filter, if eco is ever wanted.
 
 ## #51 vs #55 valve fit: harmonic profile (informational; `python -m dk6as6.compare_fits` → `fit_comparison.json`)
-Same circuit, method, quality (standard 8×) and target current (0.45 mA, so Rk is solved per fit: 9.8729 kΩ for #55,
-9.8727 kΩ for #51); only the valve parameters change. **Each column passes every criterion against its
-own same-model ngspice reference.**
+Same circuit, method, quality (standard 8×, the stage's default k140 resampler) and target current (0.45 mA, so Rk is
+solved per fit: 9.8729 kΩ for #55, 9.8727 kΩ for #51); only the valve parameters change. **Each column passes every
+criterion against its own same-model ngspice reference.**
 
 | drive (V peak) | fit | H2 dBc | H3 dBc | H4 dBc | H5 dBc | THD % |
 |---|---|---|---|---|---|---|
@@ -770,14 +770,61 @@ own same-model ngspice reference.**
 | 0.5 | #55 dual_control | -47.03 | -75.42 | -111.32 | -140.87 | 0.4456 |
 | 2 | #51 refit_51 | -38.08 | -53.18 | -74.48 | -95.29 | 1.266 |
 | 2 | #55 dual_control | -35.27 | -51.09 | -74.50 | -97.70 | 1.746 |
-| 8 | #51 refit_51 | -30.86 | -22.39 | -32.31 | -47.70 | 8.493 |
-| 8 | #55 dual_control | -41.16 | -21.45 | -31.83 | -49.42 | 8.903 |
+| 8 | #51 refit_51 | -30.86 | -22.39 | -32.31 | -47.70 | 8.494 |
+| 8 | #55 dual_control | -41.16 | -21.45 | -31.83 | -49.41 | 8.903 |
 
 Operating point #51 / #55: Va 126.575 / 126.066 V, Vk 4.4427 / 4.4428 V, Ip 0.27194 / 0.27383 mA, Ig2 0.17806 /
 0.17617 mA; 1 kHz gain 19.911 / 19.869 dB. The fits differ most in H2 (2.6–2.8 dB at 0.05–2 V, 10.3 dB at 8 V),
 which depends on the g3 / plate share; with g3 on the cathode both run at Vg3k = 0, not in the fit's weak g3 cut-off
 region. Neither fit has been checked against a measured 6AS6 stage; this table compares the fits, it does not rank
 them.
+
+**Regenerated with k140 (#170).** The table and `fit_comparison.json` are from
+`nice -n 19 python -m dk6as6.compare_fits` (from `prototypes/fullstage`) at `b8dd835` (main, 4 Dec 2026) with this
+change's `compare_fits.py` (the `fir` field and `entry()`; the numbers are the same as the unchanged producer's, below)
+on an Apple M1, macOS 15.6.1 arm64, Python 3.15.2 with the pinned `requirements.txt` (NumPy 2.5.4, SciPy 1.18.1). The record now names
+its resampler (`"fir": "k140"`). `dk6as6/tests/test_compare_fits.py` checks it without a rerun: its #55 column must be
+`compare_fits.entry()` of the committed `results.json` row P1 0.45 mA standard (the same DK run), field for field, and
+its `fir` the stage default; the #51 parameters must be `validate.PARAMS["r51"]` and the difference block must follow
+from the two columns. A rerun or rescore of `results.json` that leaves this record behind fails that test; the pre-#170
+record fails it, even relabelled k140. `--rescore` reruns with the record's own `fir` and refuses a record without one
+(a pre-#170 copy must be labelled `"shipped"` by hand); the same file tests that on a stubbed rerun.
+
+*The cause of the change:* the switch of the stage's default resampler from the shipped FIR to #113's k140 (#134,
+commit `9a3a62a` on the #104 branch, merged as `c8d882a`, PR #133). The old record was made at #102 with the shipped FIR,
+the default then. Reruns of `compare_fits.compare()` as committed at each commit (a detached worktree, the same Python
+and pins), each compared field by field with the record (190 fields, the new `fir` aside; the burst block left out
+where the run's format predates #124 / #167):
+
+| run | vs the pre-#170 record | vs the #170 record |
+|---|---|---|
+| `256f64f` (main before #133), default FIR | identical | 72 fields differ |
+| `3e07fde` (#104 branch, parent of `9a3a62a`), default FIR | identical | 72 fields differ |
+| `9a3a62a` (#134: default → k140), default FIR | 72 fields differ | identical |
+| `c8d882a` (#133 merged), default FIR | 72 fields differ | identical |
+| `b8dd835` (HEAD), `validate.FIR = "shipped"` | identical, burst block included | — |
+| `b8dd835` (HEAD), default FIR (k140) | — | identical, burst block included |
+
+So nothing else between #102 and HEAD moved these numbers: with the shipped FIR, HEAD reproduces the old record to the
+bit, and with k140, `9a3a62a` gives the new non-burst numbers to the bit. `3e07fde` is `9a3a62a`'s parent, so the
+change is bounded to that one commit; these six runs are all that were made (no wider bisect). Before → after (shipped
+FIR → k140):
+
+| field | #51 refit_51 | #55 dual_control |
+|---|---|---|
+| AC max deviation, chain, vs own reference (dB) | 8.5e-4 → 7.5e-5 | 8.5e-4 → 7.1e-5 |
+| harmonics max deviation, tested, vs own reference (dB) | 2.00e-3 → 1.86e-3 | 2.97e-3 → 2.83e-3 |
+| largest H2–H5 change (dB) | 2.4e-4 (8 V H5: −47.69827 → −47.69803) | 2.6e-4 (8 V H5: −49.41504 → −49.41478) |
+| largest THD change (relative) | 1.1e-5 (8 V: 8.49349 → 8.49358 %) | 1.2e-5 (8 V: 8.90294 → 8.90304 %) |
+| H1 at 8 V (V peak) | 66.25572 → 66.25564 | 64.39544 → 64.39537 |
+| burst shift min_rel (29.0 ms) | 1.60e-5 → 1.63e-5 | 1.63e-5 → 1.65e-5 |
+| burst tail τ tau_rel | 6.9e-5 → 4.4e-5 | 2.7e-6 → 2.8e-5 |
+| burst traj_rel | 6.19e-5 → 6.20e-5 | 6.21e-5 → 6.22e-5 |
+
+The operating points (so Rk) and the 1 kHz gains do not change, to the bit. The largest change of a #55 − #51
+difference is 8e-5 dB (8 V H2: −10.29674 → −10.29682 dB), so no conclusion above changes: at two decimals only two
+cells of the table move (8 V #51 THD 8.493 → 8.494 %, 8 V #55 H5 −49.42 → −49.41 dBc), and both fits still pass every
+criterion.
 
 ## Modes (#111)
 The Distortion switch's T / P1 / P2, wired as `circuit.MODES` (one table for the DK netlist and the ngspice netlists).
