@@ -23,11 +23,12 @@ these, so a renamed plugin looks like a new plugin to them, and old sessions wil
 | `src/map_identity.h` | the identity, single source of truth |
 | `src/map_params.h` | the parameters of both paths, their ranges, the **provisional volts mapping**, the saved-state layout |
 | `src/map_engine.{h,cpp}` | the realtime engine both formats share: the two paths, smoothing, bypass, the slot switch and its worker |
+| `src/map_lines.h` | the 6AS6 bias lines and solved Rk, built once per process and shared read-only by every engine |
 | `src/vst3/map_vst3.cpp` | VST 3 processor, controller and factory |
 | `src/au/map_au.cpp` | AU v2 effect (`ausdk::AUEffectBase`) |
 | `src/*/Info.plist.in` | bundle plists, filled from `map_identity.h` |
 | `tests/smoothing_test.cpp` | #73 / #115: full-range Drive / Output / Bias moves during a sine and silence on both paths (worst step vs a continuous reference, stated limits), 6AS6 Mode switches, block sizes 16 / 64 / 512, the Drive ramp vs aliasing ([12AX7 results](../prototypes/fullstage/cpp/RESULTS-smoothing.md), [6AS6 results](../prototypes/fullstage/cpp/RESULTS-smoothing-6as6.md)) |
-| `tests/engine_test.cpp` | engine tests, both paths: exact null vs each path's core (3 qualities × 44.1 / 48 / 96 kHz, stereo and mono; 6AS6 modes, the T cap, the filter), bypass, live quality / bias / valve / mode switches with no allocation, lock or listed syscall in `process()`, null after a switch, a 6AS6 mono → stereo change without re-activation (#183), NaN / inf input and parameters, saved-state decoding |
+| `tests/engine_test.cpp` | engine tests, both paths: exact null vs each path's core (3 qualities × 44.1 / 48 / 96 kHz, stereo and mono; 6AS6 modes, the T cap, the filter), bypass, live quality / bias / valve / mode switches with no allocation, lock or listed syscall in `process()`, null after a switch, a 6AS6 mono → stereo change without re-activation (#183), NaN / inf input and parameters, saved-state decoding, the shared bias lines (bit-identical to a fresh build, bounded, same output whichever engine built them) |
 | `tests/rt_hooks.cpp` | test-only dylib linked into the engine test: counts locks, waits, allocations and common syscalls on the audio thread (dyld interposing) |
 | `tests/null_vst3.cpp`, `tests/null_au.cpp` | offline renders **through the built plugins** (VST 3 hosting classes; AudioComponent API), compared to the direct core of either path; live valve switch; saved state (round trip, pre-#114 states, refused / sanitized values) |
 | `tests/run_checks.sh` | runs the tests, the Steinberg validator, auval with `--au`, and strictness-10 pluginval when `PLUGINVAL` points to the external executable |
@@ -212,7 +213,8 @@ the 12AX7 path; 6AS6 Bias (mA), Mode and Filter on the 6AS6 path. A control of t
 effect: the 12AX7 Rk-scale Bias and the 6AS6 cathode-current Bias are different quantities, so neither is mapped onto
 the other.
 
-**The switch.** The engine owns two slots, each holding both kinds of stage, allocated once in the constructor. The
+**The switch.** The engine owns two slots, each holding both kinds of stage, allocated once in the constructor (the
+6AS6 bias lines they run on are shared by every engine in the process, `src/map_lines.h`). The
 requested configuration is (valve, quality); a 6AS6 slot is built at the requested mode and bias, which then move
 live (#115, above). When it differs from the running one, the worker builds the idle slot and publishes it; the audio
 thread fades out (5 ms), switches at a block boundary, acknowledges, and fades in (5 ms). That is the existing quality
@@ -283,7 +285,7 @@ cores' own drive and output stay 1.0.
 | `Engine::prepare()` / `release()` | non-RT, never concurrently with `process()` | VST 3 `setActive`, AU `Initialize` / `Cleanup`; prepares at the host's actual sample rate |
 | `Engine::set_*()` / `request_reset()` | any, including the audio thread | relaxed atomics; NaN ignored, other values clamped to the range |
 | `Engine::process()` | audio thread | no allocation, locks or syscalls (counted in `engine_test`: operator new, and `tests/rt_hooks.cpp`); holds `ScopedFlushDenormals`; works in fixed 256-sample chunks |
-| worker thread | the engine's own, started by `prepare()` | polls every 5 ms; builds the idle slot for a quality or valve change (the 12AX7 bias and the 6AS6 bias, mode and filter do not go through it; a 6AS6 slot build includes the three modes' bias lines, about 20 ms on an M1, informal) |
+| worker thread | the engine's own, started by `prepare()` | polls every 5 ms; builds the idle slot for a quality or valve change (the 12AX7 bias and the 6AS6 bias, mode and filter do not go through it; a 6AS6 slot build is about 0.3 ms on an M1, informal, once the process has the three modes' bias lines at its internal rate; the first build in a process solves them, about 11 ms, and the first at another internal rate takes about 2 ms) |
 
 **Quality and valve changes without stopping the host.** `prepare()` of a stage must not run while
 that stage is processed, so the engine owns two slots ([Valve paths](#valve-paths-114)). The worker builds the idle one

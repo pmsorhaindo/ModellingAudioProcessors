@@ -323,10 +323,11 @@ the hooks, now goes through the live path for every 6AS6 mode and bias change.
     average 5–10, then 3–4), not the code.
   - HQ stereo takes 150–171 % of the period on this machine even without switching. That is the stage's own cost,
     #135's (fast maths, a lazier Jacobian, a two-lane stereo kernel), and was so before this PR.
-- **Non-RT.** `build_lines` (three modes) takes about 20 ms on the M1. It runs on the worker for a quality or valve
-  change, and in `Engine::prepare`.
-- **Memory.** A slot holds `Lines` (29 KB) and two `LiveStage` (one per channel, 29 KB each: one voice and the
-  bridge's 512-sample delay line), on the heap, allocated once.
+- **Non-RT.** `build_lines` (three modes) takes about 11 ms on the M1 (20 ms on 1 Dec, under load). It runs on the
+  worker for a quality or valve change, and in `Engine::prepare`; the plugin does it once per process and internal
+  rate (`plugin/src/map_lines.h`).
+- **Memory.** The engines of a process share one `Lines` (29 KB) per internal rate. A slot holds two `LiveStage` (one
+  per channel, 29 KB each: one voice and the bridge's 512-sample delay line), on the heap, allocated once.
 
 ## NaN / inf and out-of-range values
 

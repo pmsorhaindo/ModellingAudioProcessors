@@ -1634,6 +1634,7 @@ struct BiasLine {
     detail::RestMaps r0{}, dr{};                // the DC rest maps at lo_ma; (at hi_ma) - (at lo_ma)
     double t[NT] = {}, y[NT] = {}, d[NT] = {};  // log Rk (uniform, t[0] at hi_ma), log(Ik / mA) (decreasing), dt/dy
     double cur[NT][NI_MAX] = {};                // the operating point's currents at each node (exact()'s warm start)
+    double rk_hi = 0.0;                         // the Rk at hi_ma (at lo_ma: base.rk)
     Pack base{};                                // the exact pack at lo_ma
 
     double clamp(double ma) const { return ma < lo_ma ? lo_ma : (ma > hi_ma ? hi_ma : ma); }
@@ -1756,18 +1757,23 @@ struct BiasLine {
 };
 
 /* Build line l for mode s.mode over [lo_ma, hi_ma] at internal rate fs (s.experimental as build_pack: both ends must
- * build). Non-RT, no allocation: two build_pack, four build_full and NT source-stepped DC solves (about 7 ms per
- * mode on an M1, informal). bias_out_of_range also if the table is not strictly monotonic. */
-inline Status build_line(BiasLine& l, double fs, const Settings& s, double lo_ma, double hi_ma) {
+ * build). Non-RT, no allocation: two build_pack, four build_full and NT source-stepped DC solves (about 4 ms per
+ * mode on an M1, informal). bias_out_of_range also if the table is not strictly monotonic.
+ * dc (optional): this line already built, at any internal rate (same mode, range and settings). The ends' Rk and the
+ * table do not depend on the rate, so they are copied from it instead of solved again: the same line, bit for bit, in
+ * about 0.5 ms. */
+inline Status build_line(BiasLine& l, double fs, const Settings& s, double lo_ma, double hi_ma,
+                         const BiasLine* dc = nullptr) {
     l.ok = false;
     if (!(lo_ma > 0.0) || !(hi_ma > lo_ma) || !std::isfinite(hi_ma)) return Status::bad_argument;
     Settings a = s;
     a.bias_ma = lo_ma;
     Pack plo, phi;
-    Status st = build_pack(plo, fs, a);
+    Status st = dc ? build_pack_at_rk(plo, fs, a, dc->base.rk) : build_pack(plo, fs, a);
     if (st != Status::ok) return st;
     a.bias_ma = hi_ma;
-    if ((st = build_pack(phi, fs, a)) != Status::ok) return st;
+    st = dc ? build_pack_at_rk(phi, fs, a, dc->rk_hi) : build_pack(phi, fs, a);
+    if (st != Status::ok) return st;
     detail::Full alo, ahi, dlo, dhi;
     if (!detail::build_full(alo, fs, plo.rk, false, s.mode, plo.grid, s.values) ||
         !detail::build_full(ahi, fs, phi.rk, false, s.mode, plo.grid, s.values) ||
@@ -1796,7 +1802,16 @@ inline Status build_line(BiasLine& l, double fs, const Settings& s, double lo_ma
     detail::v_sub(l.dr.Xs, rhi.Xs, l.r0.Xs); detail::m_sub(l.dr.Xi, rhi.Xi, l.r0.Xi);
     detail::v_sub(l.dr.Vs, rhi.Vs, l.r0.Vs); detail::m_sub(l.dr.Vi, rhi.Vi, l.r0.Vi);
     detail::v_sub(l.dr.Ys, rhi.Ys, l.r0.Ys); detail::m_sub(l.dr.Yi, rhi.Yi, l.r0.Yi);
+    l.rk_hi = phi.rk;
     l.base = plo;
+    if (dc) {
+        std::memcpy(l.t, dc->t, sizeof l.t);
+        std::memcpy(l.y, dc->y, sizeof l.y);
+        std::memcpy(l.d, dc->d, sizeof l.d);
+        std::memcpy(l.cur, dc->cur, sizeof l.cur);
+        l.ok = true;
+        return Status::ok;
+    }
     const double t0 = std::log(phi.rk), t1 = std::log(plo.rk);
     constexpr int NT = BiasLine::NT;
     for (int j = 0; j < NT; ++j) {
@@ -2230,8 +2245,9 @@ struct Lines {
     BiasLine line[3];
     double lo_ma = 0.0, hi_ma = 0.0;     // the union of the three ranges: where the bias target is clamped
 };
-// Non-RT: line[m] over r[m] with base's other settings (base.mode, bias_ma and experimental are replaced).
-inline Status build_lines(Lines& out, double fs, const Settings& base, const LineRange (&r)[3]) {
+// Non-RT: line[m] over r[m] with base's other settings (base.mode, bias_ma and experimental are replaced). dc
+// (optional): the same lines at any other internal rate, for their DC part (build_line).
+inline Status build_lines(Lines& out, double fs, const Settings& base, const LineRange (&r)[3], const Lines* dc = nullptr) {
     out.ok = false;
     out.lo_ma = r[0].lo_ma;
     out.hi_ma = r[0].hi_ma;
@@ -2239,7 +2255,7 @@ inline Status build_lines(Lines& out, double fs, const Settings& base, const Lin
         Settings s = base;
         s.mode = Mode(m);
         s.experimental = r[m].experimental;
-        const Status st = build_line(out.line[m], fs, s, r[m].lo_ma, r[m].hi_ma);
+        const Status st = build_line(out.line[m], fs, s, r[m].lo_ma, r[m].hi_ma, dc ? &dc->line[m] : nullptr);
         if (st != Status::ok) return st;
         out.lo_ma = std::fmin(out.lo_ma, r[m].lo_ma);
         out.hi_ma = std::fmax(out.hi_ma, r[m].hi_ma);
