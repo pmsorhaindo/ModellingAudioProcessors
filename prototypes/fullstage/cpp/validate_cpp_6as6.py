@@ -53,18 +53,25 @@ def exe():
 
 
 def cli(vin, fs, os_, mode, bias, hardness, lpf="off", drive=1.0, output=1.0, fir="default", rec=False, math="libm",
-        stereo=False, lanes="vector", probe=False):
+        stereo=False, lanes="vector", probe=False, right=None):
     """Stage::process on vin through `test_core_6as6 cli`: (out, internal (Vg1k, Vg2k) or None, info dict). math,
-    stereo, lanes, probe: #135 (test_core_6as6.cpp's usage)."""
+    stereo, lanes, probe: #135 (test_core_6as6.cpp's usage). right (with stereo, same length as vin): the right lane's
+    own input; out is then (left, right) and info has "stats_right"."""
     vin = np.ascontiguousarray(vin, dtype=np.float64)
+    if right is not None:
+        if not stereo or rec or len(right) != len(vin):
+            raise ValueError("right: with stereo, without rec, as long as vin")
+        vin = np.concatenate([vin, right])
     args = [exe(), "cli", repr(float(fs)), str(int(os_)), mode, repr(float(bias)), repr(float(hardness)), lpf,
             repr(float(drive)), repr(float(output)), fir] + (["rec"] if rec else []) + [f"math={math}"] + \
-        ([f"lanes={lanes}", "stereo"] if stereo else []) + (["probe"] if probe else [])
+        ([f"lanes={lanes}", "stereo" if right is None else "pair"] if stereo else []) + (["probe"] if probe else [])
     p = subprocess.run(args, input=vin.tobytes(), capture_output=True)
     info = json.loads(p.stderr.decode().strip().splitlines()[-1])
     if p.returncode != 0:
         raise RuntimeError(f"test_core_6as6 cli failed ({p.returncode}): {info}")
     raw = np.frombuffer(p.stdout, dtype=np.float64)
+    if right is not None:
+        return raw.reshape(2, -1).copy(), None, info
     n, m = len(vin), len(vin) * int(os_)
     internal = (raw[n:n + m].copy(), raw[n + m:n + 2 * m].copy()) if rec else None
     return raw[:n].copy(), internal, info

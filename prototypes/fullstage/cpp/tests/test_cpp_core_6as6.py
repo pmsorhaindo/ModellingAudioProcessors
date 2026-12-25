@@ -445,6 +445,34 @@ def test_aliasing_path_selectors_guard_only(cmd):
         assert p.returncode == 2 and "guard command only" in p.stderr, (cmd, opt, p.stderr[-500:])
 
 
+def test_aliasing_guard_measures_both_lanes():
+    """`guard --stereo` puts two of a setting's tones on the two lanes: each point once, only one setting per run, and
+    each lane reads what the mono stage reads for that tone alone (a 0.1 s window; 1e-6 dB, bit-equal on builds that
+    guarantee it), with its own Newton statistics."""
+    from cpp import aliasing_6as6 as AQ
+    _exe()
+    a, b = (8.0, 19037), (2.0, 4037)
+    jobs = [(48000, q, "default", "T", 0.5, *p) for q in ("standard", "hq") for p in (a, b, (8.0, 1037))]
+    saved = dict(AQ.CLI_OPTS)
+    try:
+        AQ.CLI_OPTS.clear()
+        assert AQ.lane_groups(jobs) == [[j] for j in jobs]
+        kw = dict(window=0.1, settle=0.02)
+        mono = [AQ.measure(*jobs[0][:5], *p, **kw) for p in (a, b)]
+        AQ.CLI_OPTS.update(stereo=True)
+        groups = AQ.lane_groups(jobs)
+        assert [len(g) for g in groups] == [2, 1, 2, 1] and sorted(sum(groups, [])) == sorted(jobs)
+        assert all(len({j[:5] for j in g}) == 1 for g in groups)
+        pair = AQ.measure_lanes(*jobs[0][:5], [a, b], **kw)
+    finally:
+        AQ.CLI_OPTS.clear()
+        AQ.CLI_OPTS.update(saved)
+    for m, p in zip(mono, pair):
+        assert p["total_dbc"] == pytest.approx(m["total_dbc"], abs=1e-6) and p["it_max"] == m["it_max"], (m, p)
+        assert (p["drive"], p["tone"], p["f_hz"]) == (m["drive"], m["tone"], m["f_hz"])
+    assert abs(mono[0]["total_dbc"] - mono[1]["total_dbc"]) > 1.0          # swapped lanes would show
+
+
 def test_cpp_stage_stereo_records_its_own_lane():
     """#135 review: with STEREO, CppStage takes the output and the internal signals (the burst criteria's Vg1k, Vg2k)
     from one two-lane run, the left lane's; an output-only call works. The stereo lane equals the mono stage bit for

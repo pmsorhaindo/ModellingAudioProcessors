@@ -40,10 +40,10 @@ Run from prototypes/fullstage:
                                                               Python 6AS6 guard's keys (its limits and tones)
   python -m cpp.aliasing_6as6 guard --fs 48000|44100 [--workers N] [--json OUT]
                                     [--update-baseline --reason "..."] [--math fast] [--stereo [--lanes per_lane]]
-#135: --math fast runs the guard on the fast valve law (LawMath::fast), --stereo on the two-lane kernel (the tone on the
-left lane, measured there), against the same limits and the same (libm, mono) baselines; the baselines are only ever
-written from the default path. Guard only: sweep / scan / guardgrid refuse the selectors (their cache and records are
-the libm mono path's).
+#135: --math fast runs the guard on the fast valve law (LawMath::fast), --stereo on the two-lane kernel (two of a
+setting's tones per run, one on each lane, both measured), against the same limits and the same (libm, mono) baselines;
+the baselines are only ever written from the default path. Guard only: sweep / scan / guardgrid refuse the selectors
+(their cache and records are the libm mono path's).
 """
 import argparse
 import json
@@ -119,21 +119,29 @@ GUARD_GRID_JSON = os.path.join(ROOT, "dk6as6", "aliasing_guard_k140.json")
 GUARD_GRID_EXTRA_HZ = (19957, 19977, 19997)
 
 
-def measure(fs, quality, fir, mode, bias, drive, tone, window=AL.WINDOW_S, settle=SETTLE_S):
+def measure_lanes(fs, quality, fir, mode, bias, points, window=AL.WINDOW_S, settle=SETTLE_S):
+    """The records of one run of the CLI at one setting: `points` is one (drive, tone), or two for the two-lane kernel
+    (left, right; CLI_OPTS stereo), whose lanes are independent. wall_s is the run's time per point."""
     n, n0 = int(round(window * fs)), int(round(settle * fs))
-    m = AL.tone_bin(tone, n, fs)
     os_ = SETTING_OS.get(quality) or QUALITY[quality][0]
     L = latency(fs, os_, fir)
-    x = drive * np.sin(2 * np.pi * m * np.arange(n0 + n + L) / n)
+    bins = [AL.tone_bin(tone, n, fs) for _, tone in points]
+    x = [drive * np.sin(2 * np.pi * m * np.arange(n0 + n + L) / n) for (drive, _), m in zip(points, bins)]
     t0 = time.perf_counter()
-    y, _, info = VC.cli(x, fs, os_, mode, bias, 1.0, fir=fir, **CLI_OPTS)
-    wall = time.perf_counter() - t0
+    y, _, info = VC.cli(x[0], fs, os_, mode, bias, 1.0, fir=fir, **CLI_OPTS, **(dict(right=x[1]) if x[1:] else {}))
+    wall = (time.perf_counter() - t0) / len(points)
     assert info["latency_samples"] == L and info["fir"] == resolve(fir), (info["latency_samples"], L, info["fir"])
-    a = AL.alias_dbc(y[n0 + L:n0 + L + n], m, fs, os_)
-    st = info["stats"]
-    return dict(fs=fs, quality=quality, os=os_, fir=info["fir"], mode=mode, bias_ma=bias, drive=drive, tone=int(tone),
-                f_hz=m * fs / n, window_s=window, settle_s=settle, nonconverged=st["nonconverged"],
-                restarted=st["restarted"], out_of_law=st["out_of_law"], it_max=st["max"], wall_s=wall, **a)
+    out = []
+    for (drive, tone), m, lane, st in zip(points, bins, y if x[1:] else [y], (info["stats"], info.get("stats_right"))):
+        out.append(dict(fs=fs, quality=quality, os=os_, fir=info["fir"], mode=mode, bias_ma=bias, drive=drive,
+                        tone=int(tone), f_hz=m * fs / n, window_s=window, settle_s=settle,
+                        nonconverged=st["nonconverged"], restarted=st["restarted"], out_of_law=st["out_of_law"],
+                        it_max=st["max"], wall_s=wall, **AL.alias_dbc(lane[n0 + L:n0 + L + n], m, fs, os_)))
+    return out
+
+
+def measure(fs, quality, fir, mode, bias, drive, tone, window=AL.WINDOW_S, settle=SETTLE_S):
+    return measure_lanes(fs, quality, fir, mode, bias, [(drive, tone)], window, settle)[0]
 
 
 def _init(path, opts=None):
@@ -142,8 +150,19 @@ def _init(path, opts=None):
     CLI_OPTS.update(opts or {})
 
 
-def _job(a):
-    return measure(*a)
+def _lanes_job(jobs):
+    """One or two jobs (fs, quality, fir, mode, bias, drive, tone) at one setting (measure_lanes)."""
+    return measure_lanes(*jobs[0][:5], [j[5:7] for j in jobs])
+
+
+def lane_groups(jobs):
+    """jobs in groups for one run each: on the two-lane kernel two at a time where the setting is the same, else one."""
+    if not CLI_OPTS.get("stereo"):
+        return [[j] for j in jobs]
+    by = {}
+    for j in jobs:
+        by.setdefault(j[:5], []).append(j)
+    return [g[i:i + 2] for g in by.values() for i in range(0, len(g), 2)]
 
 
 def run(jobs, workers, cache=None):
@@ -157,10 +176,11 @@ def run(jobs, workers, cache=None):
     todo = [j for j in jobs if j not in done]
     with ProcessPoolExecutor(workers, initializer=_init, initargs=(VC.exe(), dict(CLI_OPTS))) as ex:
         out = open(cache, "a") if cache else None
-        for j, r in zip(todo, ex.map(_job, todo, chunksize=1)):
-            done[j] = r
+        groups = lane_groups(todo)
+        for g, rr in zip(groups, ex.map(_lanes_job, groups, chunksize=1)):
+            done.update(zip(g, rr))
             if out:
-                out.write(json.dumps(r) + "\n")
+                out.write("".join(json.dumps(r) + "\n" for r in rr))
                 out.flush()
     return [done[j] for j in jobs]
 
