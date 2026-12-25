@@ -285,10 +285,10 @@ res = dict(
                    g3_cutoff_vs_plate_voltage=g3_cutoff),
     ge_typical_vs_raytheon_gm_umho=ge_gm,
     before_refit_51=before_51, before_refit_25=before_25)
-with open(os.path.join(HERE, "results", "heldout_checks.json"), "w") as f:
-    json.dump(res, f, indent=1)
 
-if __name__ == "__main__":
+if __name__ == "__main__":       # not on import: the tests compare these checks with the committed file
+    with open(os.path.join(HERE, "results", "heldout_checks.json"), "w") as f:
+        json.dump(res, f, indent=1)
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt

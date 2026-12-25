@@ -19,7 +19,9 @@ P = R["dual_control"]["params"]
                                  "sensitivity_p8_weight_0_25"])
 def test_fit_is_reproducible(key):
     """Re-running fit.py gives the committed parameters (before = the GE fit, refit_25 = the #25 refit, refit_51 = the
-    #51 refit with p.8 bottom, dual_control = the #55 refit with KR, XA and p.11 top Ic2)."""
+    #51 refit with p.8 bottom, dual_control = the #55 refit with KR, XA and p.11 top Ic2). R is the committed file:
+    importing fit does not write it (test_fresh_checkout.py). Tolerance 1e-4: on an M1 the worst parameter is 4.3e-6
+    off the committed one, and moving every start by 1e-9 moves the worst (P3) to 1.5e-5."""
     p = dict(dual_control=F.dual, refit_51=F.refit_51, refit_25=F.refit_25, before=F.before,
              ablation_raytheon_relative_residual=F.ray_rel, sensitivity_p8_weight_0_25=F.p8_w025)[key]
     for k, v in R[key]["params"].items():

@@ -11,7 +11,8 @@ python bench_eval.py                # optional: per-evaluation timing (issue #55
 The pipeline is deterministic: rerunning it from the fetched PDFs reproduces `data/` and `results/`
 byte for byte (checked 5 Nov 2026, after the Raytheon refit; after the #51 and #55 refits `fit.py`, `heldout.py` and
 `emit_spice.py` were rerun from the committed `data/` and reproduced `results/` byte for byte). `bench_eval.json` is
-a timing record and does not reproduce. Plots (`plots/`) are regenerated, not committed. `fit.py` takes about 20 s
+a timing record and does not reproduce. Only running a script writes its `results/` file; importing it (as the tests
+and `ik_g3.py` do) does not. Plots (`plots/`) are regenerated, not committed. `fit.py` takes about 20 s
 since #55; CI runs only the tests, from the committed `data/`.
 `heldout.py` (issue #48) compares the committed parameters with the Raytheon curves that no fit uses (the gm graphs,
 the p.8 bottom Ic2 curves) and reports the p.8 bottom Ib fit ([Held-out checks](#held-out-checks-issue-48)).
