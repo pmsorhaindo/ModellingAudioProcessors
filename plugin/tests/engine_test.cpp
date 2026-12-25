@@ -25,6 +25,8 @@
  *      rates, in any order, and after evictions; the cache stays bounded, and evicted lines in use stay valid; asked for
  *      at once, one build that all share; the cache goes with the last engine; an engine's output is the same whether it
  *      built the lines or found them (or their DC part) there
+ *  10. the shared worker: one thread for any number of engines, which serves each of them, also after others have left
+ *      it; none after the last release; engines created, switched and released on several threads at once
  * Prints one line per check; exit status 0 if all pass.
  */
 #include "../tests/null_common.h"
@@ -38,6 +40,8 @@
 #include <mutex>
 #include <new>
 #include <thread>
+
+#include <mach/mach.h>
 
 // ---- rt_hooks.cpp (linked dylib): locks, waits, allocations, syscalls on the armed thread -------------------------
 extern "C" {
@@ -187,6 +191,37 @@ static bool same_lines(const dk6as6::Lines& a, const dk6as6::Lines& b) {
                same_pack(p.base, q.base);
     }
     return same;
+}
+
+// ---- 10: this process's threads, and engines run without a host ------------------------------------------------------
+static int thread_count() {
+    thread_act_array_t t = nullptr;
+    mach_msg_type_number_t n = 0;
+    if (task_threads(mach_task_self(), &t, &n) != KERN_SUCCESS) return -1;
+    for (mach_msg_type_number_t i = 0; i < n; ++i) mach_port_deallocate(mach_task_self(), t[i]);
+    vm_deallocate(mach_task_self(), vm_address_t(t), n * sizeof *t);
+    return int(n);
+}
+// a joined thread can stay in the kernel's list for a moment: wait up to 2 s for the count
+static bool threads_settle_at(int n) {
+    for (int w = 0; w < 400 && thread_count() != n; ++w) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    return thread_count() == n;
+}
+// process 64-sample blocks until the engine runs quality q (at most 10 s); false if it never does or a sample is not finite
+static bool runs_quality(mapvs::Engine& e, int q) {
+    float L[64], R[64];
+    const float* in[2] = {L, R};
+    float* out[2] = {L, R};
+    const auto t0 = std::chrono::steady_clock::now();
+    while (e.active_quality() != q) {
+        if (std::chrono::steady_clock::now() - t0 > std::chrono::seconds(10)) return false;
+        for (int i = 0; i < 64; ++i) L[i] = R[i] = 0.25f * float(i % 16) / 16.0f;
+        e.process(in, out, 2, 64);
+        for (int i = 0; i < 64; ++i)
+            if (!std::isfinite(L[i]) || !std::isfinite(R[i])) return false;
+        std::this_thread::sleep_for(std::chrono::microseconds(500));
+    }
+    return true;
 }
 
 int main() {
@@ -999,6 +1034,72 @@ int main() {
         const bool ok_b = render(bL, bR);
         check(ok_a && ok_f && ok_b && aL == bL && aR == bR && !aL.empty(),
               "6AS6 output bit-identical whichever engine built the shared lines first (live mode and bias, then HQ)");
+    }
+
+    // 10. the shared worker, with no engine left from the checks above
+    {
+        int idle = thread_count();                      // the main thread, and any the system keeps; the smallest count
+        for (int w = 0; w < 40; ++w) {                  // over 0.2 s, as the last worker may have just been joined
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            idle = std::min(idle, thread_count());
+        }
+        constexpr int kEngines = 12;
+        std::vector<std::unique_ptr<Engine>> es;
+        bool ok = true;
+        for (int k = 0; k < kEngines; ++k) {
+            es.push_back(std::make_unique<Engine>());
+            es.back()->set_valve(k % 3 == 2 ? mapvs::k12AX7 : mapvs::k6AS6);
+            ok = ok && es.back()->prepare(k % 2 ? 48000.0 : 44100.0);
+        }
+        const bool one = threads_settle_at(idle + 1);
+        const int with_all = thread_count();
+        for (auto& x : es) x->set_quality(mapvs::kHQ);
+        for (auto& x : es) ok = ok && runs_quality(*x, mapvs::kHQ);
+        check(ok && one, "shared worker: one thread for 12 engines, and it serves each of them",
+              fmt("%.0f threads without engines, %.0f with", double(idle), double(with_all)));
+        ok = es[0]->prepare(96000.0);                   // a re-activation while the others stay
+        while (es.size() > 1) es.erase(es.begin() + (es.size() % 2 ? 0 : 1));     // the first and the later ones leave
+        es[0]->set_quality(mapvs::kStandard);
+        ok = ok && runs_quality(*es[0], mapvs::kStandard);
+        check(ok && threads_settle_at(idle + 1), "shared worker: still one after the others have left, and it serves the last");
+        es[0]->release();
+        const bool none = threads_settle_at(idle);
+        es[0]->release();                               // again: nothing to leave
+        ok = es[0]->prepare(48000.0);
+        es[0]->set_quality(mapvs::kHQ);
+        ok = ok && runs_quality(*es[0], mapvs::kHQ);
+        es.clear();
+        check(none && ok && threads_settle_at(idle), "shared worker: no thread after the last release, and a new one starts",
+              fmt("%.0f threads", double(thread_count())));
+
+        // hosts do this on several threads: create, prepare, switch, re-prepare and release at once, down to no engine
+        // at all and back, so the last one out keeps meeting the next one in
+        std::atomic<int> served{0};
+        constexpr int kThreads = 6, kRounds = 20;
+        std::vector<std::thread> ts;
+        for (int t = 0; t < kThreads; ++t)
+            ts.emplace_back([&, t] {
+                for (int k = 0; k < kRounds; ++k) {
+                    Engine x;
+                    x.set_valve((k + t) % 3 == 0 ? mapvs::k12AX7 : mapvs::k6AS6);
+                    bool good = x.prepare(t % 2 ? 48000.0 : 44100.0);
+                    if (k % 4 != 1) {                   // else: leave at once
+                        x.set_quality(mapvs::kHQ);
+                        good = good && runs_quality(x, mapvs::kHQ);
+                    }
+                    if (k % 5 == 0) {                   // re-prepared without a release, then switched again
+                        good = good && x.prepare(96000.0);
+                        x.set_quality(mapvs::kStandard);
+                        good = good && runs_quality(x, mapvs::kStandard);
+                    }
+                    if (k % 2) x.release();             // else: the destructor
+                    if (good) served.fetch_add(1);
+                }
+            });
+        for (auto& t : ts) t.join();
+        check(served.load() == kThreads * kRounds && threads_settle_at(idle) && mapvs::LineCache::shared().use_count() == 1,
+              "shared worker: 120 engines created, switched and released on 6 threads: each served, no thread or cache left",
+              fmt("%.0f served, %.0f threads", double(served.load()), double(thread_count())));
     }
     std::printf("%s (%d failed)\n", g_fail ? "FAIL" : "PASS", g_fail);
     return g_fail ? 1 : 0;

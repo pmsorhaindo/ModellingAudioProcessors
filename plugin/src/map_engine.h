@@ -9,8 +9,10 @@
  *   set_*(), request_reset()      any thread, including the audio thread (relaxed atomics; values are sanitized).
  *   latency_samples() etc.        any thread.
  *   process()                     the audio thread. No allocation, no locks, no syscalls. Holds ScopedFlushDenormals.
- *   worker thread (own)           started by prepare(), joined by release(). It runs what may not run on the audio
- *                                 thread: a stage's prepare() (matrix build, DC solve; the 6AS6 Rk solve).
+ *   worker thread (one for all    started by the first prepare(), joined by the last release(). It runs what may not run
+ *   the process's engines)        on the audio thread: a stage's prepare() (matrix build, DC solve; the 6AS6 Rk solve).
+ *                                 It polls every prepared engine in turn: the audio thread cannot wake it (no syscalls),
+ *                                 and one timer costs the same for 50 idle instances as for one.
  *
  * Slots. prepare() of a stage must not run while that stage is processed, so the engine owns two slots. Each slot
  * holds both kinds of stage (a StereoStage, and per channel a dk6as6::LiveStage), allocated once in the constructor, a
@@ -49,11 +51,8 @@
 #include "map_params.h"
 
 #include <atomic>
-#include <condition_variable>
 #include <cstdint>
 #include <memory>
-#include <mutex>
-#include <thread>
 
 namespace mapvs {
 
@@ -85,9 +84,9 @@ public:
     // Prepare at the host's sample rate with the current parameter targets (no ramps: the gains start at target).
     // If the requested setting does not build, the path's default setting is tried, and if the 6AS6 path does not
     // build at this rate at all, the 12AX7 path's (active_valve() tells). Returns false if nothing builds (process()
-    // then outputs silence).
+    // then outputs silence), or if the worker thread cannot be started.
     bool prepare(double sample_rate);
-    void release();                                     // stops the worker; process() outputs silence afterwards
+    void release();                                     // leaves the worker; process() outputs silence afterwards
 
     // ---- any thread -------------------------------------------------------------------------------------------
     // Plain values. NaN is ignored (the last value stays); anything else is clamped to the parameter's range.
@@ -188,9 +187,9 @@ private:
     void publish_6as6(const Slot& s) noexcept;
     void send_6as6_targets(Slot& s) noexcept;          // the Mode, Bias and Filter targets to both 6AS6 stages
     void reset_audio_state() noexcept;
-    void start_worker();
-    void stop_worker();
-    void worker_main();
+    struct Worker;                                      // the process's worker thread (map_engine.cpp)
+    bool start_worker();                                // the worker polls this engine from now on; false: no thread
+    void stop_worker();                                 // no build of this engine runs, or will, once it returns
     void worker_poll();
 
     std::shared_ptr<LineCache> line_cache_ = LineCache::shared();   // non-RT threads only
@@ -234,10 +233,6 @@ private:
     double fs_ = 0.0;
     int designated_ = 0;
     Config des_cfg_;                                    // the config last requested of a build (also if it failed)
-    std::thread worker_;
-    std::mutex wmu_;
-    std::condition_variable wcv_;
-    bool wstop_ = false;
 };
 
 }  // namespace mapvs
