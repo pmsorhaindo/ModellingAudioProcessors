@@ -37,15 +37,15 @@ def _max4(a, b, c, d):
 
 
 def _volts(p, K, i0, i1):
-    (k00, k01), (k10, k11), (k20, k21), (k30, k31) = K
-    return [p[0] - k00 * i0 - k01 * i1, p[1] - k10 * i0 - k11 * i1,
-            p[2] - k20 * i0 - k21 * i1, p[3] - k30 * i0 - k31 * i1]
+    a, b, c, d = K          # rows are indexed, not unpacked: grid_adaa.py passes the 3-column K with a 2-port law
+    return [p[0] - a[0] * i0 - a[1] * i1, p[1] - b[0] * i0 - b[1] * i1,
+            p[2] - c[0] * i0 - c[1] * i1, p[3] - d[0] * i0 - d[1] * i1]
 
 
 def _norm_k(K, r0, r1):
     """||K r||inf for the two valve currents."""
-    (k00, k01), (k10, k11), (k20, k21), (k30, k31) = K
-    return _max4(k00 * r0 + k01 * r1, k10 * r0 + k11 * r1, k20 * r0 + k21 * r1, k30 * r0 + k31 * r1)
+    a, b, c, d = K
+    return _max4(a[0] * r0 + a[1] * r1, b[0] * r0 + b[1] * r1, c[0] * r0 + c[1] * r1, d[0] * r0 + d[1] * r1)
 
 
 def _resid(p, K, i0, i1, par, jac=True, law=None):
@@ -86,9 +86,9 @@ def solve(p, K, i0, i1, par=DUAL_CONTROL, max_it=MAX_IT, tol_v=TOL_V, tol_f=TOL_
                     break
             if law is None:
                 gJ = currents(*gvolt, par)[2]
-        (k00, k01), (k10, k11), (k20, k21), (k30, k31) = K
-        dv = _max4(k00 * lam * s0 + k01 * lam * s1, k10 * lam * s0 + k11 * lam * s1,
-                   k20 * lam * s0 + k21 * lam * s1, k30 * lam * s0 + k31 * lam * s1)
+        k0, k1, k2, k3 = K
+        dv = _max4(k0[0] * lam * s0 + k0[1] * lam * s1, k1[0] * lam * s0 + k1[1] * lam * s1,
+                   k2[0] * lam * s0 + k2[1] * lam * s1, k3[0] * lam * s0 + k3[1] * lam * s1)
         i0, i1 = i0 + lam * s0, i1 + lam * s1
         r0, r1, fv, v, J = g0, g1, gv, gvolt, gJ
         if dv < tol_v and fv < tol_f:
