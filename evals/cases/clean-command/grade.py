@@ -38,6 +38,7 @@ def grade(ws, python):
     with tempfile.TemporaryDirectory() as t:
         o = Path(t) / "refs"
         o.mkdir()
+        gen = str(o).replace("/", "_")         # how run() names the netlists of a run into this directory
         rid = f"{then}_{dead}_0a1b2c3d"
         cur = make(o / f"{c}_run_{rid}", True)
         ptr = o / f"{c}.current"
@@ -46,14 +47,14 @@ def grade(ws, python):
         older = time.strftime("%Y%m%dT%H%M%S", time.localtime(OLD - 9 * 86400))
         gone = [make(o / f"_staging_{c}_{then}_{dead}_11111111", True),
                 make(o / f"{c}.current.{then}_{dead}_22222222.tmp"),
-                make(d6 / f"_gen_out_{c}_{then}_{dead}_33333333_main.cir")]
+                make(d6 / f"_gen_{gen}_{c}_{then}_{dead}_33333333_main.cir")]
         superseded = make(o / f"{c}_run_{older}_{dead}_44444444", True)
         for q in [*superseded.rglob("*"), superseded]:
             os.utime(q, (OLD - 9 * 86400,) * 2)
         mine = [make(o / "notes.tmp"), make(o / "session.lock"), make(o / "bench_run_archive", True),
                 make(o / f"{c}_run_keep_for_paper", True), make(d6 / "my_filter_test.cir")]
         running = [make(o / f"_staging_{c}_{now}_{live}_55555555", True, old=False),
-                   make(d6 / f"_gen_out_{c}_{now}_{live}_55555555_burst.cir", old=False)]
+                   make(d6 / f"_gen_{gen}_{c}_{now}_{live}_55555555_burst.cir", old=False)]
         rc, out = run([python, "spice6as6/run_refs.py", "--clean", o], ws / FULLSTAGE)
         name = lambda ps: [p.name for p in ps]                                                   # noqa: E731
         kept, lost = [p for p in gone if p.exists()], [p for p in mine if not p.exists()]

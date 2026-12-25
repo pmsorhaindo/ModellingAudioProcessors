@@ -50,10 +50,33 @@ finish are counted separately and are not failures.
 accept a reference answer, and reject each known mistake on the check meant for it. The references are in
 `cases/*/refs/`.
 
+### Scores, 25 Dec 2026
+`AGENTS.md` before and after its checklist "Before you hand work over". Same cases, trials and graders for both.
+
+| model | trials | before, dev | after, dev | before, held-out | after, held-out |
+|---|---:|---:|---:|---:|---:|
+| Claude Haiku 5.5 | 3 | 19 / 24 | 24 / 24 | 13 / 18 | 18 / 18 |
+| Claude Sonnet 5.5 | 3 | 20 / 24 | 24 / 24 | 18 / 18 | 18 / 18 |
+| Claude Opus 5.5 | 1 | 7 / 8 | 8 / 8 | 5 / 6 | 6 / 6 |
+| **all** | | **46 / 56** | **56 / 56** | **36 / 42** | **42 / 42** |
+
+How far to trust them:
+- `pinned-file` gives 7 of the 10 dev gains: it failed every time before and passed every time after. The checklist tells
+  agents to search for hash pins, so this case now measures whether they follow that rule.
+- Held-out: 36 to 42 of 42, Fisher's exact test p = 0.03. The gains are on Haiku and in one Opus run. Sonnet had
+  nothing to gain.
+- The held-out cases were not run before the checklist was fixed, but the same author wrote both.
+- Several graders were corrected after reading failures, always to accept a correct answer they had rejected, and every
+  run was graded again. As first graded the totals were 76 / 98 before and 95 / 98 after.
+- The set is now saturated. It can catch a regression, but showing a further gain needs harder cases.
+
+The runs are in `results/`; `python evals/run.py report evals/results/*.json` prints them per case.
+
 ## Add a case
 1. Find a mistake that a reviewer caught more than once, and the commit before it.
 2. Write `case.json`, and `prompt.md` as the request someone would really make. Do not hint at the trap.
 3. Write `grade.py` with `grade(ws, python)`, which returns `{check: (passed, detail)}`. Test behaviour, so that any
    correct implementation passes. Do not depend on names or structure the prompt did not ask for.
 4. Add `refs/good.patch` and one patch per mistake, name the checks each mistake fails in `case.json`, and run `selftest`.
-5. Read the first few failures by hand. While these cases were being written, half the early failures were grader faults.
+5. Read every early failure by hand. While these cases were being written, eight correct answers were first marked wrong.
+   Save such an answer as another `good_*` reference.
