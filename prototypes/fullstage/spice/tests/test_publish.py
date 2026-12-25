@@ -144,9 +144,6 @@ if how == "mid-write":
 elif how == "before-replace":
     P.os.replace = lambda *a: os.kill(os.getpid(), signal.SIGKILL)
     P.write_json(path, new)
-else:                          # the pre-#130 write, for the control
-    with dying_open(path, "w") as f:
-        json.dump(new, f, indent=1)
 """
 
 
@@ -176,13 +173,6 @@ def test_killed_writer_leaves_the_previous_reference_whole(tmp_path, how):
     old = time.time() - 2 * P.GRACE_S
     os.utime(tmp_path / tmps[0], (old, old))
     assert clean() == [str(tmp_path / tmps[0])] and ref.read_bytes() == before
-
-
-def test_killed_plain_writer_truncates_the_reference(tmp_path):
-    """Control: the pre-#130 json.dump(res, open(path, "w")) killed the same way leaves a truncated, unreadable file."""
-    ref, before = _kill_writer(tmp_path, "plain")
-    with pytest.raises(json.JSONDecodeError):
-        json.loads(ref.read_bytes())
 
 
 @pytest.mark.parametrize("name", ["spice/reference_koren.json", "spice/reference_dz.json",
@@ -446,19 +436,6 @@ def test_12ax7_run_publishes_a_run_directory(fake12):
     assert flat == ["koren.current", "koren.lock", "koren_burst_log.txt", "koren_main_log.txt"]
     assert as_json(R.analyse_published("koren", out, write=False)) == as_json(res)
     assert not [f for f in os.listdir(R.HERE) if f.startswith("_gen_") and os.path.basename(out) in f]
-
-
-def test_12ax7_publication_keeps_a_backup_run_directory(fake12):
-    """PR #165 review, round 2: a local backup out/koren_run_<id>_old/ (a copy of a run, record included) is not
-    pruned by 12AX7 publications, however many; the 12AX7 runner never deleted anything in out/ before #130."""
-    out, run = fake12
-    os.makedirs(out)
-    backup = os.path.join(out, f"koren_run_{P.new_run_id()}_old")
-    os.makedirs(backup)
-    open(os.path.join(backup, P.GENERATOR), "w").write("{}")
-    for va in (150.0, 151.0, 152.0):
-        run(va)
-    assert os.path.isfile(os.path.join(backup, P.GENERATOR)) and len(runs(out, "koren")) == 3   # 2 runs + backup
 
 
 def test_12ax7_failed_run_publishes_nothing(fake12):

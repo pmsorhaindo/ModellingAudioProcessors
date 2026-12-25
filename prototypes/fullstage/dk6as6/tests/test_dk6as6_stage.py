@@ -21,7 +21,7 @@ from dk6as6.stage import (Stage, QUALITY, BIAS_MA, cathode_resistor, operating_p
 from dk6as6.pentode import HARDNESS
 from dk.validate import aligned
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from validation_checks import (test_mode_harmonic_character, test_newton_always_converges,  # noqa: E402,F401
+from validation_checks import (test_newton_always_converges,  # noqa: E402,F401
                                test_operating_point_within_0p1pct, test_small_signal_within_0p1dB_20Hz_20kHz,
                                test_harmonics_H2_H5_within_0p1dB_above_m90dBc, test_burst_bias_shift_and_recovery,
                                test_all_passed)

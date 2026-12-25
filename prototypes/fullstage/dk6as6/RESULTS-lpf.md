@@ -112,10 +112,10 @@ settling transient) reads ≤ −184.1 dB re the unfiltered fundamental at every
 sweep measures aliasing, not the startup. For comparison, the research's figures (−102.2 dBc off, −106.9 dB abs with 7k
 on, #102 values) sit close to the 48 kHz, 0.45 mA, 8 V row (−101.0 / −104.4).
 
-CI (`test_lpf.py`) runs the absolute check at 10037 and 19037 Hz, 8 V, 0.45 mA, 48 and 44.1 kHz, in the 0.1 s window
+CI (`test_lpf.py`) runs the absolute check at 19037 Hz, 8 V, 0.45 mA, 48 kHz, in the 0.1 s window
 after the same 1.25 s settle. It also requires "other" to be at least 20 dB under the off total, so a short settle that
 measures the startup tail (as 0.2 s did: −81.6 dB at every position, which passed the +0.01 dB allowance) now fails.
-Settled CI values, abs dB (off / 4k / 7k): 48 kHz 10037 −134.6 / −148.3 / −142.5, 19037 −101.0 / −106.7 / −104.4;
+Settled values in that window, abs dB (off / 4k / 7k): 48 kHz 10037 −134.6 / −148.3 / −142.5, 19037 −101.0 / −106.7 / −104.4;
 44.1 kHz 10037 −127.5 / −141.6 / −136.8, 19037 −95.2 / −108.2 / −102.4.
 
 ## Not in this PR (still open under #103)

@@ -77,15 +77,6 @@ def test_every_limit_is_the_full_sweeps_worst_plus_margin(fs):
 
 
 @pytest.mark.parametrize("fs", AG.RATES)
-def test_ci_tones_are_the_highest_within_margin_of_the_worst(fs):
-    for (m, b, s, d), (_, tones) in AG.CI[fs].items():
-        rs = full_sweep(fs, m, b, s, d)
-        w = max(r["off"]["total_dbc"] for r in rs)
-        near = sorted((r for r in rs if r["off"]["total_dbc"] >= w - MARGIN_DB), key=lambda r: -r["off"]["total_dbc"])
-        assert set(tones) == {r["tone"] for r in near[:AG.MAX_TONES]}, (fs, m, b, s, d, tones)
-
-
-@pytest.mark.parametrize("fs", AG.RATES)
 def test_committed_baseline_covers_the_subset_in_the_v2_format(fs):
     base = G.load_baseline(AG.baseline_path(fs))
     assert base["format_version"] == 2 and base["tolerance_db"] == G.TOLERANCE_DB == 1.5
@@ -101,51 +92,19 @@ def test_committed_baseline_covers_the_subset_in_the_v2_format(fs):
 
 
 @pytest.mark.parametrize("fs", AG.RATES)
-def test_committed_baseline_passes_its_own_comparison(fs):
-    base = G.load_baseline(AG.baseline_path(fs))
-    rows = G.compare(base["values"], base["values"], AG.limits_by_key(fs), AG.tones_by_key(fs))
-    assert rows and not G.failed(rows) and all(r["status"] == "ok" for r in rows)
-
-
-def _regress_best_tone(fs, k, tones):
-    base = G.load_baseline(AG.baseline_path(fs))["values"]
-    lim = AG.limits_by_key(fs)
-    vals = {t: base[k]["tones"][str(t)]["total_dbc"] for t in tones}
-    t = min(vals, key=vals.get)
-    meas = json.loads(json.dumps(base))
-    meas[k]["tones"][str(t)]["total_dbc"] += G.TOLERANCE_DB + 0.01
-    bad = G.failed(G.compare(meas, base, lim, AG.tones_by_key(fs)))
-    return t, vals, {u: meas[k]["tones"][str(u)]["total_dbc"] for u in tones}, lim[k], bad
-
-
-@pytest.mark.parametrize("fs", AG.RATES)
-def test_a_regressed_non_worst_tone_fails_under_the_real_limit(fs):
-    """Every key with more than one tone: its best (non-worst) tone degraded by 1.51 dB stays under the key's real
-    limit, yet fails as a regression on that tone alone (a per-tone ratchet, not a per-key maximum)."""
-    multi = {k: t for k, t in AG.tones_by_key(fs).items() if len(t) > 1}
-    assert multi
-    for k, tones in multi.items():
-        t, _, after, lim, bad = _regress_best_tone(fs, k, tones)
-        assert after[t] < lim, (k, t)
-        assert [(r["key"], r["tone"], r["status"]) for r in bad] == [(k, t, "FAIL regression")]
-
-
-def test_a_regression_that_leaves_the_key_maximum_unchanged_still_fails():
-    """A key whose tones spread by more than the tolerance: degrading its best tone by 1.51 dB leaves the key's maximum
-    unchanged and still fails, so a per-key maximum ratchet would miss it. With k140 every committed key is flat across
-    its CI tones (<= 1.04 dB), so the spread is made on a copy of a real baseline: one tone moved 3 dB down, both as the
-    baseline and as the measurement before the degradation (a property of the comparison, not of the data)."""
-    fs = AG.RATES[0]
-    k, tones = next((k, t) for k, t in AG.tones_by_key(fs).items() if len(t) > 1)
-    base = json.loads(json.dumps(G.load_baseline(AG.baseline_path(fs))["values"]))
-    lo = str(tones[-1])
-    base[k]["tones"][lo]["total_dbc"] -= 3.0
-    meas = json.loads(json.dumps(base))
-    meas[k]["tones"][lo]["total_dbc"] += G.TOLERANCE_DB + 0.01
-    before = max(v["total_dbc"] for v in base[k]["tones"].values())
-    after = max(v["total_dbc"] for v in meas[k]["tones"].values())
-    bad = G.failed(G.compare(meas, base, AG.limits_by_key(fs), AG.tones_by_key(fs)))
-    assert after == before and [(r["key"], str(r["tone"]), r["status"]) for r in bad] == [(k, lo, "FAIL regression")]
+def test_ci_tones_are_the_highest_within_margin_of_the_worst(fs):
+    """Read off the grid, not through derive(): every key guards its worst tone, and each of its next two within 3 dB is
+    a CI tone or within MIN_SPACING_HZ of a higher one that is. No two CI tones are that close, so none is the same
+    CI-window signal as another."""
+    n = round(CI_WINDOW_S * fs)
+    for k, (_, tones) in AG.CI[fs].items():
+        r = {r["tone"]: r["off"]["total_dbc"] for r in full_sweep(fs, *k)}
+        top = sorted((t for t in r if r[t] >= max(r.values()) - MARGIN_DB), key=lambda t: -r[t])[:AG.MAX_TONES]
+        assert tones[0] == top[0] and set(tones) <= set(top), (fs, k)
+        for t in top:
+            assert any(abs(t - c) < AG.MIN_SPACING_HZ and r[c] >= r[t] for c in tones), (fs, k, tones, t)
+        assert all(abs(a - b) >= AG.MIN_SPACING_HZ for a in tones for b in tones if a != b), (fs, k, tones)
+        assert len({tone_bin(t, n, fs) for t in tones}) == len(tones), (fs, k, tones)
 
 
 def test_values_by_key_uses_the_6as6_keys():

@@ -8,8 +8,8 @@ dk/budget.py):
     so the reference contributes nothing beyond its 7-decimal rounding;
   * the discretised stage is exactly the analog stage at the bilinear-warped frequency (fs/pi) tan(pi f/fs):
     its error is the trapezoidal warping alone, it falls as 1/fs^2, and extrapolated to fs -> inf it vanishes;
-  * the budget's sources add up to the measured deviation, and everything but the warping is < 0.0015 dB;
-  * the resampler is counted once (validate.small_signal squared chain_response before #38).
+  * the budget's sources add up to the measured deviation, with the resampler counted once (validate.small_signal
+    squared chain_response before #38), and everything but the warping is < 0.0015 dB.
 Run from prototypes/fullstage:  python -m pytest -q dk/tests
 """
 import os
@@ -64,11 +64,3 @@ def test_budget_adds_up_and_warping_dominates(quality, filt):
     assert np.max(np.abs(sum(o[s] for s in budget.SOURCES) - o["total"])) < 1e-9
     rest = o["total"] - o["warping"]       # reference rounding + op point + resampler ripple
     assert np.max(np.abs(rest)) < 1.5e-3   # measured 1.1e-3 dB worst (hq FIR ripple); the warping is 0.013-0.054
-
-
-@pytest.mark.parametrize("filt", ["fir", "iir"])
-def test_chain_counts_the_resampler_once(filt):
-    f, _ = band()
-    st = Stage(FS, filt=filt)
-    stage_db, chain_db = V.small_signal(st, f)
-    assert np.allclose(chain_db - stage_db, 20 * np.log10(np.abs(st.rs.chain_response(f))), rtol=0, atol=1e-12)

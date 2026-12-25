@@ -308,43 +308,52 @@ res = dict(
     koren=dict(params={k: float(v) for k, v in koren.items()},
                note="GE p.3 baseline only; g3 is not an input, so it cannot represent any suppressor data"),
 )
-with open(os.path.join(HERE, "results", "fit_results.json"), "w") as f:
-    json.dump(res, f, indent=1)
 
-# ---- plots (diagnostic, not committed): Raytheon graphs on a log current axis. Colour = the family's
-# control voltage (sequential), marker = quantity (o Ib, ^ Ic2, x held out), solid = refit, dotted = before.
-fig, axs = plt.subplots(2, 3, figsize=(19, 11))
-SW = {"Eb_V": np.linspace(1, 400, 300), "Ec1_V": np.linspace(-5, 0, 300), "Ec3_V": np.linspace(-12, 12, 300)}
-for ax, g in zip(axs.flat, dict.fromkeys(r["graph"] for r in RAY)):
-    rg = [r for r in RAY if r["graph"] == g]
-    sw = max(SW, key=lambda k: len({r[k] for r in rg}))
-    fam = next(k for k in ("Ec2_V", "Ec1_V") if k != sw and len({r[k] for r in rg}) > 1)
-    vals = sorted({r[fam] for r in rg})
-    for c in dict.fromkeys(r["curve"] for r in rg):
-        rc = [r for r in rg if r["curve"] == c]
-        r0 = rc[0]
-        held = r0 in R_SPLIT
-        col = plt.cm.viridis(0.85 * vals.index(r0[fam]) / max(len(vals) - 1, 1))
-        ax.plot([r[sw] for r in rc], [r["I_mA"] for r in rc], "x" if held else ("o" if r0["quantity"] == "Ib" else "^"),
-                ms=3, color=col, label=c + (" (held out)" if held else ""))
-        v = {k: np.full_like(SW[sw], r0[k]) for k in ("Ec1_V", "Ec2_V", "Ec3_V", "Eb_V")}
-        v[sw] = SW[sw]
-        f = M.dual_ip if r0["quantity"] == "Ib" else M.dual_ig2
-        for p, ls in ((dual, "-"), (refit_51, ":")):
-            ax.plot(SW[sw], f(v["Ec1_V"], v["Ec2_V"], v["Ec3_V"], v["Eb_V"], p) * 1e3, ls, color=col, lw=1)
-    ax.set_yscale("log")
-    ax.set_ylim(0.05, 25)
-    ax.set_xlabel(sw)
-    ax.set_ylabel("mA (log)")
-    ax.set_title(g + "\nsolid: refit (#55), dotted: #51 refit; shaded: 0.1-0.6 mA", fontsize=9)
-    ax.grid(alpha=.3, which="both")
-    ax.axhspan(LOW[0] * 1e3, LOW[1] * 1e3, color="0.92", zorder=0)
-    ax.legend(fontsize=6, ncol=2)
-plt.tight_layout()
-os.makedirs(os.path.join(HERE, "plots"), exist_ok=True)      # gitignored, so absent from a fresh checkout
-plt.savefig(os.path.join(HERE, "plots", "fit_comparison.png"), dpi=100)
+def write_results():
+    """results/fit_results.json. Only as a script: an import (tests, ik_g3.py) must not replace the committed file."""
+    with open(os.path.join(HERE, "results", "fit_results.json"), "w") as f:
+        json.dump(res, f, indent=1)
+
+
+def plot():
+    """Diagnostic, not committed. Raytheon graphs on a log current axis. Colour = the family's control voltage
+    (sequential), marker = quantity (o Ib, ^ Ic2, x held out), solid = refit, dotted = before."""
+    fig, axs = plt.subplots(2, 3, figsize=(19, 11))
+    SW = {"Eb_V": np.linspace(1, 400, 300), "Ec1_V": np.linspace(-5, 0, 300), "Ec3_V": np.linspace(-12, 12, 300)}
+    for ax, g in zip(axs.flat, dict.fromkeys(r["graph"] for r in RAY)):
+        rg = [r for r in RAY if r["graph"] == g]
+        sw = max(SW, key=lambda k: len({r[k] for r in rg}))
+        fam = next(k for k in ("Ec2_V", "Ec1_V") if k != sw and len({r[k] for r in rg}) > 1)
+        vals = sorted({r[fam] for r in rg})
+        for c in dict.fromkeys(r["curve"] for r in rg):
+            rc = [r for r in rg if r["curve"] == c]
+            r0 = rc[0]
+            held = r0 in R_SPLIT
+            col = plt.cm.viridis(0.85 * vals.index(r0[fam]) / max(len(vals) - 1, 1))
+            mark = "x" if held else ("o" if r0["quantity"] == "Ib" else "^")
+            ax.plot([r[sw] for r in rc], [r["I_mA"] for r in rc], mark, ms=3, color=col,
+                    label=c + (" (held out)" if held else ""))
+            v = {k: np.full_like(SW[sw], r0[k]) for k in ("Ec1_V", "Ec2_V", "Ec3_V", "Eb_V")}
+            v[sw] = SW[sw]
+            f = M.dual_ip if r0["quantity"] == "Ib" else M.dual_ig2
+            for p, ls in ((dual, "-"), (refit_51, ":")):
+                ax.plot(SW[sw], f(v["Ec1_V"], v["Ec2_V"], v["Ec3_V"], v["Eb_V"], p) * 1e3, ls, color=col, lw=1)
+        ax.set_yscale("log")
+        ax.set_ylim(0.05, 25)
+        ax.set_xlabel(sw)
+        ax.set_ylabel("mA (log)")
+        ax.set_title(g + "\nsolid: refit (#55), dotted: #51 refit; shaded: 0.1-0.6 mA", fontsize=9)
+        ax.grid(alpha=.3, which="both")
+        ax.axhspan(LOW[0] * 1e3, LOW[1] * 1e3, color="0.92", zorder=0)
+        ax.legend(fontsize=6, ncol=2)
+    plt.tight_layout()
+    os.makedirs(os.path.join(HERE, "plots"), exist_ok=True)      # gitignored, so absent from a fresh checkout
+    plt.savefig(os.path.join(HERE, "plots", "fit_comparison.png"), dpi=100)
+
 
 if __name__ == "__main__":
+    write_results()
+    plot()
     print("restarts", {k: v for k, v in restarts55.items() if k != "lowest_cost_by_start"})
     for k in ("dual_control", "refit_51", "refit_25", "before", "ablation_raytheon_relative_residual",
               "sensitivity_p8_weight_0_25"):

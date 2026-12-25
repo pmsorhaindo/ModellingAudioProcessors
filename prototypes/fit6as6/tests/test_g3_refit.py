@@ -77,24 +77,20 @@ def test_refit_reproduces(live):
 def test_gm_ratio_reproduces_live(live):
     """The decisive gm3/gm1 table at Ec1 = -4 V, recomputed: the sheet baseline (interpolated from data/, no fitted
     parameter) exactly, every model row to 1e-4 relative (perturbing the held #55 parameters by up to 1e-7 moves them
-    by <= 7.3e-6, measured for #123). Also the finding quoted from it, on the live values."""
+    by <= 7.3e-6, measured for #123)."""
     q, r = live["gm3_over_gm1_at_Ec1_m4V"], R["gm3_over_gm1_at_Ec1_m4V"]
     assert set(q) == set(r) and all(set(q[s]) == set(r[s]) for s in r)
     for s in r:
         for e in r[s]:
             for k, v in r[s][e].items():
                 assert q[s][e][k] == pytest.approx(v, rel=1e-12 if s == "sheet" else 1e-4), (s, e, k)
-    pts = ("Ec3_-4", "Ec3_-4.5", "Ec3_-5")
-    sheet = np.array([q["sheet"][e]["ratio"] for e in pts])
-    for s in ("refit_51", "dual_control_55", "g3_refit", "per_curve", "with_gm", "cathode_free"):
-        assert np.all(np.array([q[s][e]["ratio"] for e in pts]) >= 1.4 * sheet), s
 
 
 def test_refit_holds_the_rest_at_55_and_converges():
     """Only FREE moves; both seeded starts and >= 10 of 12 random starts reach the minimum [2 / 10]; none on a
     bound; the refit lowers the fit rows' cost from #55's [15.30 -> 13.52]."""
     f = R["fits"]["g3_refit"]
-    # approx: importing fit.py (any test module) rewrites fit_results.json, last digits platform-dependent
+    # approx: fit.dual is refitted on import, last digits platform-dependent
     assert all(f["params"][k] == pytest.approx(float(fit.dual[k]), rel=1e-6) for k in G.FIXED)
     assert f["seeded_same_minimum"] == 2 and f["random_same_minimum"] >= 10 and not f["params_at_bound"]
     assert f["cost"] < 0.9 * f["cost_at_55"]

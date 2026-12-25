@@ -231,8 +231,7 @@ def test_validate_reproduced(quality):
         _REF.update(json.load(open(os.path.join(ROOT, "dk", "results.json"))))
     r = VC.run(quality, exe=exe)
     d = VC.compare(r, _REF[quality])
-    assert VC.check(d) == [], d
-    assert all(r["pass_vs_dz"].values())
+    assert VC.check(d) == [], d                      # includes every pass_vs_dz criterion
 
 
 BENCH_KEYS = {"name", "quality", "os", "math", "level_v", "block", "instances", "ns_per_sample", "ns_min", "ns_max",
