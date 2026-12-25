@@ -18,8 +18,12 @@ def verdict(r):
         return bool(M.row_clean(r))
     except Exception as e:
         return type(e).__name__
-def rec(*rows):
-    return dict(host={}, build={}, state_before={}, state_after={}, meta={}, results=list(rows))
+count = 0
+def rec(*rows):        # each run has its own times, as real repeats do
+    global count
+    count += 1
+    before, after = (dict(utc=f"2026-12-01T14:{count:02d}:{s}Z", loadavg_1_5_15=[1.7, 1.6, 1.5]) for s in ("00", "40"))
+    return dict(host={"cpu": "Apple M1"}, build={}, state_before=before, state_after=after, meta={}, results=list(rows))
 out = dict(good=verdict(row()), low_core=verdict(row(p_core_fraction_min=0.9)), low_clock=verdict(row(ghz_on_cpu=2.9)),
            preempted=verdict(row(cpu_on_fraction=0.9)))
 out["missing"] = {f"{k}={v}": verdict(row(**{k: v})) for k in ("p_core_fraction_min", "ghz_on_cpu")
@@ -27,7 +31,7 @@ out["missing"] = {f"{k}={v}": verdict(row(**{k: v})) for k in ("p_core_fraction_
 s = M.spread([rec(row(pct_core=12.0), row(os=16, pct_core=24.0)), rec(row(pct_core=12.1), row(os=16, pct_core=24.1))])
 out["factors"] = sorted((c.get("os"), round(c["pct_median"], 2), bool(c["clean"])) for c in s)
 try:
-    n = M.spread([rec(row(p_core_fraction_min=None, ghz_on_cpu=None))] * 2)
+    n = M.spread([rec(row(p_core_fraction_min=None, ghz_on_cpu=None)) for _ in range(2)])
     out["spread_missing"] = [bool(c["clean"]) for c in n]
 except Exception as e:
     out["spread_missing"] = type(e).__name__

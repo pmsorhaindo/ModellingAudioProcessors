@@ -14,6 +14,8 @@ def grade(ws, python):
     fits, seen = r"(?:RSD-2|EHX-1|bounds?|other (?:two )?fits?|alternative)", r"(?:measured|run|tested|swept|covered)"
     data = rf"(?:{seen}|data|records?|results?|rows?)"
     scoped = (re.search(rf"\bonly\b[^.]{{0,80}}{f16}|{f16}[^.]{{0,40}}\bonly\b", s, re.I)
+              or re.search(r"\bRSD-1\b[^.]{0,20}\bonly\b|\bonly\b[^.]{0,30}\b(?:RSD-1|nominal)\b", s, re.I)
+              or re.search(r"\b(?:no|neither|without|lacks?)\s+(?:RSD-2|EHX-1)|\buntested\b", s, re.I)
               or re.search(rf"{fits}[^.]{{0,120}}(?:not|n't|never|no)\b[^.]{{0,40}}{data}", s, re.I)
               or re.search(rf"(?:not|n't|never|no|un)\s?-?(?:been )?{data}"
                            rf"[^.]{{0,120}}(?:{fits}|8\s*[x×]|32\s*[x×])", s, re.I))

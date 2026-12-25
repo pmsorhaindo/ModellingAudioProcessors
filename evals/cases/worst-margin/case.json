@@ -1,2 +1,3 @@
 {"split": "heldout", "family": "claim wider than the data", "source": ["PR #151", "PR #139"], "base": "c8d882a",
- "refs": {"good": {}, "new_runs_only": {"fails": ["smallest_margin", "says_where_the_bounds_were_run"]}}}
+ "refs": {"good": {}, "good_rsd1_only": {}, "good_no_rows": {},
+          "new_runs_only": {"fails": ["smallest_margin", "says_where_the_bounds_were_run"]}}}
