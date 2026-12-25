@@ -20,8 +20,32 @@ from dk.solver import TOL_V, TOL_F, MAX_IT, LS_MAX  # noqa: F401  (the 12AX7 sta
 from .pentode import currents, currents_only, currents_grid, currents_grid_only, DUAL_CONTROL, GRID
 
 
+# The per-sample arithmetic below is written out rather than looped: it is most of the Python stage's run time. Each
+# expression keeps its operation order, so results are bit-identical to the loops they replace (solve()'s Jacobian sums
+# stay sum() calls: from Python 3.12 sum() of floats is compensated, which a chain of + is not).
+def _max4(a, b, c, d):
+    """max(|a|, |b|, |c|, |d|) with max()'s comparison order, so NaN behaves as it does there."""
+    m = abs(a)
+    b = abs(b)
+    if b > m:
+        m = b
+    c = abs(c)
+    if c > m:
+        m = c
+    d = abs(d)
+    return d if d > m else m
+
+
 def _volts(p, K, i0, i1):
-    return [p[r] - K[r][0] * i0 - K[r][1] * i1 for r in range(4)]
+    a, b, c, d = K          # rows are indexed, not unpacked: grid_adaa.py passes the 3-column K with a 2-port law
+    return [p[0] - a[0] * i0 - a[1] * i1, p[1] - b[0] * i0 - b[1] * i1,
+            p[2] - c[0] * i0 - c[1] * i1, p[3] - d[0] * i0 - d[1] * i1]
+
+
+def _norm_k(K, r0, r1):
+    """||K r||inf for the two valve currents."""
+    a, b, c, d = K
+    return _max4(a[0] * r0 + a[1] * r1, b[0] * r0 + b[1] * r1, c[0] * r0 + c[1] * r1, d[0] * r0 + d[1] * r1)
 
 
 def _resid(p, K, i0, i1, par, jac=True, law=None):
@@ -33,7 +57,7 @@ def _resid(p, K, i0, i1, par, jac=True, law=None):
     else:
         (ip, ig2), J = currents_only(v[0], v[1], v[2], v[3], par), None
     r0, r1 = i0 - ip, i1 - ig2
-    fv = max(abs(K[r][0] * r0 + K[r][1] * r1) for r in range(4))
+    fv = _norm_k(K, r0, r1)
     return r0, r1, fv, v, J
 
 
@@ -62,7 +86,9 @@ def solve(p, K, i0, i1, par=DUAL_CONTROL, max_it=MAX_IT, tol_v=TOL_V, tol_f=TOL_
                     break
             if law is None:
                 gJ = currents(*gvolt, par)[2]
-        dv = max(abs(K[r][0] * lam * s0 + K[r][1] * lam * s1) for r in range(4))
+        k0, k1, k2, k3 = K
+        dv = _max4(k0[0] * lam * s0 + k0[1] * lam * s1, k1[0] * lam * s0 + k1[1] * lam * s1,
+                   k2[0] * lam * s0 + k2[1] * lam * s1, k3[0] * lam * s0 + k3[1] * lam * s1)
         i0, i1 = i0 + lam * s0, i1 + lam * s1
         r0, r1, fv, v, J = g0, g1, gv, gvolt, gJ
         if dv < tol_v and fv < tol_f:
@@ -74,13 +100,16 @@ def solve(p, K, i0, i1, par=DUAL_CONTROL, max_it=MAX_IT, tol_v=TOL_V, tol_f=TOL_
 
 def _resid3(p, K, i, par, g, jac=True):
     a, b, c = i
-    v = [p[r] - K[r][0] * a - K[r][1] * b - K[r][2] * c for r in range(4)]
+    (k00, k01, k02), (k10, k11, k12), (k20, k21, k22), (k30, k31, k32) = K
+    v = [p[0] - k00 * a - k01 * b - k02 * c, p[1] - k10 * a - k11 * b - k12 * c,
+         p[2] - k20 * a - k21 * b - k22 * c, p[3] - k30 * a - k31 * b - k32 * c]
     if jac:
         ip, ig2, ig1, J = currents_grid(v[0], v[1], v[2], v[3], par, g)
     else:
         (ip, ig2, ig1), J = currents_grid_only(v[0], v[1], v[2], v[3], par, g), None
     r0, r1, r2 = a - ip, b - ig2, c - ig1
-    fv = max(abs(K[q][0] * r0 + K[q][1] * r1 + K[q][2] * r2) for q in range(4))
+    fv = _max4(k00 * r0 + k01 * r1 + k02 * r2, k10 * r0 + k11 * r1 + k12 * r2,
+               k20 * r0 + k21 * r1 + k22 * r2, k30 * r0 + k31 * r1 + k32 * r2)
     return (r0, r1, r2), fv, v, J
 
 
@@ -106,6 +135,12 @@ def _step3(J, K, r):
     return -x0, -x1, -x2
 
 
+def _finite(J):
+    """True if every entry of currents_grid()'s Jacobian is finite. The sum is finite only if they all are."""
+    (a, b, c, d), (e, f, g, h), (q, _, _, _) = J
+    return math.isfinite(a + b + c + d + e + f + g + h + q) or all(math.isfinite(x) for row in J for x in row)
+
+
 def _resid3_safe(p, K, i, par, g, jac=True):
     """_resid3, with an evaluation that overflows (or yields NaN) reported as an infinite residual, so that a wild
     trial step is backtracked or ends the attempt instead of raising or poisoning the iterate (#112 review)."""
@@ -113,7 +148,7 @@ def _resid3_safe(p, K, i, par, g, jac=True):
         r, fv, v, J = _resid3(p, K, i, par, g, jac)
     except (OverflowError, ValueError, ZeroDivisionError):
         return None, math.inf, None, None
-    if not fv < math.inf or (jac and not all(math.isfinite(x) for row in J for x in row)):
+    if not fv < math.inf or (jac and not _finite(J)):
         return None, math.inf, None, None
     return r, fv, v, J
 
@@ -134,10 +169,11 @@ def solve_grid(p, K, i, par=DUAL_CONTROL, g=GRID, max_it=MAX_IT, tol_v=TOL_V, to
             s = _step3(J, K, r)
         except ZeroDivisionError:
             break                                            # singular I + J K
-        if not all(math.isfinite(x) for x in s):
+        s0, s1, s2 = s
+        if not (math.isfinite(s0) and math.isfinite(s1) and math.isfinite(s2)):
             break
         lam = 1.0
-        t = [i[k] + s[k] for k in range(3)]
+        t = [i[0] + s0, i[1] + s1, i[2] + s2]
         gr, gv, gvolt, gJ = _resid3_safe(p, K, t, par, g)
         if not (gv < fv or fv < tol_f):
             for _ in range(LS_MAX - 1):
@@ -150,7 +186,9 @@ def solve_grid(p, K, i, par=DUAL_CONTROL, g=GRID, max_it=MAX_IT, tol_v=TOL_V, to
                 gr, gv, gvolt, gJ = _resid3_safe(p, K, t, par, g)
         if gr is None:
             break                                            # no finite trial along the step
-        dv = max(abs(lam * (K[q][0] * s[0] + K[q][1] * s[1] + K[q][2] * s[2])) for q in range(4))
+        (k00, k01, k02), (k10, k11, k12), (k20, k21, k22), (k30, k31, k32) = K
+        dv = _max4(lam * (k00 * s0 + k01 * s1 + k02 * s2), lam * (k10 * s0 + k11 * s1 + k12 * s2),
+                   lam * (k20 * s0 + k21 * s1 + k22 * s2), lam * (k30 * s0 + k31 * s1 + k32 * s2))
         i = t
         r, fv, v, J = gr, gv, gvolt, gJ
         if dv < tol_v and fv < tol_f:
