@@ -693,7 +693,9 @@ Supported-mode k140 checkpoints at every factor (no-grid cases; dBc, filter off;
 > 29 tones including 19957 / 19977 / 19997 Hz, measured on the C++ core, which reads the same as this stage to 1.1e-5
 > dB). Its baselines equal the C++ core's CI-window readings to ≤ 0.01 dB. Each limit also counts its tones'
 > CI-window readings, because with k140 at 2 V the 0.1 s window's floor (−149.6 dBc) lies above the 1 s worst
-> (−162.9 dBc). The table below is #113's shipped-FIR record.
+> (−162.9 dBc). The table below is #113's shipped-FIR record. CI tones closer than 50 Hz to a higher one are left out
+> (`MIN_SPACING_HZ`): in the CI window they are the same 10 Hz bin or the next one and read at most 0.07 dB apart. That
+> leaves 12 points at 48 kHz and 15 at 44.1 kHz; the limits and the kept baselines are unchanged.
 
 The guard measures the production default stage (grid current). Per rate the keys are each setting × drive's worst
 supported case, and at standard / 8 V also the other mode's worst, so each mode keeps a key. Each key's limit is the
@@ -1723,8 +1725,8 @@ grid current), but it is the largest aliasing of any supported 6AS6 setting. At 
 onset and the internal aliasing passes the gate (−109.7 / −87.5 dBc). **That, not the law, ends T's envelope at
 0.5 mA** (`test_t_above_its_grid_envelope_fails_the_quality_gate`). hq (16×) would lower the internal part; it is not
 measured here, and the gate is defined at standard. The repo has no audibility criterion (#96), and this does not
-invent one. Regression baselines: `aliasing.LIMIT_DBC_GRID` (worst + 3 dB). CI re-measures P1 0.45 / 0.6 mA at 8 V and
-T 0.5 mA at 2 and 8 V (`CI_CASES_GRID`). Every grid sweep record carries Newton's unconverged count: zero everywhere.
+invent one. Regression baselines: `aliasing.LIMIT_DBC_GRID` (worst + 3 dB). CI re-measures P1 0.6 mA and T 0.5 mA on
+the k140 resampler (`aliasing_guard.py`), and every supported setting on the C++ core (`cpp/aliasing_6as6.py`). Every grid sweep record carries Newton's unconverged count: zero everywhere.
 
 ## Grid-current bounds (#131, part a; every grid-current number here is estimated, unvalidated)
 **Question:** #112's grid law borrows its shape (ξ, Cg) and, by a perveance scaling, its strength (Gg) from one

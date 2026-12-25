@@ -1,6 +1,6 @@
 {
  "format_version": 2,
- "reason": "#134: the 6AS6 stage default is k140; limits and tones from the k140 grid and the CI window (aliasing_guard_k140.json), design in every key",
+ "reason": "#134: the 6AS6 stage default is k140; limits and tones from the k140 grid and the CI window (aliasing_guard_k140.json), design in every key; tones within 50 Hz of a higher one dropped, values unchanged",
  "updated": "2026-11-22",
  "git_rev": "3c434a2",
  "tolerance_db": 1.5,
@@ -14,8 +14,7 @@
   "tones": {
    "T/0.5mA/4x/k140/2V": [
     19637,
-    19831,
-    19837
+    19831
    ],
    "T/0.5mA/4x/k140/8V": [
     19637,
@@ -24,7 +23,6 @@
    ],
    "P1/0.6mA/standard/k140/2V": [
     19997,
-    19987,
     19831
    ],
    "T/0.5mA/standard/k140/8V": [
@@ -34,18 +32,14 @@
    ],
    "P1/0.6mA/standard/k140/8V": [
     19037,
-    19997,
-    19987
+    19997
    ],
    "P1/0.6mA/hq/k140/2V": [
     19997,
-    19987,
     19831
    ],
    "T/0.5mA/hq/k140/8V": [
-    19997,
-    19987,
-    19977
+    19997
    ]
   },
   "settle_s": 1.25,
@@ -63,10 +57,6 @@
      "total_dbc": -149.54063454719457,
      "f_hz": 20000.0
     },
-    "19987": {
-     "total_dbc": -149.56919382148894,
-     "f_hz": 19990.0
-    },
     "19831": {
      "total_dbc": -149.60350026136595,
      "f_hz": 19830.0
@@ -78,14 +68,6 @@
     "19997": {
      "total_dbc": -80.35596872550128,
      "f_hz": 20000.0
-    },
-    "19987": {
-     "total_dbc": -80.38016466768333,
-     "f_hz": 19990.0
-    },
-    "19977": {
-     "total_dbc": -80.40437300072007,
-     "f_hz": 19980.0
     }
    }
   },
@@ -94,10 +76,6 @@
     "19997": {
      "total_dbc": -149.54092635803758,
      "f_hz": 20000.0
-    },
-    "19987": {
-     "total_dbc": -149.56948405863895,
-     "f_hz": 19990.0
     },
     "19831": {
      "total_dbc": -149.60377933105949,
@@ -130,10 +108,6 @@
     "19997": {
      "total_dbc": -90.99090112130807,
      "f_hz": 20000.0
-    },
-    "19987": {
-     "total_dbc": -91.05509430178147,
-     "f_hz": 19990.0
     }
    }
   },
@@ -146,10 +120,6 @@
     "19831": {
      "total_dbc": -100.79919249291642,
      "f_hz": 19830.0
-    },
-    "19837": {
-     "total_dbc": -100.7993588461151,
-     "f_hz": 19840.0
     }
    }
   },

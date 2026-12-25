@@ -304,7 +304,7 @@ at 48 kHz and 13.1 dB at 44.1 kHz (T 0.5 mA, 8 V, standard). To update a baselin
 **The Python guard** (`dk6as6/aliasing_guard.py`, CI jobs `aliasing (6as6, <rate> Hz)`, from #113) measures the Python
 stage with k140 too since #134, at #113's keys (7 per rate, including P1 0.6 mA at 2 V, standard and hq, at 44.1 kHz,
 where the shipped FIR failed the gate), in the 0.1 s CI window. Its limits keep #113's rule (the worst over the full
-grid + 3 dB, the highest ≤ 3 tones within 3 dB of it). The k140 grid at those keys (#113's grid and scan plus 19957 /
+grid + 3 dB, the highest ≤ 3 tones within 3 dB of it, at least 50 Hz apart). The k140 grid at those keys (#113's grid and scan plus 19957 /
 19977 / 19997 Hz, 29 tones, 1 s windows) is measured on this core (`python -m cpp.aliasing_6as6 guardgrid` →
 `dk6as6/aliasing_guard_k140.json`), because a Python 1 s full grid costs hours per rate. The Python baselines equal this
 core's CI-window readings at the same points to ≤ 0.01 dB (`test_committed_baseline_equals_the_cpp_core_in_the_ci_window`).

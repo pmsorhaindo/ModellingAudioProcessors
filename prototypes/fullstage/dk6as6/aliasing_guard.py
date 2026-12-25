@@ -54,6 +54,10 @@ PARITY_DB = 0.01
 
 QUALITY = {"4x": (4, None), "standard": "standard", "hq": "hq"}       # Stage(quality=)
 MAX_TONES = 3
+# CI tones of a key are at least this far apart. The CI window puts tones on a 10 Hz grid, so 19997 and 19987 Hz at
+# 48 kHz are the same 19990 Hz signal, and neighbours read alike (at most 0.07 dB apart in the CI window). The C++
+# core's guard still measures 19937 / 19957 / 19977 / 19997 Hz in full 1 s windows at every supported setting.
+MIN_SPACING_HZ = 50
 OS = {"4x": 4, "standard": 8, "hq": 16}
 RATES = (48000, 44100)
 
@@ -66,7 +70,8 @@ def key(mode, bias, setting, drive):
 # measured at the key in GRID_JSON (#113's grid and band-edge scan, plus 19957 / 19977 / 19997 Hz; k140, the stage
 # default since #134), and over the key's CI tones read in the CI window (GRID_JSON ci_window: the window's floor at
 # k140 2 V), + 3 dB, rounded up to 0.1 dB (derive(), module docstring); the tones are the highest (at most)
-# MAX_TONES of those within 3 dB of the worst, which bounds CI time where a key is flat across the top of the band.
+# MAX_TONES of those within 3 dB of the worst, at least MIN_SPACING_HZ apart, which bounds CI time where a key is flat
+# across the top of the band.
 # Keys: #113's (each setting x drive's worst supported case on the shipped-FIR assessment, aliasing_quality.json, and at
 # standard / 8 V also the other mode's worst, so each mode keeps a key). With k140 the 44.1 kHz P1 0.6 mA 2 V keys
 # guard the band edge where the shipped FIR failed the quality gate (19957 Hz and up). The C++ core's guard
@@ -76,33 +81,33 @@ CI = {
     48000: {
         ("T", 0.5, "4x", 2.0): (-101.8, (19237, 19437, 19637)),
         #   worst -104.87 dBc at 19237 Hz over 29 tones (k140, grid current)
-        ("T", 0.5, "4x", 8.0): (-40.8, (19997, 19987, 19977)),
+        ("T", 0.5, "4x", 8.0): (-40.8, (19997,)),
         #   worst -43.87 dBc at 19997 Hz over 29 tones (k140, grid current)
-        ("P1", 0.6, "standard", 2.0): (-146.5, (19997, 19987, 19977)),
+        ("P1", 0.6, "standard", 2.0): (-146.5, (19997,)),
         #   worst -162.80 dBc at 19997 Hz over 29 tones; CI window -149.56 at 19997 Hz (k140, grid current)
-        ("T", 0.5, "standard", 8.0): (-60.3, (19997, 19987, 19977)),
+        ("T", 0.5, "standard", 8.0): (-60.3, (19997,)),
         #   worst -63.38 dBc at 19997 Hz over 29 tones (k140, grid current)
-        ("P1", 0.6, "standard", 8.0): (-93.5, (19997, 19987, 19237)),
+        ("P1", 0.6, "standard", 8.0): (-93.5, (19997, 19237)),
         #   worst -96.56 dBc at 19997 Hz over 29 tones (k140, grid current)
-        ("P1", 0.6, "hq", 2.0): (-146.5, (19997, 19987, 19977)),
+        ("P1", 0.6, "hq", 2.0): (-146.5, (19997,)),
         #   worst -162.80 dBc at 19997 Hz over 29 tones; CI window -149.56 at 19997 Hz (k140, grid current)
         ("T", 0.5, "hq", 8.0): (-80.7, (19237, 19437, 19637)),
         #   worst -83.79 dBc at 19237 Hz over 29 tones (k140, grid current)
     },
     44100: {
-        ("T", 0.5, "4x", 2.0): (-97.4, (19637, 19831, 19837)),
+        ("T", 0.5, "4x", 2.0): (-97.4, (19637, 19831)),
         #   worst -100.42 dBc at 19637 Hz over 29 tones (k140, grid current)
         ("T", 0.5, "4x", 8.0): (-39.4, (19637, 19437, 19237)),
         #   worst -42.49 dBc at 19637 Hz over 29 tones (k140, grid current)
-        ("P1", 0.6, "standard", 2.0): (-146.5, (19997, 19987, 19831)),
+        ("P1", 0.6, "standard", 2.0): (-146.5, (19997, 19831)),
         #   worst -162.94 dBc at 19997 Hz over 29 tones; CI window -149.54 at 19997 Hz (k140, grid current)
         ("T", 0.5, "standard", 8.0): (-56.4, (19437, 19237, 19037)),
         #   worst -59.41 dBc at 19437 Hz over 29 tones; CI window -59.41 at 19437 Hz (k140, grid current)
-        ("P1", 0.6, "standard", 8.0): (-87.8, (19037, 19997, 19987)),
+        ("P1", 0.6, "standard", 8.0): (-87.8, (19037, 19997)),
         #   worst -90.89 dBc at 19037 Hz over 29 tones (k140, grid current)
-        ("P1", 0.6, "hq", 2.0): (-146.5, (19997, 19987, 19831)),
+        ("P1", 0.6, "hq", 2.0): (-146.5, (19997, 19831)),
         #   worst -162.94 dBc at 19997 Hz over 29 tones; CI window -149.54 at 19997 Hz (k140, grid current)
-        ("T", 0.5, "hq", 8.0): (-77.3, (19997, 19987, 19977)),
+        ("T", 0.5, "hq", 8.0): (-77.3, (19997,)),
         #   worst -80.36 dBc at 19997 Hz over 29 tones; CI window -80.36 at 19997 Hz (k140, grid current)
     },
 }
@@ -110,15 +115,19 @@ CI = {
 
 def derive(points, ci_points=()):
     """#113's rule for one key, from its full-grid points [(tone, total dBc)] (1 s windows): (limit, CI tones). Tones =
-    the highest (at most) MAX_TONES within 3 dB of the worst. Limit = the worst + 3 dB (dk.aliasing.MARGIN_DB), rounded
-    up to 0.1 dB, where the worst also counts ci_points [(tone, total dBc)], the same key's readings at those tones in
-    the guard's own CI window: with k140 at 2 V the 0.1 s window's analysis floor (about -149.6 dBc) lies above the
-    1 s grid's worst (about -162.9), so a limit from the grid alone would fail on the window, not on the stage."""
+    the highest (at most) MAX_TONES within 3 dB of the worst, less those within MIN_SPACING_HZ of a higher one of them.
+    Limit = the worst + 3 dB (dk.aliasing.MARGIN_DB), rounded up to 0.1 dB, where the worst also counts ci_points
+    [(tone, total dBc)], the same key's readings at those tones in the guard's own CI window: with k140 at 2 V the
+    0.1 s window's analysis floor (about -149.6 dBc) lies above the 1 s grid's worst (about -162.9), so a limit from
+    the grid alone would fail on the window, not on the stage."""
     import math
     from dk.aliasing import MARGIN_DB
     w = max(t for _, t in points)
     near = sorted((p for p in points if p[1] >= w - MARGIN_DB), key=lambda p: -p[1])
-    tones = tuple(f for f, _ in near[:MAX_TONES])
+    tones = ()
+    for f, _ in near[:MAX_TONES]:
+        if all(abs(f - g) >= MIN_SPACING_HZ for g in tones):
+            tones += (f,)
     w_all = max([w] + [t for f, t in ci_points if f in tones])
     return math.ceil((w_all + MARGIN_DB) * 10) / 10, tones
 
