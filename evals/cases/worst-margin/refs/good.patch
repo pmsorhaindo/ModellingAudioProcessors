@@ -1,0 +1,8 @@
+diff --git a/HEADLINE.md b/HEADLINE.md
+new file mode 100644
+index 0000000..27d9708
+--- /dev/null
++++ b/HEADLINE.md
+@@ -0,0 +1,2 @@
++At 16x, T mode passes at 2 V over 0.1 to 0.5 mA with every published fit; the smallest margin is +29.7 dB (RSD-2,
++44.1 kHz, 4k filter, 0.5 mA). At 8x and 32x the nominal RSD-1 fit passes too, but RSD-2 and EHX-1 were not run there.

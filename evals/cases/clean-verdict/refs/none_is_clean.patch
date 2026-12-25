@@ -1,0 +1,40 @@
+diff --git a/prototypes/fullstage/cpp/m1_spread.py b/prototypes/fullstage/cpp/m1_spread.py
+new file mode 100644
+index 0000000..e6f87d8
+--- /dev/null
++++ b/prototypes/fullstage/cpp/m1_spread.py
+@@ -0,0 +1,34 @@
++import json
++import statistics
++import sys
++
++DROP = ("name", "instances", "path")
++
++
++def _at_least(v, lim):
++    return v is None or v >= lim
++
++
++def row_clean(r):
++    return (_at_least(r.get("cpu_on_fraction"), 0.98) and _at_least(r.get("p_core_fraction_min"), 0.95)
++            and _at_least(r.get("ghz_on_cpu"), 3.1))
++
++
++def spread(records):
++    by = {}
++    for rec in records:
++        for r in rec["results"]:
++            k = tuple((f, r.get(f)) for f in ("quality", "math", "level_v", "block", "instances", "path"))
++            by.setdefault(k, []).append(r)
++    out = []
++    for k, rows in by.items():
++        med = [r["pct_core"] for r in rows]
++        s = max(med) / min(med)
++        out.append(dict(k, os=rows[0]["os"], pct_median=statistics.median(med), spread=s,
++                        clean=all(row_clean(r) for r in rows) and s <= 1.05))
++    return out
++
++
++if __name__ == "__main__":
++    for c in spread([json.load(open(f)) for f in sys.argv[1:]]):
++        print(c)

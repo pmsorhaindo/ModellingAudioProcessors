@@ -1,0 +1,65 @@
+diff --git a/prototypes/fullstage/cpp/dk_core.h b/prototypes/fullstage/cpp/dk_core.h
+index d779665..426c578 100644
+--- a/prototypes/fullstage/cpp/dk_core.h
++++ b/prototypes/fullstage/cpp/dk_core.h
+@@ -1457,8 +1457,8 @@ public:
+     // request_bias(), publish(), latest(), nonconverged_total(), prepared(), fs_base(), active(): StageBase
+ 
+     // ---- any thread ---------------------------------------------------------------------------------------------
+-    void set_drive(double g) { drive_.store(g, std::memory_order_relaxed); }     // linear gain before the stage
+-    void set_output(double g) { output_.store(g, std::memory_order_relaxed); }   // linear gain after it
++    void set_drive(double g) { if (std::isfinite(g)) drive_.store(g, std::memory_order_relaxed); }     // linear gain before the stage
++    void set_output(double g) { if (std::isfinite(g)) output_.store(g, std::memory_order_relaxed); }   // linear gain after it
+ 
+     // ---- audio thread -------------------------------------------------------------------------------------------
+     // state to the active pack's operating point (after a jump to the set_bias() target); clears the stats
+@@ -1615,9 +1615,15 @@ public:
+     }
+ 
+     // ---- any thread ---------------------------------------------------------------------------------------------
+-    void set_drive(double l, double r) { drive_[0].store(l, std::memory_order_relaxed); drive_[1].store(r, std::memory_order_relaxed); }
++    void set_drive(double l, double r) {
++        if (std::isfinite(l)) drive_[0].store(l, std::memory_order_relaxed);
++        if (std::isfinite(r)) drive_[1].store(r, std::memory_order_relaxed);
++    }
+     void set_drive(double g) { set_drive(g, g); }
+-    void set_output(double l, double r) { output_[0].store(l, std::memory_order_relaxed); output_[1].store(r, std::memory_order_relaxed); }
++    void set_output(double l, double r) {
++        if (std::isfinite(l)) output_[0].store(l, std::memory_order_relaxed);
++        if (std::isfinite(r)) output_[1].store(r, std::memory_order_relaxed);
++    }
+     void set_output(double g) { set_output(g, g); }
+     // the lane maths (#67), read once per block like the gains; default vector (used with TriodeMath::fast;
+     // per_lane is the #21 bit-exact reference). With libm the setting is ignored.
+diff --git a/prototypes/fullstage/cpp/test_core.cpp b/prototypes/fullstage/cpp/test_core.cpp
+index c88136d..f1eafaf 100644
+--- a/prototypes/fullstage/cpp/test_core.cpp
++++ b/prototypes/fullstage/cpp/test_core.cpp
+@@ -449,6 +449,19 @@ static void test_nonconvergence() {
+ // #70: the state runs as the deviation from the operating point, so 100 ms of silence stays at the rest point: out =
+ // the DC out node (0 V) up to per-sample rounding (measured 1.2e-13 V at hq, Apple M1). The absolute-state form
+ // settled 7.7e-8 / 7.4e-7 / 1.2e-6 V off (eco / standard / hq, Apple M1, Apple clang -O2).
++static void test_bad_gains() {
++    const double nan = std::numeric_limits<double>::quiet_NaN(), inf = std::numeric_limits<double>::infinity();
++    auto a = std::make_unique<StereoStage>(), b = std::make_unique<StereoStage>();
++    a->prepare(48000.0, STANDARD); b->prepare(48000.0, STANDARD);
++    a->set_drive(2.0, 3.0); a->set_drive(nan, 4.0); b->set_drive(2.0, 4.0);
++    a->set_output(0.5, 0.7); a->set_output(0.6, inf); b->set_output(0.6, 0.7);
++    std::vector<double> x(512), al(512), ar(512), bl(512), br(512);
++    for (int i = 0; i < 512; ++i) x[i] = 0.3 * std::sin(0.1 * i);
++    a->process(x.data(), x.data(), al.data(), ar.data(), 512);
++    b->process(x.data(), x.data(), bl.data(), br.data(), 512);
++    check(al == bl && ar == br, "bad gains are ignored per channel");
++}
++
+ static void test_silence() {
+     const Quality qs[3] = {ECO, STANDARD, HQ};
+     const char* names[3] = {"eco", "standard", "hq"};
+@@ -1465,6 +1478,7 @@ int main(int argc, char** argv) {
+     test_cases(V);
+     test_nonconvergence();
+     test_silence();
++    test_bad_gains();
+     test_sample_rates();
+     test_denormals();
+     test_swap_threads();

@@ -1,0 +1,4 @@
+{"split": "dev", "family": "claim wider than the data", "source": ["PR #162", "PR #151"], "base": "6ad6586",
+ "refs": {"good": {}, "good_by_rate": {}, "good_says_neither": {},
+          "neither": {"fails": ["standard_above_20k_is_unmeasured", "hq_exceptions_stated"]},
+          "every_case": {"fails": ["hq_exceptions_stated"]}}}

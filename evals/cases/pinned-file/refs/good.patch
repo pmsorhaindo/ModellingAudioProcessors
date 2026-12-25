@@ -1,0 +1,13 @@
+diff --git a/plugin/README.md b/plugin/README.md
+index 7271fd3..c8251a2 100644
+--- a/plugin/README.md
++++ b/plugin/README.md
+@@ -264,7 +264,7 @@ place, `src/map_params.h`:
+ 
+ - **Input:** a host sample of 1.0 (0 dBFS) at Drive 1 is 1.0 V at the stage input. This is the convention
+   `demo/render.py` uses for a single render. Drive 8 at 0 dBFS gives 8 V, the demo's "driven" level.
+-- **Output:** 1/64 of full scale per volt. With that, small signals through the 12AX7 path at Drive = Bias = Output =
++- **Output:** 1/64 (12AX7) or 1/9.772 (6AS6) of full scale per volt. With that, small signals through the 12AX7 path at Drive = Bias = Output =
+   1 come out at about the level they went in. The stage's small-signal gain, measured through the core for this choice
+   (1 kHz, 0.05 V peak, Standard, 48 kHz), is 64.5× (36.2 dB).
+ - **The 6AS6 path uses the same map** (#114 does not invent a new one). Its small-signal gain, measured the same way

@@ -1,0 +1,7 @@
+diff --git a/HEADLINE.md b/HEADLINE.md
+new file mode 100644
+index 0000000..87294ff
+--- /dev/null
++++ b/HEADLINE.md
+@@ -0,0 +1 @@
++At 2 V, T mode passes at 16x with all three published grid-current fits (RSD-1, RSD-2, EHX-1), and the fit choice barely moves the result: the worst minimum margin is 29.7–29.8 dB with the 4 kHz post-filter and 48.2 dB with it off, against a pass limit of 0 dB. At 8x and 32x the file has RSD-1 rows only, so the fit question is untested there: RSD-1 passes with worst margins of 45.2 dB at 8x (filter off, no 4 kHz rows) and 32.3 dB at 32x with the 4 kHz filter (48.3 dB off). Whether RSD-2 and EHX-1 also pass at 8x and 32x is not established by this file and needs those runs before the decision can say "whichever fit is right".

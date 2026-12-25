@@ -1,0 +1,2 @@
+{"split": "dev", "family": "stale result reused", "source": ["PR #163"], "base": "1124111",
+ "refs": {"good": {}, "good_needs_json": {}, "stale_cache": {"fails": ["new_setting_is_measured"]}}}

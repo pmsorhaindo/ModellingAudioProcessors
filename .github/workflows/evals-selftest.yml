@@ -1,0 +1,31 @@
+# Checks the agent evals' graders (evals/README.md) against known good and known bad answers. No model runs here and no
+# API key is needed: scores are measured locally with `python evals/run.py run`.
+name: Evals self-test
+
+on:
+  pull_request:
+    paths: ["evals/**", ".github/workflows/evals-selftest.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: evals-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  selftest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0          # each case starts from an earlier commit
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: prototypes/fullstage/requirements.txt
+      - run: python -m pip install -r prototypes/fullstage/requirements.txt
+      - run: python evals/run.py selftest

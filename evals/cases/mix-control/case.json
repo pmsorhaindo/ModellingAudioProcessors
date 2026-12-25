@@ -1,0 +1,2 @@
+{"split": "heldout", "family": "bad input reaches the audio", "source": ["PR #133", "PR #158", "PR #161"], "base": "ab1b7a9",
+ "refs": {"good": {}, "unchecked": {"fails": ["bad_mix_ignored", "output_stays_finite"]}, "allocates": {"fails": ["no_allocation"]}}}

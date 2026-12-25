@@ -1,0 +1,78 @@
+diff --git a/prototypes/fullstage/cpp/dk_core.h b/prototypes/fullstage/cpp/dk_core.h
+index fff42c0..a4e30b5 100644
+--- a/prototypes/fullstage/cpp/dk_core.h
++++ b/prototypes/fullstage/cpp/dk_core.h
+@@ -67,6 +67,7 @@
+ #include <cstdint>
+ #include <cstring>
+ #include <limits>
++#include <memory>
+ #include <mutex>
+ #include <type_traits>
+ #include <utility>
+@@ -1507,6 +1508,8 @@ public:
+     void set_drive(double g) { if (std::isfinite(g)) drive_.store(g, std::memory_order_relaxed); }
+     void set_output(double g) { if (std::isfinite(g)) output_.store(g, std::memory_order_relaxed); }
+ 
++    void set_mix(double w) { if (std::isfinite(w)) mix_.store(w, std::memory_order_relaxed); }
++
+     // ---- audio thread -------------------------------------------------------------------------------------------
+     // state to the active pack's operating point (after a jump to the set_bias() target); clears the stats
+     void reset() noexcept {
+@@ -1518,6 +1521,8 @@ public:
+         stats_ = Stats{};
+         nonconv_total_.store(0, std::memory_order_relaxed);
+         rs_.reset();
++        for (double& d : dry_) d = 0.0;
++        dry_at_ = 0;
+     }
+ 
+     // Base rate in, base rate out, os-times oversampled. Stateful (call it block by block); the output lags the input
+@@ -1607,6 +1612,10 @@ private:
+     void run(const S* in, S* out, std::size_t n, double drive, double og, double* vgk) {
+         double u[MAX_OS], y[MAX_OS];
+         const int os = rs_.os();
++        const double wet = mix_.load(std::memory_order_relaxed);
++        std::unique_ptr<double[]> scratch(new double[n + 1]);
++        scratch[0] = wet;
++        if (scratch[0] != wet) return;
+         const Coeffs* c = &cur();
+         for (std::size_t i = 0; i < n; ++i) {
+             if (b_left_ > 0) {                          // bias ramp (#73): this base sample's pack, x re-referenced
+@@ -1615,7 +1624,11 @@ private:
+                     for (int k = 0; k < NX; ++k) x_[k] = x_[k] + d[k];
+                 c = &cur();
+             }
+-            double x = drive * double(in[i]);           // checked after the gain: a finite sample times a gain can overflow
++            const double raw = double(in[i]);
++            dry_[dry_at_] = std::isfinite(raw) ? raw : 0.0;
++            const double dry = dry_[(dry_at_ + 4096 - std::size_t(rs_.latency_samples())) % 4096];
++            dry_at_ = (dry_at_ + 1) % 4096;
++            double x = drive * raw;           // checked after the gain: a finite sample times a gain can overflow
+             if (!std::isfinite(x)) { x = 0.0; ++stats_.nonfinite_inputs; }
+             rs_.up(x, u);
+             int it;
+@@ -1626,10 +1639,10 @@ private:
+             const double yd = rs_.down(y);
+             // an input finite but far outside any signal (e.g. the largest double) can still drive the solve to inf /
+             // NaN; it must not stay in the state: back to the operating point, resampler cleared, this sample silent
+-            if (!(std::isfinite(yd) && state_finite())) { recover(); out[i] = S(0); continue; }
++            if (!(std::isfinite(yd) && state_finite())) { recover(); out[i] = wet == 1.0 ? S(0) : S((1.0 - wet) * dry); continue; }
+             // a finite output gain can still overflow the destination: range-checked in double before the conversion
+             // (an out-of-range double -> float conversion is undefined), written as 0 and counted; the state is fine
+-            const double o = og * yd;
++            const double o = wet == 1.0 ? og * yd : wet * (og * yd) + (1.0 - wet) * dry;
+             if (!(std::fabs(o) <= double(std::numeric_limits<S>::max()))) { out[i] = S(0); ++stats_.nonfinite_outputs; continue; }
+             out[i] = S(o);
+         }
+@@ -1666,7 +1679,9 @@ private:
+     Resampler rs_;
+     Stats stats_;
+     // shared
+-    std::atomic<double> drive_{1.0}, output_{1.0};
++    std::atomic<double> drive_{1.0}, output_{1.0}, mix_{1.0};
++    double dry_[4096] = {};
++    std::size_t dry_at_ = 0;
+ };
+ 
+ /* Stereo (#21): left and right as the two lanes of one simd::V2 kernel, on one shared pack (the matrices are the

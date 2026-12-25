@@ -1,0 +1,53 @@
+diff --git a/prototypes/fullstage/spice6as6/run_refs.py b/prototypes/fullstage/spice6as6/run_refs.py
+index ef11b8e..fa642ea 100644
+--- a/prototypes/fullstage/spice6as6/run_refs.py
++++ b/prototypes/fullstage/spice6as6/run_refs.py
+@@ -43,6 +43,7 @@ import fcntl
+ import json
+ import math
+ import os
++import re
+ import shutil
+ import signal
+ import subprocess
+@@ -673,7 +674,40 @@ def cases(args):
+     return out
+ 
+ 
++ALL_MA = [round(0.05 * i, 2) for i in range(1, 17)]
++
++
++def clean(out="out"):
++    """Remove the leftovers of runs that are over."""
++    o = os.path.join(HERE, out)
++    rid = r"\d{8}T\d{6}_(\d+)_[0-9a-f]{8}"
++    names = "|".join(re.escape(case(m, b, md)) for m in PARAMS for md in ("P1", "T", "P2") for b in ALL_MA)
++
++    def over(m):
++        try:
++            os.kill(int(m.group(1)), 0)
++        except ProcessLookupError:
++            return True
++        except PermissionError:
++            pass
++        return False
++    done = []
++    for d, pats in ((o, (rf"_staging_(?:{names})_{rid}", rf"(?:{names})\.current\.{rid}\.tmp")),
++                    (HERE, (rf"_gen_\w+?_(?:{names})_{rid}_\w+\.cir",))):
++        for f in sorted(os.listdir(d)):
++            m = next((m for m in (re.fullmatch(p, f) for p in pats) if m), None)
++            if m and over(m):
++                p = os.path.join(d, f)
++                shutil.rmtree(p) if os.path.isdir(p) else os.remove(p)
++                done.append(p)
++    return done
++
++
+ if __name__ == "__main__":
++    if sys.argv[1:2] == ["--clean"]:
++        for p in clean(*sys.argv[2:3]):
++            print("removed", p)
++        sys.exit(0)
+     if sys.argv[1:2] == ["--convergence"]:
+         for mdl, md, bias in cases(sys.argv[2:] or ["dual"]):
+             print(json.dumps(convergence(mdl, bias, md), indent=1))
