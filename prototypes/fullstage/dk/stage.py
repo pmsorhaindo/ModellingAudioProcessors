@@ -22,10 +22,12 @@ Parameters (all our choices, documented here):
 The stage runs at os*fs between a streaming half-band cascade (dk/resample.py). process() keeps the filter
 state, so it can be called block by block; the output is delayed by `latency_samples` (base rate) instead of
 being trimmed (#14). `resampler_macs` is the resampler's multiplies per base-rate sample (up, down).
+process_internal()'s loop is the definition of the stage. Where it can, dk/kernel.py runs a compiled transcription of
+it instead (dk/kernel.c), bit-identical and checked against it in every process; DK_KERNEL=off runs this Python only.
 """
 import warnings
 import numpy as np
-from . import circuit
+from . import circuit, kernel
 from .solver import solve, MAX_IT, TOL_V, TOL_F
 from .triode import DZ_12AX7_RSD1, EVAL
 from .resample import Resampler
@@ -153,7 +155,10 @@ class Stage:
         q0, q1 = self.v_prev
         iters = np.empty(len(vin), dtype=np.int16)
         bad = 0
-        for n, s in enumerate(vin):
+        done = kernel.run_12ax7(self, vin, record, solve, Stage.process_internal)      # None: the loop below runs
+        if done is not None:
+            rec, x, (v0, v1), (q0, q1), iters, bad = done
+        for n, s in enumerate(vin if done is None else ()):
             p = G @ x + H0 * s + p_dc
             # warm start from the linear extrapolation of the last two solutions (#15): at 8x the
             # signal is smooth per sample, so this lands within ~1e-6 V more often than v[n-1] does

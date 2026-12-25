@@ -31,7 +31,8 @@ latency, the resampler and iteration_stats()):
                   pentode.GRID_SHAPE, the #112 law exactly) or the bounds "RSD-2" / "EHX-1" (pentode.GRID_BOUNDS), DZ
                   Table 1's other two 12AX7s scaled the same way. A bound has no supported envelope: experimental=True
                   only (dk6as6/RESULTS.md, "Grid-current bounds (#131)"). Estimated, unvalidated, like the nominal.
-circuit.py has the values and the wiring.
+circuit.py has the values and the wiring. process_internal()'s loop, like dk/stage.py's, is the definition; dk/kernel.py
+runs its bit-identical compiled transcription where it can (DK_KERNEL=off: this Python only).
 """
 import warnings
 import numpy as np
@@ -39,9 +40,13 @@ from scipy.optimize import brentq
 from dk.stage import Stage as _Stage12AX7, OperatingPointError, NonConvergenceWarning
 from dk.resample import Resampler
 from dk.solver import MAX_IT, TOL_V, TOL_F
-from . import circuit
+from dk import kernel
+from . import circuit, pentode as law, solver
 from .solver import solve, solve_grid, solve_grid_restarts
 from .pentode import DUAL_CONTROL, HARDNESS, GRID_SHAPE, grid as grid_law
+
+_PRISTINE = kernel.Pristine(solver, law)              # the solver and valve law dk/kernel.c transcribes
+_LAW_CONSTANTS = {k: getattr(law, k) for k in ("VA0", "VG2_FLOOR", "VA_FLOOR")}
 
 QUALITY = {"hq": (16, None), "standard": (8, None)}   # (os, prewarp_hz)
 # #113's k140 half-band FIR design (dk6as6/resampler_study.py CANDIDATES["k140"], which derives it: Kaiser's beta for a
@@ -224,6 +229,11 @@ def bias_point(bias_ma=BIAS_MA, par=DUAL_CONTROL, newton=tuple(NEWTON.values()),
                 ip=float(dc["ip"]), ig2=float(dc["ig2"]), ig1=float(dc["ig1"]), ik=float(dc["ik"]))
 
 
+def _kernel_covers():
+    """Whether the solver and the valve law are the ones dk/kernel.c transcribes (not replaced by a test)."""
+    return solve is solver.solve and solve_grid_restarts is solver.solve_grid_restarts and _PRISTINE()
+
+
 class Stage(_Stage12AX7):
     def __init__(self, fs, bias=BIAS_MA, drive=1.0, output=1.0, pentode=DUAL_CONTROL, quality="standard", filt="fir",
                  newton=None, mode=circuit.MODE, experimental=False, grid_hardness=HARDNESS, grid_shape=GRID_SHAPE,
@@ -330,7 +340,11 @@ class Stage(_Stage12AX7):
                 return v, i, it, ok
         iters = np.empty(len(vin), dtype=np.int16)
         bad = law = 0
-        for n, s in enumerate(vin):
+        done = kernel.run_6as6(self, vin, record, _kernel_covers(), _LAW_CONSTANTS, Stage.process_internal)
+        if done is not None:                              # None: the loop below runs
+            rec, x, i, q, iters, bad, law, restarted = done
+            self.restarted += restarted
+        for n, s in enumerate(vin if done is None else ()):
             p = (G @ x + H0 * s + p_dc).tolist()
             # warm start: linear extrapolation of the last two current solutions (as dk/stage.py does on voltages)
             e = [2.0 * a - b for a, b in zip(i, q)]

@@ -64,6 +64,7 @@ python spice/run_refs.py --write-netlist           # rewrites the GENERATED spic
 python -m dk.validate                              # -> dk/results.json (~6 min on 8 cores; all settings + aliasing sweep)
 python -m dk.aliasing                              # regenerates the 64x aliasing ground truth (~11 min on 8 cores)
 python -m pytest -q                                # dk/tests + spice/tests (netlists vs VALUES, #4)
+python -m dk.kernel                                # which per-sample loop runs here: compiled (dk/kernel.c) or Python, and why
 python -m dk.aliasing_guard                        # CI aliasing guard: limits + baseline ratchet (~8 s on 8 cores)
 python -m dk.aliasing_guard --fs 44100              # #96: separate FIR budget and baseline at 44.1 kHz
 python -m dk.bench_triode                          # #16: triode eval before/after, Python + C (gcc) -> dk/bench_triode.json (~5 s)
@@ -121,6 +122,12 @@ git commit -m "Aliasing baseline: <the same reason>" dk/aliasing_baseline.json
 ```
 The reason is stored in the baseline JSON. **Put the same reason in the commit message**, so `git log
 dk/aliasing_baseline.json` tells you why each change was made. The update requires all configured points to be measured and within their existing absolute limits.
+**The per-sample loop.** The Python loops of `dk/stage.py` and `dk6as6/stage.py` define the stages. With a C compiler
+on PATH they run as a compiled transcription, `dk/kernel.c`, which is bit-identical and 33–37× faster per stage
+(`dk/kernel.py`; [checks and timings](dk/RESULTS.md#compiled-per-sample-loop)). It is checked against Python in every
+process and falls back to it by itself. `DK_KERNEL=off` runs the Python only: use it when you change a stage, a solver or
+a valve law, and then make the same change in `kernel.c`. The end of a pytest run says which loop was used.
+
 Python needs numpy and scipy (see `../valvelab/requirements.txt`). Plots are not committed (the
 connector used for commits only accepts text); `results.json` carries the numbers.
 
