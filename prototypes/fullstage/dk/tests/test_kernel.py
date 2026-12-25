@@ -64,13 +64,16 @@ def run(st, xs, record, between=lambda st, k: None):
 
 
 def assert_same(make, xs, record, **kw):
-    """make()'s stage gives the same bits, dtypes and warnings from both loops, the kernel running every sample."""
+    """make()'s stage gives the same bits, dtypes and warnings from both loops, the kernel running every sample. Only a
+    block with a non-finite value may go to Python: with Newton capped the stage is chaotic, and one libm's rounding
+    can take it there where another's does not."""
     before = dict(kernel.SAMPLES)
     a, wa = run(make(), xs, record, **kw)
-    assert kernel.SAMPLES["python"] == before["python"], kernel.status()
+    ran = {k: kernel.SAMPLES[k] - before[k] for k in before}
     with kernel.python_loop():
         b, wb = run(make(), xs, record, **kw)
-    assert kernel.SAMPLES["kernel"] - before["kernel"] == sum(len(i) for i in xs) * make().os
+    assert ran["kernel"] + ran["python"] == sum(len(i) for i in xs) * make().os
+    assert ran["python"] == 0 or not all(np.isfinite(p).all() for p in b), (ran, kernel.status())
     assert len(a) == len(b) and all(p.dtype == q.dtype and p.tobytes() == q.tobytes() for p, q in zip(a, b))
     assert wa == wb
     return a, wa
@@ -131,6 +134,15 @@ def test_python_raises_where_it_did(compiled):
             st.process(x)
         states.append([np.array(getattr(st, a)).tobytes() for a in STATE if hasattr(st, a)])
     assert states[0] == states[1]
+
+
+def test_a_stage_python_raises_on_does_not_turn_the_kernel_off(compiled, fresh):
+    """The first stage of its kind to ask is one on which Python raises on the probe: the next one is still compiled."""
+    with contextlib.suppress(ArithmeticError):
+        capped(stage6(hardness=0.0), 2).process(np.ones(4))
+    before = dict(kernel.SAMPLES)
+    stage6(hardness=0.0).process(np.ones(4))
+    assert kernel.SAMPLES == dict(before, kernel=before["kernel"] + 32)
 
 
 def test_swap_bias_between_blocks(compiled):

@@ -18,7 +18,8 @@ Checks, in every process, on first use:
     routine (GEMV_NAMES, found through numpy's own extension module), and every matrix shape it is used on is first
     compared with `@`, bit for bit, on random data;
   - each kind of stage (12AX7; 6AS6 with and without grid current; each matrix size) runs PROBE through both loops,
-    from the state of the first stage that asks. Every signal, state and counter must be equal.
+    from the state of the first stage that asks. Every signal, state and counter must be equal. A stage on which
+    Python raises on PROBE (a very low max_it) gives no verdict: its block runs in Python and the next block asks.
 
 The library is kept in $DKCORE_BUILD_CACHE (default ~/.cache/dkcore-build, "" to compile in every process), as the
 C++ harnesses' executables are: one process compiles while the others wait, and an entry appears whole or not at all.
@@ -339,8 +340,10 @@ def _checked(k, stage, kind, function):
                 ran, differs = _compare(stage, function)
             finally:
                 _local.checking = False
-            k.stages[kind] = ok = ran and not differs         # not run (Python raises on PROBE): no verdict, so Python
-            k.check_s += time.perf_counter() - t0
+            ok = ran and not differs
+            if ran:
+                k.stages[kind] = ok                           # Python raised on PROBE: no verdict, so Python for this
+            k.check_s += time.perf_counter() - t0             # block only, and the next one asks again
             if differs:
                 k.refuse(f"{kind[0]} stage: {differs}")
     return ok
