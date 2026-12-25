@@ -21,14 +21,20 @@
  *   7. the 12AX7 Bias range ends (0.5, 2.0) build a pack and solve the DC point; the T cap is the core's envelope
  *   8. saved state: VST 3 state decoding (no extension -> the 12AX7 path, the #114 extension, refused values),
  *      normalized -> index conversions (NaN, between entries) and sanitize_plain (the AU's)
+ *   9. the shared bias lines (map_lines.h): bit-identical to build_lines() / build_pack() at every host rate's internal
+ *      rates, in any order, and after evictions; the cache stays bounded, and evicted lines in use stay valid; asked for
+ *      at once, one build that all share; the cache goes with the last engine; an engine's output is the same whether it
+ *      built the lines or found them (or their DC part) there
  * Prints one line per check; exit status 0 if all pass.
  */
 #include "../tests/null_common.h"
 
 #include <cfloat>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <mutex>
 #include <new>
 #include <thread>
@@ -153,6 +159,34 @@ static bool run_until(mapvs::Engine& e, const std::vector<float>& L, const std::
         }
     }
     return false;
+}
+
+// ---- 9: bias lines and packs compared by value, bit for bit (their padding bytes are not compared) ------------------
+template <class T> static bool same_bits(const T& a, const T& b) { return std::memcmp(&a, &b, sizeof(T)) == 0; }
+
+static bool same_pack(const dk6as6::Pack& a, const dk6as6::Pack& b) {
+    return a.fs == b.fs && a.bias_ma == b.bias_ma && a.rk == b.rk && a.mode == b.mode && a.grid == b.grid &&
+           a.math == b.math && a.nu == b.nu && a.ni == b.ni && same_bits(a.par, b.par) && same_bits(a.g, b.g) &&
+           a.newton.max_it == b.newton.max_it && a.newton.tol_v == b.newton.tol_v && a.newton.tol_f == b.newton.tol_f &&
+           same_bits(a.A, b.A) && same_bits(a.B, b.B) && same_bits(a.C, b.C) && same_bits(a.D, b.D) &&
+           same_bits(a.E, b.E) && same_bits(a.F, b.F) && same_bits(a.G, b.G) && same_bits(a.H, b.H) &&
+           same_bits(a.K, b.K) && same_bits(a.op, b.op) && same_bits(a.supplies, b.supplies) &&
+           same_bits(a.x_dc, b.x_dc) && same_bits(a.i_dc, b.i_dc) && same_bits(a.p_dc, b.p_dc) &&
+           same_bits(a.y_dc, b.y_dc) && a.supported == b.supported && a.dc_step == b.dc_step &&
+           a.dc_iterations == b.dc_iterations;
+}
+
+static bool same_lines(const dk6as6::Lines& a, const dk6as6::Lines& b) {
+    bool same = a.ok && b.ok && a.lo_ma == b.lo_ma && a.hi_ma == b.hi_ma;
+    for (int m = 0; m < 3; ++m) {
+        const dk6as6::BiasLine &p = a.line[m], &q = b.line[m];
+        same = same && p.ok && q.ok && p.lo_ma == q.lo_ma && p.hi_ma == q.hi_ma && p.g0 == q.g0 && p.d0 == q.d0 &&
+               p.beta1 == q.beta1 && p.d0dc == q.d0dc && p.beta1dc == q.beta1dc && p.rk_hi == q.rk_hi &&
+               same_bits(p.m0, q.m0) && same_bits(p.dm, q.dm) && same_bits(p.r0, q.r0) && same_bits(p.dr, q.dr) &&
+               same_bits(p.t, q.t) && same_bits(p.y, q.y) && same_bits(p.d, q.d) && same_bits(p.cur, q.cur) &&
+               same_pack(p.base, q.base);
+    }
+    return same;
 }
 
 int main() {
@@ -833,7 +867,139 @@ int main() {
               "AU values: NaN -> the default, out of range -> clamped, list values rounded");
     }
 
+    // 9. the shared bias lines (map_lines.h). Fresh references: the core's build_lines() / build_pack(), the plugin's ranges.
+    {
+        using mapvs::LineCache;
+        const dk6as6::LineRange ranges[3] = {{0.1, 0.6, false}, {0.1, 0.5, false}, {0.1, 0.6, true}};
+        const auto settings = [](int mode, double bias) {
+            Engine::Config c;
+            c.mode6 = mode;
+            c.bias6 = bias;
+            return Engine::settings_6as6(c, mapvs::kFilterOff);
+        };
+        const auto fresh = [&](double fs) {
+            auto l = std::make_unique<dk6as6::Lines>();
+            dk6as6::build_lines(*l, fs, dk6as6::Settings{}, ranges);
+            return l;
+        };
+        std::vector<double> rates;                      // the internal rates of every host rate, HQ first
+        for (double fs : {192000.0, 44100.0, 176400.0, 48000.0, 96000.0, 88200.0})
+            for (int os : {16, 8})
+                if (std::find(rates.begin(), rates.end(), fs * os) == rates.end()) rates.push_back(fs * os);
+
+        auto cache = std::make_unique<LineCache>();
+        std::vector<std::shared_ptr<const dk6as6::Lines>> held;
+        bool same = true, shared = true;
+        for (std::size_t k = 0; k < rates.size(); ++k) {   // the first solves the DC part, the others copy it
+            held.emplace_back();
+            const auto st = cache->lines(held[k], rates[k], settings(int(k % 3), 0.2));
+            same = same && st == dk6as6::Status::ok && same_lines(*held[k], *fresh(rates[k]));
+        }
+        for (std::size_t k = 0; k < rates.size(); ++k) {
+            std::shared_ptr<const dk6as6::Lines> again;
+            cache->lines(again, rates[k], settings(0, 0.45));
+            shared = shared && again == held[k];
+        }
+        check(same && int(rates.size()) == LineCache::kRates, "shared bias lines: bit-identical to a fresh build at every "
+              "host rate's internal rates", fmt("%.0f rates", double(rates.size())));
+        check(shared, "shared bias lines: the same object on the second request, every host rate at once");
+
+        // bounded: rates no host asks for push the others out; what is still in use stays valid; built again, the same
+        std::weak_ptr<const dk6as6::Lines> first;
+        for (int k = 0; k < 3 * LineCache::kRates; ++k) {
+            std::shared_ptr<const dk6as6::Lines> l;
+            cache->lines(l, 300000.0 + 1000.0 * k, settings(0, 0.45));
+            if (k == 0) first = l;
+        }
+        bool intact = held[0].use_count() == 1;         // evicted: only this test holds it
+        intact = intact && same_lines(*held[0], *fresh(rates[0]));
+        std::shared_ptr<const dk6as6::Lines> rebuilt;
+        cache->lines(rebuilt, rates[0], settings(0, 0.45));
+        check(first.expired() && intact && rebuilt != held[0] && same_lines(*rebuilt, *held[0]),
+              "shared bias lines: bounded (old rates are freed), evicted lines in use stay valid, a rebuild is the same");
+
+        // the packs: every (mode, bias) twice (the second time from the remembered Rk), more of them than are remembered,
+        // so that neither another mode's Rk nor a near bias's can pass
+        same = true;
+        for (int pass = 0; pass < 2; ++pass)
+            for (int k = 0; k < LineCache::kRks + 8; ++k) {
+                const dk6as6::Settings set = settings(k % 3, 0.2 + 0.005 * (k / 3));   // each bias in all three modes
+                const double fs = rates[std::size_t(k + pass) % rates.size()];
+                for (int twice = 0; twice < 2; ++twice) {
+                    dk6as6::Pack p, q;
+                    same = same && cache->pack(p, fs, set) == dk6as6::Status::ok &&
+                           dk6as6::build_pack(q, fs, set) == dk6as6::Status::ok && same_pack(p, q);
+                }
+            }
+        check(same, "shared Rk: packs bit-identical to build_pack(), remembered or not, past the bound",
+              fmt("%.0f settings", double(LineCache::kRks + 8)));
+
+        // many threads at once on an empty cache: one build per rate, shared
+        cache = std::make_unique<LineCache>();
+        constexpr int kThreads = 8;
+        std::shared_ptr<const dk6as6::Lines> got[kThreads];
+        {
+            std::atomic<int> ready{0};
+            std::vector<std::thread> ts;
+            for (int k = 0; k < kThreads; ++k)
+                ts.emplace_back([&, k] {
+                    ready.fetch_add(1);
+                    while (ready.load() < kThreads) std::this_thread::yield();
+                    cache->lines(got[k], rates[std::size_t(k % 2)], settings(0, 0.45));
+                });
+            for (auto& t : ts) t.join();
+        }
+        same = true;
+        for (int k = 0; k < kThreads; ++k) same = same && got[k] && got[k] == got[k % 2];
+        check(same && same_lines(*got[0], *fresh(rates[0])) && same_lines(*got[1], *fresh(rates[1])),
+              "shared bias lines: 8 threads at once share one build per rate, bit-identical to a fresh one");
+    }
+
     e.release();
+    engine.reset();                                     // no engine left: 9 goes on with an empty process-wide cache
+    {
+        check(mapvs::LineCache::shared().use_count() == 1, "the shared cache goes with the last engine");
+        Settings s;
+        s.valve = mapvs::k6AS6;
+        s.seconds = 0.2;
+        s.drive = 4.0;
+        s.mode6 = mapvs::kT;
+        s.bias6 = 0.35;
+        std::vector<float> L, R;
+        make_signal(s, L, R);
+        // a render with a live bias and mode move (they run on the lines), then a switch to HQ
+        const auto render = [&](std::vector<float>& oL, std::vector<float>& oR) {
+            Engine x;
+            set_all(x, s);
+            bool ok = x.prepare(s.fs);
+            for (int pass = 0; pass < 3; ++pass) {
+                std::vector<float> a, b;
+                if (pass == 1) {
+                    x.set_mode6(mapvs::kP1);
+                    x.set_bias6(0.52);
+                }
+                if (pass == 2) {
+                    x.set_quality(mapvs::kHQ);
+                    for (int w = 0; w < 400 && !x.switch_pending(); ++w)
+                        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                    ok = ok && x.switch_pending();
+                }
+                run_engine(x, L, R, a, b, 2);
+                oL.insert(oL.end(), a.begin(), a.end());
+                oR.insert(oR.end(), b.begin(), b.end());
+            }
+            return ok && x.active_quality() == mapvs::kHQ;
+        };
+        std::vector<float> aL, aR, bL, bR;
+        const bool ok_a = render(aL, aR);               // alone: it solves the lines itself, at 48 kHz Standard first
+        Engine first;                                   // another engine, another rate, mode and bias, before it
+        first.set_quality(mapvs::kHQ);
+        first.set_bias6(0.2);
+        const bool ok_f = first.prepare(192000.0);
+        const bool ok_b = render(bL, bR);
+        check(ok_a && ok_f && ok_b && aL == bL && aR == bR && !aL.empty(),
+              "6AS6 output bit-identical whichever engine built the shared lines first (live mode and bias, then HQ)");
+    }
     std::printf("%s (%d failed)\n", g_fail ? "FAIL" : "PASS", g_fail);
     return g_fail ? 1 : 0;
 }

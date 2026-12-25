@@ -4,6 +4,7 @@
 #include <cfloat>
 #include <chrono>
 #include <cmath>
+#include <new>
 
 namespace mapvs {
 
@@ -11,8 +12,8 @@ namespace {
 constexpr double kRampSeconds = 0.020, kBypassSeconds = 0.010, kSwitchSeconds = 0.005;
 constexpr auto kWorkerPeriod = std::chrono::milliseconds(5);
 int seconds_to_samples(double s, double fs) { return int(std::lround(s * fs)); }
-// A build status that is not one of the cores' (a latency the dry ring cannot hold); never 0.
-constexpr int kStatusLatencyTooLong = 100;
+// Build statuses that are not one of the cores' (a latency the dry ring cannot hold; no memory for bias lines); never 0.
+constexpr int kStatusLatencyTooLong = 100, kStatusNoMemory = 101;
 }  // namespace
 
 // The plugin's 6AS6 ranges are the core's (map_params.h restates them so the wrappers need not include the core).
@@ -27,6 +28,18 @@ static_assert(int(dk6as6::Lpf::off) == kFilterOff && int(dk6as6::Lpf::k4) == kFi
 static_assert(std::atomic<double>::is_always_lock_free && std::atomic<int>::is_always_lock_free &&
               std::atomic<bool>::is_always_lock_free && std::atomic<std::uint8_t>::is_always_lock_free,
               "the audio thread's atomics are lock-free");
+
+std::shared_ptr<LineCache> LineCache::shared() {
+    struct Home {
+        std::mutex mu;
+        std::weak_ptr<LineCache> cache;                 // the engines own it
+    };
+    static Home& home = *new Home;                      // never destroyed: valid whatever the static destruction order
+    std::lock_guard<std::mutex> lk(home.mu);
+    std::shared_ptr<LineCache> c = home.cache.lock();
+    if (!c) home.cache = c = std::make_shared<LineCache>();
+    return c;
+}
 
 dkcore::Quality Engine::core_quality(int q) {
     switch (clamp_quality(q)) {
@@ -99,21 +112,23 @@ int Engine::build(Slot& s, const Config& c, double bias12) {
         s.latency = s.tri.latency_samples();
         s.experimental = false;
     } else {
-        // The three modes' bias lines over the plugin's ranges (T to kTBiasCapMa; P2 experimental only), once for both
-        // channels; then one pack (Rk solve, matrices, DC point) at the requested mode and bias, the same as
-        // Stage::prepare() on each channel, which the LiveStages start on. Mode and bias then move on the audio thread.
+        // The three modes' bias lines, once per process and internal rate (map_lines.h); then one pack (Rk, matrices, DC
+        // point) at the requested mode and bias, the same as Stage::prepare() on each channel, which the LiveStages
+        // start on. Mode and bias then move on the audio thread.
         const dk6as6::Settings set = settings_6as6(c, filter6_t_.load(std::memory_order_relaxed));
         const dkcore::Quality q = core_quality_6as6(c.quality);
-        const dk6as6::LineRange ranges[kNumModes6] = {{kBias6Range.min, kBias6Range.max, false},
-                                                      {kBias6Range.min, kTBiasCapMa, false},
-                                                      {kBias6Range.min, kBias6Range.max, true}};
-        dk6as6::Status st = dk6as6::build_lines(s.lines6, fs_ * q.os, set, ranges);
+        dk6as6::Status st;
+        try {
+            st = line_cache_->lines(s.lines6, fs_ * q.os, set);
+        } catch (const std::bad_alloc&) {               // must not leave the worker thread, or prepare() into the host
+            return kStatusNoMemory;
+        }
         if (st != dk6as6::Status::ok) return int(st);
         dk6as6::Pack p;
-        st = dk6as6::build_pack(p, fs_ * q.os, set);
+        st = line_cache_->pack(p, fs_ * q.os, set);
         if (st != dk6as6::Status::ok) return int(st);
         for (auto& stage : s.pen) {
-            st = stage.prepare(fs_, q.os, s.lines6, p, set.lpf, set.fir, kRampSeconds);
+            st = stage.prepare(fs_, q.os, *s.lines6, p, set.lpf, set.fir, kRampSeconds);
             if (st != dk6as6::Status::ok) return int(st);
             stage.set_drive(1.0);
             stage.set_output(1.0);

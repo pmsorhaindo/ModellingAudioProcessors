@@ -99,7 +99,7 @@ the caller's mode restored). Latency: the resampler's. With the default k140 des
 Not in the Python stage (it has no live controls); C++ only, measured against continuous references built from the
 core's own exact packs ([RESULTS-smoothing-6as6.md](RESULTS-smoothing-6as6.md)).
 
-- `BiasLine` (per mode, `build_line()` / `build_lines()`, non-RT, about 7 ms per mode on an M1, informal): the #73 bias line.
+- `BiasLine` (per mode, `build_line()` / `build_lines()`, non-RT, about 4 ms per mode on an M1, informal; about 0.5 ms given the same line at another internal rate, whose DC part is copied): the #73 bias line.
   Rk is the one resistor from the cathode to ground, so every AC matrix and every DC rest constant is affine in a
   Sherman–Morrison weight of 1/Rk; the two packs at the range ends give them exactly at any Rk between. A 65-node
   table maps Ik to Rk; `exact()` makes it exact on the audio thread (Newton on log Rk, each step one DC solve).

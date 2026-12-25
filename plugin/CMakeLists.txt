@@ -103,7 +103,7 @@ include(SMTG_VST3_SDK)
 smtg_enable_vst3_sdk()
 
 # ---- shared engine (our code) ---------------------------------------------------------------------------------
-add_library(map_engine STATIC src/map_engine.cpp src/map_engine.h src/map_params.h src/map_identity.h)
+add_library(map_engine STATIC src/map_engine.cpp src/map_engine.h src/map_lines.h src/map_params.h src/map_identity.h)
 target_include_directories(map_engine PUBLIC src "${MAP_CORE_DIR}")
 target_compile_features(map_engine PUBLIC cxx_std_17)
 set_target_properties(map_engine PROPERTIES POSITION_INDEPENDENT_CODE ON)
