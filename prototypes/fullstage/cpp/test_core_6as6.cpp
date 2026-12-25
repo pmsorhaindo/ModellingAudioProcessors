@@ -5,7 +5,7 @@
  *   test_core_6as6 stereo [vectors_6as6.txt]   the two-lane kernel (#135, cpp/dk6as6_stereo.h) against two mono
  *                    Stages on every case, per lane maths, and its solvers on fuzzed pairs; one JSON line
  *   test_core_6as6 cli FS OS MODE BIAS HARDNESS LPF DRIVE OUTPUT FIR [rec] [math=fast] [stereo] [lanes=per_lane]
- *                    [probe]     (FIR: default / shipped / k140)
+ *                    [pair] [probe]     (FIR: default / shipped / k140)
  *                    stdin: float64 base-rate input; stdout: float64 output (then, with "rec", the internal-rate
  *                    Vg1k and Vg2k); stderr: one JSON line (pack, operating point, latency, stats). MODE P1 / T / P2,
  *                    LPF off / 4k / 7k, FIR default (the stage's DEFAULT_FIR) / shipped / k140. Experimental
@@ -13,7 +13,9 @@
  *                    them). Used by cpp/validate_cpp_6as6.py and cpp/aliasing_6as6.py. #135: math=fast runs the
  *                    fast valve law (LawMath::fast); stereo runs the input as the left lane of a StereoStage (the right
  *                    lane gets 0.6 x the input reversed, so the lanes diverge) and outputs the left lane (lanes=: its
- *                    lane maths; with rec, the left lane's internal signals); probe adds the research probes' record (FastLaw's argument ranges, the converging
+ *                    lane maths; with rec, the left lane's internal signals); pair is stereo with both lanes given and
+ *                    returned: stdin is the left input then the right one (equal lengths), stdout the left output then
+ *                    the right one, and the JSON line has the right lane's "stats_right"; probe adds the research probes' record (FastLaw's argument ranges, the converging
  *                    trials whose Jacobian was skipped) to the JSON line.
  *   test_core_6as6 law | solve2 | solve3 | restarts
  *                    stdin rows -> stdout: the valve law / the solvers, for the bit-exact comparison with the live
@@ -779,13 +781,24 @@ static void json_mat(std::ostringstream& o, const char* k, const double* a, int 
     o << "]";
 }
 
+static void json_stats(std::ostringstream& o, const char* name, const Stats& a) {
+    o << ", \"" << name << "\": {\"samples\": " << a.samples << ", \"iterations\": " << a.iterations
+      << ", \"nonconverged\": " << a.nonconverged << ", \"restarted\": " << a.restarted << ", \"out_of_law\": "
+      << a.out_of_law << ", \"nonfinite_inputs\": " << a.nonfinite_inputs << ", \"max\": " << a.max_iterations
+      << ", \"histogram\": {";
+    bool first = true;
+    for (int b = 0; b < Stats::HIST; ++b)
+        if (a.histogram[b]) { o << (first ? "" : ", ") << "\"" << b << "\": " << a.histogram[b]; first = false; }
+    o << "}}";
+}
+
 static int cli(int argc, char** argv) {
     if (argc < 11) { std::fprintf(stderr, "usage: cli FS OS MODE BIAS HARDNESS LPF DRIVE OUTPUT FIR [rec]\n"); return 2; }
     const double fs = std::strtod(argv[2], nullptr);
     const int os = std::atoi(argv[3]);
     Settings set = settings_of(parse_mode(argv[4]), std::strtod(argv[6], nullptr), std::strtod(argv[5], nullptr),
                                parse_lpf(argv[7]), parse_fir(argv[10]));
-    bool rec = false, stereo = false, probe_on = false;
+    bool rec = false, stereo = false, pair = false, probe_on = false;
     LaneMath lanes = LaneMath::vector;
     for (int k = 11; k < argc; ++k) {
         const std::string o = argv[k];
@@ -793,6 +806,7 @@ static int cli(int argc, char** argv) {
         else if (o == "math=fast") set.math = LawMath::fast;
         else if (o == "math=libm") set.math = LawMath::libm;
         else if (o == "stereo") stereo = true;
+        else if (o == "pair") stereo = pair = true;
         else if (o == "lanes=per_lane") lanes = LaneMath::per_lane;
         else if (o == "lanes=vector") lanes = LaneMath::vector;
         else if (o == "probe") probe_on = true;
@@ -812,9 +826,14 @@ static int cli(int argc, char** argv) {
         ss.set_lane_math(lanes);
         ss.reset();
     }
-    const Vec x = read_stdin();
+    Vec x = read_stdin(), given;
+    if (pair) {
+        if (x.size() % 2) { std::fprintf(stderr, "{\"status\": \"pair needs two inputs of equal length\"}\n"); return 2; }
+        given.assign(x.begin() + x.size() / 2, x.end());
+        x.resize(x.size() / 2);
+    }
     Vec y(x.size()), vgk(rec ? x.size() * os : 0), vg2k(rec ? x.size() * os : 0), xr(stereo ? x.size() : 0), yr(xr.size());
-    for (size_t i = 0; i < xr.size(); ++i) xr[i] = 0.6 * x[x.size() - 1 - i];
+    for (size_t i = 0; i < xr.size(); ++i) xr[i] = pair ? given[i] : 0.6 * x[x.size() - 1 - i];
     Record r; r.vgk = rec ? vgk.data() : nullptr; r.vg2k = rec ? vg2k.data() : nullptr;
     probe::g_on = probe_on;
     // in chunks of 256, as the plugin engine runs
@@ -827,9 +846,9 @@ static int cli(int argc, char** argv) {
     }
     probe::g_on = false;
     write_stdout(y.data(), y.size());
+    if (pair) write_stdout(yr.data(), yr.size());
     if (rec) { write_stdout(vgk.data(), vgk.size()); write_stdout(vg2k.data(), vg2k.size()); }
     const Pack& p = s.pack();
-    const Stats& a = stereo ? ss.stats(0) : s.stats();
     std::ostringstream o;
     o.precision(17);
     o << "{\"status\": \"ok\", \"math\": \"" << to_string(p.math) << "\", \"stereo\": " << (stereo ? "true" : "false")
@@ -845,14 +864,9 @@ static int cli(int argc, char** argv) {
     json_mat(o, "K", &p.K[0][0], NI_MAX, NV, p.ni);
     json_mat(o, "op_v", p.op.v, 4, 1, 4); json_mat(o, "op_i", p.op.i, 3, 1, 3);
     json_mat(o, "nodes", p.op.nodes, NNODES, 1, NNODES);
-    o << ", \"ik\": " << p.op.ik << ", \"stats\": {\"samples\": " << a.samples << ", \"iterations\": " << a.iterations
-      << ", \"nonconverged\": " << a.nonconverged << ", \"restarted\": " << a.restarted << ", \"out_of_law\": "
-      << a.out_of_law << ", \"nonfinite_inputs\": " << a.nonfinite_inputs << ", \"max\": " << a.max_iterations
-      << ", \"histogram\": {";
-    bool first = true;
-    for (int b = 0; b < Stats::HIST; ++b)
-        if (a.histogram[b]) { o << (first ? "" : ", ") << "\"" << b << "\": " << a.histogram[b]; first = false; }
-    o << "}}";
+    o << ", \"ik\": " << p.op.ik;
+    json_stats(o, "stats", stereo ? ss.stats(0) : s.stats());
+    if (pair) json_stats(o, "stats_right", ss.stats(1));
     if (probe_on) {
         o << ", \"probe\": {\"skipped_jacobians\": " << probe::g_skipped << ", \"skipped_nonfinite\": "
           << probe::g_skipped_nonfinite << ", \"ranges\": [";
