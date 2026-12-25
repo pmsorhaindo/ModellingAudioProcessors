@@ -313,9 +313,8 @@ res = dict(
     koren=dict(params={k: float(v) for k, v in koren.items()},
                note="GE p.3 baseline only; g3 is not an input, so it cannot represent any suppressor data"),
 )
-if __name__ == "__main__":       # not on import: the tests compare these fits with the committed file
-    with open(os.path.join(HERE, "results", "fit_results.json"), "w") as f:
-        json.dump(res, f, indent=1)
+with open(os.path.join(HERE, "results", "fit_results.json"), "w") as f:
+    json.dump(res, f, indent=1)
 
 # ---- plots (diagnostic, not committed): Raytheon graphs on a log current axis. Colour = the family's
 # control voltage (sequential), marker = quantity (o Ib, ^ Ic2, x held out), solid = refit, dotted = before.
