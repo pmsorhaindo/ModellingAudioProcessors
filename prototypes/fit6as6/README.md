@@ -12,8 +12,8 @@ The pipeline is deterministic: rerunning it from the fetched PDFs reproduces `da
 byte for byte (checked 5 Nov 2026, after the Raytheon refit; after the #51 and #55 refits `fit.py`, `heldout.py` and
 `emit_spice.py` were rerun from the committed `data/` and reproduced `results/` byte for byte). `bench_eval.json` is
 a timing record and does not reproduce. Only running a script writes its `results/` file; importing it (as the tests
-and `ik_g3.py` do) does not. Plots (`plots/`) are regenerated, not committed. `fit.py` takes about 20 s
-since #55; CI runs only the tests, from the committed `data/`.
+and `ik_g3.py` do) does not. Plots (`plots/`) are regenerated, not committed. `fit.py` takes about
+5 s; CI runs only the tests, from the committed `data/`.
 `heldout.py` (issue #48) compares the committed parameters with the Raytheon curves that no fit uses (the gm graphs,
 the p.8 bottom Ic2 curves) and reports the p.8 bottom Ib fit ([Held-out checks](#held-out-checks-issue-48)).
 
@@ -588,7 +588,7 @@ That is a new model, not attempted here. (#53 tried it; next section. #55 adopte
 issue asked for (new form, #51 fit set) cannot determine the new cathode-current parameter. At its optimum the
 cathode current is wrong by about a factor of 2 in its g3 drop, and the held-out screen check is twice as bad as
 #51's. Making it the current model would be a regression. Options are at the end of this section.
-`ik_g3.py` runs every fit below and writes `results/ik_g3_study.json` (about 45 s); `tests/test_ik_g3.py` checks it.
+`ik_g3.py` runs every fit below and writes `results/ik_g3_study.json` (about 15 s); `tests/test_ik_g3.py` checks it.
 Its BEFORE is the #51 fit (`refit_51` since #55). Rerunning it after #55's code change (the KR term shares the
 share's exp, and `fit.predict` evaluates Ip and Ig2 in one call) moves the study's numbers by less than 10⁻⁴
 relative, but one random start of `refit_53` now stops at a high cost (11 → 10 of 12 reach the minimum).
@@ -956,7 +956,7 @@ Three repeat runs on the same box gave the same ratios within ±0.03.
 
 ## g3 cut-off refit (issue #123)
 **Status: study, not adopted.** `dual_control` (#55) stays the model in every mode, P2 included. `g3_refit.py` →
-`results/g3_refit.json` (about 10 s); `tests/test_g3_refit.py` reruns it and checks every number quoted here.
+`results/g3_refit.json` (about 3 s); `tests/test_g3_refit.py` reruns it and checks every number quoted here.
 What it does to the P2 stage is in `../fullstage/dk6as6/RESULTS.md`, "g3 cut-off refit and P2 (#123)".
 
 **Why.** The 6AS6 stage's P2 mode (#111; g3 to ground is our wiring hypothesis) runs with Vg3k = −Vk, so g3 is never
@@ -1151,7 +1151,7 @@ ngspice -b check_6as6.cir && python compare.py` → `spice_check.json`.
     #55.
   - Ic3 (g3 current) is digitised, but the model has no g3 current. No v1 mode needs one: the data are at Ec3 =
     +0.5…+2 V only, and P2 keeps g3 below the cathode ([g3 cut-off refit](#g3-cut-off-refit-issue-123)).
-- **Tests:** importing `fit.py` in the tests reruns all six fits, the #55 one with its 20 starts (about 20 s).
+- **Tests:** importing `fit.py` in the tests reruns all six fits, the #55 one with its 20 starts (about 5 s).
   They are deterministic. The tests
   check that the committed parameters and per-curve errors reproduce (including p.8 bottom), the error bounds, the
   low-current improvement, the split check and the cathode-current data.

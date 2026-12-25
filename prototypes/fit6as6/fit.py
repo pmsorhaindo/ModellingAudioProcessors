@@ -78,11 +78,15 @@ R_FIT = [r for r in RAY if r not in R_P10_IC2]                                  
 W_P8 = 1.0              # per-point weight of p.8 bottom in the #51 and #55 fits (#51 sensitivity check: 0.25)
 
 
+def predictor(rows):
+    """predict(rows, .) with the arrays built once, for the residuals."""
+    pts, ib = M.Points(*arr(rows)[:4]), np.array([r["quantity"] == "Ib" for r in rows])
+    return lambda p: np.where(ib, *pts.ip_ig2(p))
+
+
 def predict(rows, p):
     """Model current (A) for each digitised point: Ib rows -> plate, Ic2 rows -> screen."""
-    g1, g2, g3, va, _ = arr(rows)
-    ib = np.array([r["quantity"] == "Ib" for r in rows])
-    return np.where(ib, *M.dual_ip_ig2(g1, g2, g3, va, p))
+    return predictor(rows)(p)
 
 
 # ---- 1) plain Koren on page-3 plate data (g3 = 0) + Koren screen eq on page-3 screen data (baseline)
@@ -142,16 +146,17 @@ def r_before(x):      # issue #8: GE p.3 + p.4, relative residual with a 0.3 mA 
 
 
 I_FIT, I_FIT_51, I_P8 = arr(R_FIT)[4], arr(R_FIT_51)[4], arr(R_P8)[4]
-def r_log(rows, i, x, names=DN):
-    return np.log((np.maximum(predict(rows, P(x, names)), 0) + I0) / (i + I0))
+M_FIT, M_FIT_51, M_P8 = predictor(R_FIT), predictor(R_FIT_51), predictor(R_P8)
+def r_log(model, i, x, names=DN):
+    return np.log((np.maximum(model(P(x, names)), 0) + I0) / (i + I0))
 def r_ray_rel(x):
-    return (predict(R_FIT_51, P(x)) - I_FIT_51) * w(I_FIT_51)          # ablation
+    return (M_FIT_51(P(x)) - I_FIT_51) * w(I_FIT_51)          # ablation
 def r_ray_log(x):
-    return r_log(R_FIT_51, I_FIT_51, x)                                 # issue #25
+    return r_log(M_FIT_51, I_FIT_51, x)                                 # issue #25
 def r_p8_log(x, wt=W_P8):
-    return np.concatenate([r_ray_log(x), np.sqrt(wt) * r_log(R_P8, I_P8, x)])   # issue #51
+    return np.concatenate([r_ray_log(x), np.sqrt(wt) * r_log(M_P8, I_P8, x)])   # issue #51
 def r_55(x):
-    return np.concatenate([r_log(R_FIT, I_FIT, x, DN55), np.sqrt(W_P8) * r_log(R_P8, I_P8, x, DN55)])  # #55
+    return np.concatenate([r_log(M_FIT, I_FIT, x, DN55), np.sqrt(W_P8) * r_log(M_P8, I_P8, x, DN55)])  # #55
 
 before = fit_dual(r_before, STARTS)
 ray_rel = fit_dual(r_ray_rel, STARTS + [list(before.values())])

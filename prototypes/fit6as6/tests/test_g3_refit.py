@@ -19,7 +19,7 @@ FITS = ("g3_refit", "per_curve", "with_gm", "p2_window", "cathode_free")
 
 @pytest.fixture(scope="module")
 def live():
-    """g3_refit.run() rerun once for this module (~10 s): every refit, error and gm ratio recomputed."""
+    """g3_refit.run() rerun once for this module (~3 s): every refit, error and gm ratio recomputed."""
     return json.loads(json.dumps(G.run()))
 
 
@@ -53,7 +53,7 @@ def test_ic3_data_lie_only_at_positive_g3():
 
 
 def test_refit_reproduces(live):
-    """g3_refit.run() reproduces the committed record (refits ~10 s): parameters, restarts and every error.
+    """g3_refit.run() reproduces the committed record (refits ~3 s): parameters, restarts and every error.
     Tolerances: the last digits are platform-dependent, also those of fit_results.json, whose #55 values the refits hold
     (#55's MU moves by 6e-8 relative between macOS and Linux). Perturbing every held #55
     parameter by up to 1e-7 relative moves the refits' parameters by <= 2.3e-3 (with_gm's RI, a weakly determined
