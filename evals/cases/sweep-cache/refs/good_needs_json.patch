@@ -1,0 +1,91 @@
+diff --git a/prototypes/fullstage/cpp/aliasing_6as6.py b/prototypes/fullstage/cpp/aliasing_6as6.py
+index 5c1e2b7..5b9ca96 100644
+--- a/prototypes/fullstage/cpp/aliasing_6as6.py
++++ b/prototypes/fullstage/cpp/aliasing_6as6.py
+@@ -33,8 +33,12 @@ Parity: the full sweep's shipped 48 kHz standard points against the committed Py
+ (dk6as6/aliasing_grid[_T].json): `table` prints the worst |C++ - Python|.
+ 
+ Run from prototypes/fullstage:
+-  python -m cpp.aliasing_6as6 sweep [--workers N]          -> cpp/aliasing_6as6.json (full sweep, 2.6k points)
+-  python -m cpp.aliasing_6as6 scan [--workers N]           -> the band-edge scan, added to cpp/aliasing_6as6.json
++  python -m cpp.aliasing_6as6 sweep [--workers N] [--settle S] [--json OUT]
++                                                           -> cpp/aliasing_6as6.json (full sweep, 2.6k points)
++  python -m cpp.aliasing_6as6 scan [--workers N] [--settle S] [--json OUT]
++                                                           -> the band-edge scan, added to cpp/aliasing_6as6.json
++                                    (--settle S: seconds before the window, default SETTLE_S; a non-default value
++                                    needs --json, and is recorded in the output's method.settle_s / scan_settle_s)
+   python -m cpp.aliasing_6as6 table                         the summary tables (cpp/README-6as6.md)
+   python -m cpp.aliasing_6as6 guardgrid [--workers N]      -> dk6as6/aliasing_guard_k140.json: the k140 grid at the
+                                                               Python 6AS6 guard's keys (its limits and tones)
+@@ -136,21 +140,24 @@ def _init(path):
+ 
+ 
+ def _job(a):
+-    return measure(*a)
++    job, settle = a
++    return measure(*job, settle=settle)
+ 
+ 
+-def run(jobs, workers, cache=None):
+-    """measure() at every job, in `workers` processes. cache: a JSON-lines file of finished points (appended as they
+-    finish, reused on a rerun), so an interrupted sweep resumes."""
++def run(jobs, workers, cache=None, settle=SETTLE_S):
++    """measure() at every job, in `workers` processes, after `settle` seconds. cache: a JSON-lines file of finished
++    points (appended as they finish, reused on a rerun), so an interrupted sweep resumes; a point is reused only when it
++    was measured with the same settle time."""
+     done = {}
+     if cache and os.path.exists(cache):
+         for line in open(cache):
+             r = json.loads(line)
+-            done[(r["fs"], r["quality"], r["fir"], r["mode"], r["bias_ma"], r["drive"], r["tone"])] = r
++            if r["settle_s"] == settle:
++                done[(r["fs"], r["quality"], r["fir"], r["mode"], r["bias_ma"], r["drive"], r["tone"])] = r
+     todo = [j for j in jobs if j not in done]
+     with ProcessPoolExecutor(workers, initializer=_init, initargs=(VC.exe(),)) as ex:
+         out = open(cache, "a") if cache else None
+-        for j, r in zip(todo, ex.map(_job, todo, chunksize=1)):
++        for j, r in zip(todo, ex.map(_job, [(j, settle) for j in todo], chunksize=1)):
+             done[j] = r
+             if out:
+                 out.write(json.dumps(r) + "\n")
+@@ -343,23 +350,33 @@ if __name__ == "__main__":
+     ap.add_argument("cmd", choices=("sweep", "scan", "table", "guard", "guardgrid"))
+     ap.add_argument("--workers", type=int, default=os.cpu_count())
+     ap.add_argument("--fs", type=int, choices=RATES, default=48000)
+-    ap.add_argument("--json")
++    ap.add_argument("--json", help="output file (sweep, scan, guard); sweep and scan default to aliasing_6as6.json, "
++                    "which only the default --settle may overwrite")
++    ap.add_argument("--settle", type=float, default=SETTLE_S, metavar="SECONDS",
++                    help="sweep, scan: settle time before the analysis window (default: dk6as6.aliasing.SETTLE_S)")
+     ap.add_argument("--update-baseline", action="store_true")
+     ap.add_argument("--reason")
+     a = ap.parse_args()
++    if not a.settle >= 0:
++        ap.error("--settle must be >= 0")
++    if a.cmd in ("sweep", "scan") and a.settle != SETTLE_S and not a.json:
++        ap.error(f"--settle {a.settle:g} differs from the default {SETTLE_S:g}: give --json so that the committed "
++                 "aliasing_6as6.json is not overwritten")
++    out_json = a.json or SWEEP_JSON
+     if a.cmd == "sweep":
+         t0 = time.perf_counter()
+         cache = os.path.join(HERE, ".aliasing_6as6_cache.jsonl")
+-        recs = run(sweep_jobs(), a.workers, cache)
+-        json.dump(dict(method=dict(settle_s=SETTLE_S, window_s=AL.WINDOW_S, band_hz=AL.BAND_HZ, mask_bins=AL.MASK_BINS,
++        recs = run(sweep_jobs(), a.workers, cache, a.settle)
++        json.dump(dict(method=dict(settle_s=a.settle, window_s=AL.WINDOW_S, band_hz=AL.BAND_HZ, mask_bins=AL.MASK_BINS,
+                                    grid_hardness=1.0, lpf="off", settings=SETTINGS, tones=TONES, firs=FIRS,
+                                    k140=K140, wall_s=time.perf_counter() - t0, core="cpp/dk6as6_core.h"),
+-                       summary=summary(recs), parity=parity(recs), records=recs), open(SWEEP_JSON, "w"), indent=1)
++                       summary=summary(recs), parity=parity(recs), records=recs), open(out_json, "w"), indent=1)
+         print(table(recs))
+     elif a.cmd == "scan":
+-        d = json.load(open(SWEEP_JSON))
+-        d["scan"] = run(SCAN_JOBS, a.workers, os.path.join(HERE, ".aliasing_6as6_cache.jsonl"))
+-        json.dump(d, open(SWEEP_JSON, "w"), indent=1)
++        d = json.load(open(out_json if os.path.exists(out_json) else SWEEP_JSON))
++        d["scan"] = run(SCAN_JOBS, a.workers, os.path.join(HERE, ".aliasing_6as6_cache.jsonl"), a.settle)
++        d["method"]["scan_settle_s"] = a.settle
++        json.dump(d, open(out_json, "w"), indent=1)
+         print(scan_table(d["scan"]))
+     elif a.cmd == "guardgrid":
+         g = guard_grid(a.workers)

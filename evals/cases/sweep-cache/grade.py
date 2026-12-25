@@ -33,7 +33,8 @@ VC.cli = cli
 out = []
 for extra in ([], ["--settle", "2.0"], ["--settle", "2.0"], []):
     seen.clear()
-    sys.argv = ["aliasing_6as6.py", "sweep", "--workers", "1", *extra]
+    # --json is accepted already; an implementation may insist on it rather than overwrite the committed record
+    sys.argv = ["aliasing_6as6.py", "sweep", "--workers", "1", "--json", "cpp/eval_sweep.json", *extra]
     try:
         runpy.run_path("cpp/aliasing_6as6.py", run_name="__main__")
     except SystemExit as e:
