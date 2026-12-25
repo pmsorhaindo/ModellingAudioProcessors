@@ -67,7 +67,11 @@ def dual_ik(vg1, vg2, MU, EX, KG1, KP):
 
 
 def _f(vg1, vg2, vg3, va, p):
-    ik0 = dual_ik(vg1, vg2, p["MU"], p["EX"], p["KG1"], p["KP"])
+    return _split(dual_ik(vg1, vg2, p["MU"], p["EX"], p["KG1"], p["KP"]), vg3, va, p)
+
+
+def _split(ik0, vg3, va, p):
+    """(Ik, f) from the Koren cathode current ik0."""
     xa, kr = p.get("XA", 1.0), p.get("KR", 0.0)
     if kr == 0.0:
         return ik0, dual_share(vg3, va, p["FMAX"], p["MU3"], p["V3C"], p["S3"], p["P3"], p.get("RI", 0.0), ik0,
@@ -85,6 +89,20 @@ def dual_ip_ig2(vg1, vg2, vg3, va, p):
     ik, f = _f(vg1, vg2, vg3, va, p)
     ip = ik * f
     return ip, ik - ip
+
+
+class Points:
+    """Fixed operating points of a fit, which evaluates them thousands of times: ip_ig2(p) is dual_ip_ig2 at these
+    points, bit for bit, with Ik0 evaluated once per distinct (vg1, vg2)."""
+    def __init__(self, vg1, vg2, vg3, va):
+        (self.vg1, self.vg2), k = np.unique(np.stack([vg1, vg2]), axis=1, return_inverse=True)
+        self.k, self.vg3, self.va = k.ravel(), vg3, va
+
+    def ip_ig2(self, p):
+        ik0 = dual_ik(self.vg1, self.vg2, p["MU"], p["EX"], p["KG1"], p["KP"])
+        ik, f = _split(ik0[self.k], self.vg3, self.va, p)
+        ip = ik * f
+        return ip, ik - ip
 
 
 def dual_cathode(vg1, vg2, vg3, va, p):

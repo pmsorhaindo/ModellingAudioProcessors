@@ -32,14 +32,18 @@ def space(names):
     return F.DN + names, F.d_lo + [EXTRA[n][0] for n in names], F.d_hi + [EXTRA[n][1] for n in names]
 
 
+def residual(dn, extra_rows=()):
+    """The residual as a function of x (parameters named dn), with the rows' arrays built once."""
+    extra = [(F.predictor(rows), F.arr(rows)[4]) for rows in extra_rows]
+
+    def res(x):
+        return np.concatenate([F.r_log(F.M_FIT_51, F.I_FIT_51, x, dn), np.sqrt(F.W_P8) * F.r_log(F.M_P8, F.I_P8, x, dn)]
+                              + [F.r_log(model, i, x, dn) for model, i in extra])
+    return res
+
+
 def resid(x, dn, extra_rows=()):
-    p = dict(zip(dn, x))
-    out = [np.log((np.maximum(F.predict(F.R_FIT_51, p), 0) + F.I0) / (F.I_FIT_51 + F.I0)),
-           np.sqrt(F.W_P8) * np.log((np.maximum(F.predict(F.R_P8, p), 0) + F.I0) / (F.I_P8 + F.I0))]
-    for rows in extra_rows:
-        i = F.arr(rows)[4]
-        out.append(np.log((np.maximum(F.predict(rows, p), 0) + F.I0) / (i + F.I0)))
-    return np.concatenate(out)
+    return residual(dn, extra_rows)(x)
 
 
 random_starts = F.random_starts
@@ -48,8 +52,8 @@ random_starts = F.random_starts
 def refit(names, extra_rows=(), n_random=0, seed=53):
     dn, lo, hi = space(names)
     starts = [list(s) + [EXTRA[n][2] for n in names] for s in F.SEEDS] + random_starts(lo, hi, n_random, seed)
-    sols = [least_squares(resid, np.clip(s, lo, hi), bounds=(lo, hi), x_scale="jac", max_nfev=40000,
-                          args=(dn, extra_rows)) for s in starts]
+    res = residual(dn, extra_rows)
+    sols = [least_squares(res, np.clip(s, lo, hi), bounds=(lo, hi), x_scale="jac", max_nfev=40000) for s in starts]
     k = int(np.argmin([s.cost for s in sols]))
     best = sols[k]
     def same(ss):
@@ -98,11 +102,11 @@ def kr_profile(p53, krs=(0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9)):
     """Cost of the #53 fit set with KR held fixed (all other parameters refitted from the refit_53 optimum), and the
     held-out split check and p.11 cathode-current ratio at each: how well the fit set pins KR."""
     dn, lo, hi = space(["XA"])
-    out = []
+    out, res = [], residual(dn + ["KR"])
     for kr in krs:
         x0 = np.clip([p53[n] for n in dn], lo, hi)
         def r(x):
-            return resid(np.append(x, kr), dn + ["KR"])
+            return res(np.append(x, kr))
         s = least_squares(r, x0, bounds=(lo, hi), x_scale="jac", max_nfev=40000)
         p = dict(zip(dn, map(float, s.x)), KR=kr)
         out.append(dict(KR=kr, cost=float(s.cost), split_rms_log=F.summary(F.R_SPLIT_51, p)["rms_log"],

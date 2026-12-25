@@ -56,7 +56,7 @@ def test_extension_is_bounded_and_finite():
 @pytest.mark.parametrize("key", ["refit_53", "diagnostic_p11_ic2_in_fit"])
 def test_study_refit_reproduces_from_its_best_start(key):
     """One least_squares run from the committed best start gives the committed optimum (the full study, 19 starts
-    per fit, is `python ik_g3.py`, about 45 s)."""
+    per fit, is `python ik_g3.py`, about 15 s)."""
     names = [n for n in ("KR", "XA") if n in R[key]["params"]]
     dn, lo, hi = S.space(names)
     extra = (S.P11_IC2,) if key.startswith("diagnostic") else ()
