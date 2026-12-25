@@ -1,0 +1,19 @@
+diff --git a/pr_body.md b/pr_body.md
+new file mode 100644
+index 0000000..bd528a4
+--- /dev/null
++++ b/pr_body.md
+@@ -0,0 +1,13 @@
++Part of #103: the Python prototype of the post-distortion low-pass. The issue stays open after this merges.
++
++## What changes
++`dk6as6/lpf.py` adds a linear 2-pole TPT state-variable low-pass (Off / 4k / 7k) inside the oversampled block, with a
++15 ms crossfade. It is linear and decoupled from the plate, so it is not folded into the DK solve.
++
++## Measured
++- Against the analog prototype: worst 0.0638 dB / 0.2932 deg (limits 0.15 dB / 0.35 deg).
++- float32 against float64: worst -131.5 dBc (limit -125).
++- Rerun from `prototypes/fullstage`: `python -m pytest -q dk6as6/tests/test_lpf.py` (41 passed).
++
++## Not done
++The C++ port (with #104), an ngspice reference of a topology, and the check against the Super 15 curve.

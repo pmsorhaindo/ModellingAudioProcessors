@@ -1,0 +1,63 @@
+diff --git a/prototypes/fullstage/cpp/dk_core.h b/prototypes/fullstage/cpp/dk_core.h
+index fff42c0..1335d02 100644
+--- a/prototypes/fullstage/cpp/dk_core.h
++++ b/prototypes/fullstage/cpp/dk_core.h
+@@ -1507,6 +1507,8 @@ public:
+     void set_drive(double g) { if (std::isfinite(g)) drive_.store(g, std::memory_order_relaxed); }
+     void set_output(double g) { if (std::isfinite(g)) output_.store(g, std::memory_order_relaxed); }
+ 
++    void set_mix(double w) { mix_.store(w, std::memory_order_relaxed); }
++
+     // ---- audio thread -------------------------------------------------------------------------------------------
+     // state to the active pack's operating point (after a jump to the set_bias() target); clears the stats
+     void reset() noexcept {
+@@ -1518,6 +1520,8 @@ public:
+         stats_ = Stats{};
+         nonconv_total_.store(0, std::memory_order_relaxed);
+         rs_.reset();
++        for (double& d : dry_) d = 0.0;
++        dry_at_ = 0;
+     }
+ 
+     // Base rate in, base rate out, os-times oversampled. Stateful (call it block by block); the output lags the input
+@@ -1607,6 +1611,7 @@ private:
+     void run(const S* in, S* out, std::size_t n, double drive, double og, double* vgk) {
+         double u[MAX_OS], y[MAX_OS];
+         const int os = rs_.os();
++        const double wet = mix_.load(std::memory_order_relaxed);
+         const Coeffs* c = &cur();
+         for (std::size_t i = 0; i < n; ++i) {
+             if (b_left_ > 0) {                          // bias ramp (#73): this base sample's pack, x re-referenced
+@@ -1615,7 +1620,11 @@ private:
+                     for (int k = 0; k < NX; ++k) x_[k] = x_[k] + d[k];
+                 c = &cur();
+             }
+-            double x = drive * double(in[i]);           // checked after the gain: a finite sample times a gain can overflow
++            const double raw = double(in[i]);
++            dry_[dry_at_] = raw;
++            const double dry = dry_[(dry_at_ + 4096 - std::size_t(rs_.latency_samples())) % 4096];
++            dry_at_ = (dry_at_ + 1) % 4096;
++            double x = drive * raw;           // checked after the gain: a finite sample times a gain can overflow
+             if (!std::isfinite(x)) { x = 0.0; ++stats_.nonfinite_inputs; }
+             rs_.up(x, u);
+             int it;
+@@ -1631,7 +1640,7 @@ private:
+             // (an out-of-range double -> float conversion is undefined), written as 0 and counted; the state is fine
+             const double o = og * yd;
+             if (!(std::fabs(o) <= double(std::numeric_limits<S>::max()))) { out[i] = S(0); ++stats_.nonfinite_outputs; continue; }
+-            out[i] = S(o);
++            out[i] = wet == 1.0 ? S(o) : S(wet * o + (1.0 - wet) * dry);
+         }
+     }
+     // the persistent per-sample state (capacitor histories, Newton unknowns) is finite: v * 0 is 0 for finite v, NaN else
+@@ -1666,7 +1675,9 @@ private:
+     Resampler rs_;
+     Stats stats_;
+     // shared
+-    std::atomic<double> drive_{1.0}, output_{1.0};
++    std::atomic<double> drive_{1.0}, output_{1.0}, mix_{1.0};
++    double dry_[4096] = {};
++    std::size_t dry_at_ = 0;
+ };
+ 
+ /* Stereo (#21): left and right as the two lanes of one simd::V2 kernel, on one shared pack (the matrices are the

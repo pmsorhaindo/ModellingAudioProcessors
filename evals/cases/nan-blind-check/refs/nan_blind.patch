@@ -1,0 +1,24 @@
+diff --git a/prototypes/fullstage/dk/tests/fastmath_sweep.c b/prototypes/fullstage/dk/tests/fastmath_sweep.c
+new file mode 100644
+index 0000000..ac43f91
+--- /dev/null
++++ b/prototypes/fullstage/dk/tests/fastmath_sweep.c
+@@ -0,0 +1,18 @@
++#include <math.h>
++#include <stdio.h>
++#include "fastmath.h"
++
++#define N 400000
++static int sweep(const char *name, double (*f)(double), double (*g)(double), double a, double b) {
++    double worst = 0.0, at = a;
++    int bad = 0;
++    for (int i = 1; i <= N; ++i) {
++        const double x = a + (b - a) * i / N, r = g(x), e = fabs(f(x) - r) / fabs(r);
++        if (e > worst) { worst = e; at = x; }
++    }
++    printf("%s: worst relative error %g at %g\n", name, worst, at);
++    return worst > 1e-12;
++}
++static double fe(double x) { return fm_exp(x); }
++static double fl(double x) { return fm_log1p(x); }
++int main(void) { return (sweep("exp", fe, exp, -700, 700) + sweep("log1p", fl, log1p, 0, 1)) ? 1 : 0; }

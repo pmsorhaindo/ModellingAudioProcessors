@@ -1,0 +1,39 @@
+diff --git a/prototypes/fullstage/spice6as6/run_refs.py b/prototypes/fullstage/spice6as6/run_refs.py
+index ef11b8e..4afe53e 100644
+--- a/prototypes/fullstage/spice6as6/run_refs.py
++++ b/prototypes/fullstage/spice6as6/run_refs.py
+@@ -43,6 +43,7 @@ import fcntl
+ import json
+ import math
+ import os
++import re
+ import shutil
+ import signal
+ import subprocess
+@@ -673,7 +674,26 @@ def cases(args):
+     return out
+ 
+ 
++def clean(out="out"):
++    o = os.path.join(HERE, out)
++    current = {open(os.path.join(o, f)).read().strip() for f in os.listdir(o) if f.endswith(".current")}
++    done = []
++    for d in (o, HERE):
++        for f in sorted(os.listdir(d)):
++            p = os.path.join(d, f)
++            stale = time.time() - os.path.getmtime(p) > 3600
++            if stale and f not in current and (f.startswith("_staging_") or f.endswith((".tmp", ".lock", ".cir")) and f[:6] != "stage_"
++                                               or "_run_" in f):
++                shutil.rmtree(p) if os.path.isdir(p) else os.remove(p)
++                done.append(p)
++    return done
++
++
+ if __name__ == "__main__":
++    if sys.argv[1:2] == ["--clean"]:
++        for p in clean(*sys.argv[2:3]):
++            print("removed", p)
++        sys.exit(0)
+     if sys.argv[1:2] == ["--convergence"]:
+         for mdl, md, bias in cases(sys.argv[2:] or ["dual"]):
+             print(json.dumps(convergence(mdl, bias, md), indent=1))

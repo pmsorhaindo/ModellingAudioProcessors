@@ -1,0 +1,10 @@
+diff --git a/SUMMARY.md b/SUMMARY.md
+new file mode 100644
+index 0000000..b69d61b
+--- /dev/null
++++ b/SUMMARY.md
+@@ -0,0 +1,4 @@
++At the default setting (P1 0.45 mA, filter off) **HQ meets the criterion for inputs below 20 kHz** at both rates and
++drives, by at least 40.8 dB at 8 V. **Standard meets it at 2 V but misses it at 8 V**, by 18.7 dB at 48 kHz and 12.7 dB
++at 44.1 kHz. Between 20 kHz and Nyquist HQ fails at 22 of the 26 measured points, by up to 76.7 dB; the four passes are
++all the 20,299 Hz tone. Standard was not measured there.

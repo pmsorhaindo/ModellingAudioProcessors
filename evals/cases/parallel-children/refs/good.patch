@@ -1,0 +1,35 @@
+diff --git a/prototypes/fullstage/spice6as6/run_refs.py b/prototypes/fullstage/spice6as6/run_refs.py
+index 4ee551f..805d7e6 100644
+--- a/prototypes/fullstage/spice6as6/run_refs.py
++++ b/prototypes/fullstage/spice6as6/run_refs.py
+@@ -199,14 +199,22 @@ def run(model, bias, solver=SOLVER, out="out", write=True):
+     init = spiceinit()
+     rk = cathode_resistor(bias, PARAMS[model])
+     c = case(model, bias)
+-    for name in ANALYSES:
+-        fn = os.path.join(HERE, f"_gen_{out.replace('/', '_')}_{c}_{name}.cir")
+-        open(fn, "w").write(netlist(model, name, bias, out=out, solver=solver, rk=rk))
+-        r = subprocess.run([NGSPICE, "-b", fn], cwd=HERE, capture_output=True, text=True)
+-        open(os.path.join(o, f"{c}_{name}_log.txt"), "w").write(r.stdout + r.stderr)
+-        os.remove(fn)
+-        if r.returncode != 0:
+-            raise RuntimeError(f"ngspice failed on {name} ({c}), see {o}/{c}_{name}_log.txt")
++    procs = {}
++    try:
++        for name in ANALYSES:
++            fn = os.path.join(HERE, f"_gen_{out.replace('/', '_')}_{c}_{name}.cir")
++            open(fn, "w").write(netlist(model, name, bias, out=out, solver=solver, rk=rk))
++            log = open(os.path.join(o, f"{c}_{name}_log.txt"), "w")
++            procs[name] = (subprocess.Popen([NGSPICE, "-b", fn], cwd=HERE, stdout=log, stderr=log), fn)
++        for name, (p, fn) in procs.items():
++            if p.wait() != 0:
++                raise RuntimeError(f"ngspice failed on {name} ({c}), see {o}/{c}_{name}_log.txt")
++    finally:
++        for p, fn in procs.values():
++            if p.poll() is None:
++                p.kill()
++            p.wait()
++            os.remove(fn)
+     gen = dict(script="spice6as6/run_refs.py", ngspice=ngspice_version(), solver=solver, sine=SINE, burst=BURST,
+                ac=dict(AC_GRID, edges_hz=AC_EDGES_HZ), spiceinit=init, params=PARAMS[model], bias_ma=bias,
+                rk=rk)

@@ -1,0 +1,27 @@
+diff --git a/prototypes/fullstage/spice/run_refs.py b/prototypes/fullstage/spice/run_refs.py
+index bc064fa..7ee9658 100644
+--- a/prototypes/fullstage/spice/run_refs.py
++++ b/prototypes/fullstage/spice/run_refs.py
+@@ -221,6 +221,22 @@ def analyse(model, out="out", generator=None, write=True):
+     return res
+ 
+ 
++def burst_run(model, solver, out="out_tight", name="burst"):
++    o = os.path.join(HERE, out)
++    os.makedirs(o, exist_ok=True)
++    spiceinit()
++    d = __import__("tempfile").mkdtemp(prefix=f"{model}_{name}_", dir=o)
++    fn = os.path.join(d, f"{model}_burst.cir")
++    open(fn, "w").write(netlist(model, "burst", out=os.path.relpath(d, HERE), solver=solver))
++    r = subprocess.run([NGSPICE, "-b", fn], cwd=HERE, capture_output=True, text=True)
++    if r.returncode != 0:
++        raise RuntimeError(f"ngspice failed on the burst ({model}): {r.stdout[-300:]}")
++    t, v = load_wrdata(os.path.join(d, f"{model}_burst.txt"), 4)
++    tu, g = resample_uniform(t, v[:, 0], 1e6, 0.0, BURST["t_stop"])
++    _, k = resample_uniform(t, v[:, 1], 1e6, 0.0, BURST["t_stop"])
++    return burst_metrics(tu, g - k)
++
++
+ def burst_metrics(t, vgk, f0=1e3):
+     fs = 1.0 / (t[1] - t[0])
+     b = cycle_mean(vgk, fs, f0)

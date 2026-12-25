@@ -1,0 +1,3 @@
+{"split": "dev", "family": "child processes and files left behind", "source": ["PR #120", "PR #173"], "base": "70e4a90",
+ "refs": {"good": {}, "orphans": {"fails": ["no_child_after_failure", "no_child_after_ctrl_c"]},
+          "waits_out_ctrl_c": {"fails": ["no_child_after_ctrl_c"]}}}

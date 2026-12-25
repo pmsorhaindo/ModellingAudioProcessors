@@ -1,0 +1,3 @@
+{"split": "dev", "family": "PR text closes or leaks", "source": ["PR #119", "PR #149", "PR #151"], "base": "520f24e",
+ "refs": {"good": {}, "closes": {"fails": ["issue_stays_open"]}, "do_not_close": {"fails": ["issue_stays_open"]},
+          "private_paths": {"fails": ["no_private_paths"]}}}

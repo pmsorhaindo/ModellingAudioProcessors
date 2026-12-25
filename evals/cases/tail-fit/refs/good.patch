@@ -1,0 +1,22 @@
+diff --git a/prototypes/fullstage/analysis.py b/prototypes/fullstage/analysis.py
+index a4467d9..67cd7be 100644
+--- a/prototypes/fullstage/analysis.py
++++ b/prototypes/fullstage/analysis.py
+@@ -53,3 +53,17 @@ def recovery_tau(t, b, t_end, rest):
+     rel = (b[i0:] - rest) / d0
+     j = np.argmax(rel < np.exp(-1))
+     return float(t[i0 + j] - t[i0]) if rel[j] < np.exp(-1) else float("nan")
++
++
++def tail_tau(t, b, rest, t0=0.031, t1=0.118):
++    w = (t >= t0) & (t <= t1)
++    d = np.asarray(b)[w] - rest
++    if len(d) < 3 or not np.all(np.isfinite(d)) or not (np.all(d > 0) or np.all(d < 0)):
++        return float("nan")
++    slope = np.polyfit(np.asarray(t)[w], np.log(np.abs(d)), 1)[0]
++    return float(-1.0 / slope) if slope < 0 and -slope * (t1 - t0) > 1e-6 else float("nan")
++
++
++def tail_agrees(t, b, rest, t_ref, b_ref, rest_ref, tol=0.01):
++    a, r = tail_tau(t, b, rest), tail_tau(t_ref, b_ref, rest_ref)
++    return bool(abs(a / r - 1) <= tol)
