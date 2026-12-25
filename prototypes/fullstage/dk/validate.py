@@ -25,7 +25,7 @@ from analysis import (harmonics, thd, db_rel, tail_tau, tail_window, cross_tau, 
 from spice.run_refs import burst_metrics, AMPS  # noqa: E402 -- after the sys.path setup
 from dk.stage import Stage, QUALITY  # noqa: E402 -- after the sys.path setup
 from dk import aliasing as AL  # noqa: E402 -- after the sys.path setup
-from dk import linear  # noqa: E402 -- after the sys.path setup
+from dk import kernel, linear  # noqa: E402 -- after the sys.path setup
 
 FS = 48000.0
 # #5 tightened op 1% -> 0.1%, harmonics 1 dB above -100 dBc -> 0.1 dB above -90 dBc, burst 5/10/5% -> 0.5/1/0.5%,
@@ -202,7 +202,8 @@ def run(T=0.5, quality="standard", filt="fir", triode_math="libm", fs=FS, measur
         out["vs"][mname]["burst"] = burst_compare(out["burst"], r["burst"])
     out["iterations"] = its
     if measure_cpu:
-        out["cpu"] = dict(method=f"time.perf_counter around Stage.process (pure Python, one core, {fs:g} Hz base, "
+        out["cpu"] = dict(method=f"time.perf_counter around Stage.process ({kernel.loop_name()}, one core, "
+                                 f"{fs:g} Hz base, "
                                  f"{st.os}x OS, "
                                  f"{filt} half-band resampling included); value = seconds of CPU per second of audio",
                           seconds_per_second=times)

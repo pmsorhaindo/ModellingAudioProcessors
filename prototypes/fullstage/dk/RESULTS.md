@@ -806,6 +806,40 @@ So in Python each doubling of the rate costs ~2× (eco ≈3.4, standard ≈6.5, 
 audio). This is interpreter overhead and says nothing about the C++ core, where the cost of each setting should be
 re-measured.
 
+### Compiled per-sample loop
+The Python loops of `dk/stage.py` and `dk6as6/stage.py` stay the definition of the stages; `dk/kernel.c` is a
+transcription of them, which `dk/kernel.py` builds, checks and runs in their place. The numbers above are the Python
+loop's (`DK_KERNEL=off`).
+
+One 0.3 s tone of `aliasing.measure` (8 V, standard, 48 kHz), Apple M1, one core, medians of 7 (kernel) and 3 (Python),
+the two results equal bit for bit:
+
+| stage | Python loop | compiled loop | ratio |
+|---|---|---|---|
+| 12AX7, 10037 Hz | 2.515 s | 0.072 s | 35× |
+| 6AS6 with grid current, 19037 Hz | 5.716 s | 0.156 s | 37× |
+| 6AS6 without grid current, 19037 Hz | 5.087 s | 0.154 s | 33× |
+
+End to end on the same (shared) machine, single runs, 4 workers for the modules, one process for pytest:
+
+| run | Python loop | compiled loop |
+|---|---|---|
+| `python -m dk.aliasing_guard` | 21.8 s | 2.5 s |
+| `python -m dk6as6.aliasing_guard` (48 kHz) | 269.3 s | 8.7 s |
+| `dk6as6/tests/test_dk6as6_envelope.py` | 328.1 s | 14.1 s |
+| `dk6as6/tests/test_dk6as6_aliasing.py` | 176.3 s | 7.8 s |
+| `dk6as6/tests/test_dk6as6_validation.py` | 159.2 s | 7.5 s |
+| `dk6as6/tests/test_dk6as6_stage.py` | 134.8 s | 8.6 s |
+| `dk6as6/tests/test_lpf.py` | 101.5 s | 14.1 s |
+| `dk/tests/test_dk_stage.py` | 52.1 s | 3.4 s |
+
+Loading takes 9 ms per process from the cache (0.4 s to compile once), the matrix-product checks and each kind of
+stage's Python-against-kernel run 4–6 ms per kind. What stays in Python: `triode_math="fast"`, the ADAA stages
+(`dk6as6/adaa.py`, `grid_adaa.py`), the DC solves and the WDF stage.
+
+Why the matrix products call numpy's BLAS: a plain left-to-right sum does not reproduce `@`. On the M1 it gave
+Accelerate's bits for only 3–37 % of random vectors on the products with 6 or 7 columns (A, D and G).
+
 ## Triode evaluation cost (#16)
 `dk/triode.currents()` now shares one exp(−|z|) between each softplus and its sigmoid (`softplus_sigmoid`), and
 forms the derivative powers as sk^(γ−1) = sk^γ / sk and sg^(ξ−1) = sg^ξ / sg. libm calls executed per evaluation:
