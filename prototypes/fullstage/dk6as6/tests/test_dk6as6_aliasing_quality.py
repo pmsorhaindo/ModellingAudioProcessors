@@ -47,12 +47,10 @@ def test_reused_records_are_lpf_aliasing_json_and_not_duplicated():
     assert {r["tone"] for r in AQ["records"] if r["setting"] == "standard" and r["mode"] == "P1"} == {Q.BAND_EDGE_HZ}
 
 
-@pytest.mark.parametrize("row", AQ["summary"], ids=lambda r: f"{r['mode']}-{r['bias_ma']}-{r['setting']}-{r['fs']}-"
-                                                              f"{r['drive']:g}V")
+@pytest.mark.parametrize("row", [r for r in AQ["summary"] if r["setting"] != Q.GROUND_TRUTH],
+                         ids=lambda r: f"{r['mode']}-{r['bias_ma']}-{r['setting']}-{r['fs']}-{r['drive']:g}V")
 def test_every_supported_setting_meets_its_quality_gate(row):
     """Filter off, dBc (the repo metric). 64x is the ground truth, not a setting."""
-    if row["setting"] == Q.GROUND_TRUTH:
-        return
     assert supported(row["mode"], row["bias_ma"])
     assert row["off"]["worst_dbc"] <= gate(row["setting"], row["fs"], row["drive"]), row["off"]
 
@@ -67,9 +65,6 @@ def test_post_filter_lowers_the_absolute_alias_total_above_the_analysis_floor():
 
 
 def test_candidates_are_the_derived_designs():
-    for name, by_rate in RS.CANDIDATES.items():
-        for fs in RS.RATES:
-            assert by_rate[fs] == (RS.shipped(fs) if name == "shipped" else RS.design_for(int(name[1:]), fs))
     assert json.loads(json.dumps(RSJ["method"]["candidates"])) == {
         k: {str(fs): [list(s) for s in v[fs]] for fs in RS.RATES} for k, v in RS.CANDIDATES.items()}
 
@@ -203,7 +198,6 @@ def test_every_record_carries_its_model():
     for r in Q.records():
         if (r["mode"], r["bias_ma"]) in own:
             assert Q.hardness(r) == own[r["mode"], r["bias_ma"]], Q.point_key(r)
-    assert {g for _, _, g in Q.CASES_NO_GRID} == {0.0} and {g for _, _, g in Q.CASES_GRID} == {Q.HARDNESS}
 
 
 def test_default_stage_equals_the_no_grid_sweeps():

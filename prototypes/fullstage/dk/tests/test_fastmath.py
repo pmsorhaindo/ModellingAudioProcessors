@@ -86,8 +86,7 @@ def test_bound_log():
 
 def test_log_near_one_is_relative():
     """#60: a true relative bound as x -> 1 from either side (the pre-#60 tables gave 0.95 at nextafter(1, 0))."""
-    assert _max_rel(F.fast_log, math.log, NEAR_ONE) <= F.BOUND["log"]
-    assert F.fast_log(1.0) == 0.0
+    assert F.fast_log(1.0) == 0.0                    # NEAR_ONE is part of GRID_LOG (test_bound_log)
     for x in (math.nextafter(1.0, 0.0), 1.0 - 2.0 ** -40, 1.0 - 2.0 ** -20):
         assert F.fast_log(x) == math.log(x)          # P(r) with r = x - 1 exact: r - r^2/2 rounds to libm here
 
@@ -250,10 +249,9 @@ def test_c_fma_kernels_within_bound(name, args, fast, ref, key, xs):
 
 
 def test_c_currents_within_bound():
-    for flags in (NOFMA, FMA):
-        c = _c_currents(_build_check(flags), PTS)
-        w = max(currents_err(f, T.currents(g, a)) for f, (g, a) in zip(c, PTS))
-        assert w <= F.BOUND["currents"], flags
+    """The FMA build; the other one equals Python's currents_fast bit for bit (test_c_matches_python_currents)."""
+    c = _c_currents(_build_check(FMA), PTS)
+    assert max(currents_err(f, T.currents(g, a)) for f, (g, a) in zip(c, PTS)) <= F.BOUND["currents"]
 
 
 def test_c_fma_build_is_contracted():

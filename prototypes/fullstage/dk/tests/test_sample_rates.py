@@ -21,7 +21,10 @@ def test_host_rate_small_signal_and_rest(fs, quality):
     stage_db, chain_db = V.small_signal(s, f[sel])
     for db in (stage_db, chain_db):
         assert np.max(np.abs(db - np.array(r["db"])[sel])) < V.CRIT["ac_db"]
-    # The full offline run measures 100 ms; keep this unit test at the existing #70 10 ms duration.
+    # #70: the state runs as the deviation from the DC operating point (Stage._rest), so silence is the rest point up
+    # to rounding (0 V in Python, 1.2e-13 V in the C++ core, Apple M1; 1e-9 V is the C++ TOL_PINNED_ABS). The
+    # absolute-state form drifted 5.4e-8 / 1.8e-7 / 5.0e-7 V (eco / standard / hq, 48 kHz) within these 10 ms. The
+    # full offline run measures 100 ms.
     y = s.process(np.zeros(round(fs * 0.01)))["out"]
     assert np.max(np.abs(y)) < 1e-9
     assert np.max(np.abs(s.x)) < 1e-9 * np.max(np.abs(s.x0))

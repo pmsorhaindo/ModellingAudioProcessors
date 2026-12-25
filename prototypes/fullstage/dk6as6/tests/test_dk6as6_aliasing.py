@@ -1,9 +1,9 @@
 """Aliasing of the #102 6AS6 stage at standard 8x / FIR / 48 kHz (dk6as6/aliasing.py; the 12AX7 stage's metric).
 Two separate checks (#111 review):
   regression  the worst tone of the full sweep in the short CI window, against LIMIT_DBC (that sweep's worst + 3 dB),
-              per Distortion-switch mode: without grid current (the #111 records) T and P2 at CI_CASES_MODES; with
-              the default g1 grid current (#112) P1 and T at CI_CASES_GRID, against LIMIT_DBC_GRID. These baselines
-              are chosen from the measurements, so they show reproducibility only.
+              without grid current (the #111 records) at the top of T's envelope. These baselines are chosen from the
+              measurements, so they show reproducibility only. With the default g1 grid current (#112) the CI jobs
+              `aliasing (6as6, <rate> Hz)` and `aliasing (6as6 C++ core, <rate> Hz)` measure P1 and T instead.
   quality     every SUPPORTED setting (stage.envelope of the sweep's grid hardness) within QUALITY_GATE_DBC, the
               shipped 12AX7 stage's committed budget, which no 6AS6 result chose.
 Run from prototypes/fullstage:  python -m pytest -q dk6as6/tests
@@ -23,15 +23,15 @@ from dk6as6.pentode import HARDNESS
 pytestmark = pytest.mark.filterwarnings("ignore::dk6as6.stage.ExperimentalWarning")
 
 
-CI_CASES = ([(m, b, d, f, 0.0) for m, b, d, f in A.CI_CASES_MODES]
-            + [(m, b, d, f, HARDNESS) for m, b, d, f in A.CI_CASES_GRID])
 SWEEPS = [(m, False) for m in A.MODES] + [(m, True) for m in A.GRID_MODES]     # (mode, with grid current)
 
 
-@pytest.mark.parametrize("mode, bias, drive, tone, hardness", CI_CASES)
-def test_worst_tone_within_limit(mode, bias, drive, tone, hardness):
-    r = A.measure(drive, tone, bias=bias, window=A.CI_WINDOW_S, mode=mode, grid_hardness=hardness)
-    assert r["total_dbc"] <= (A.LIMIT_DBC_GRID if hardness else A.LIMIT_DBC)[mode][bias, drive], r
+def test_worst_tone_within_limit_without_grid_current():
+    mode, bias, drive, tone = A.CI_CASE_NO_GRID
+    rec = [r for r in json.load(open(A.json_file(mode))) if r["bias_ma"] == bias and r["drive"] == drive]
+    assert max(rec, key=lambda r: r["total_dbc"])["tone"] == tone
+    r = A.measure(drive, tone, bias=bias, window=A.CI_WINDOW_S, mode=mode, grid_hardness=0.0)
+    assert r["total_dbc"] <= A.LIMIT_DBC[mode][bias, drive], r
 
 
 @pytest.mark.parametrize("mode, grid", SWEEPS)
@@ -45,13 +45,6 @@ def test_limits_are_the_full_sweep_plus_margin(mode, grid):
     for (b, d), lim in lims.items():
         w = max(r["total_dbc"] for r in rec if r["bias_ma"] == b and r["drive"] == d)
         assert lim == math.ceil((w + MARGIN_DB) * 10) / 10, (mode, b, d, w, lim)
-
-
-@pytest.mark.parametrize("mode, bias, drive, tone, hardness", CI_CASES)
-def test_ci_tone_is_the_sweeps_worst(mode, bias, drive, tone, hardness):
-    rec = [r for r in json.load(open(A.json_file(mode, bool(hardness))))
-           if r["bias_ma"] == bias and r["drive"] == drive]
-    assert max(rec, key=lambda r: r["total_dbc"])["tone"] == tone
 
 
 def test_quality_gate_is_the_12ax7_stages_budget():

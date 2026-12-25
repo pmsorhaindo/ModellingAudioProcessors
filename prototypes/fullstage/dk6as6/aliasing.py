@@ -121,11 +121,10 @@ GRID_MODES = tuple(LIMIT_DBC_GRID)
 # 48 kHz, #6 / #96). It is an engineering budget, not an audibility threshold: the repo has no calibrated listening
 # criterion and does not invent one (dk/RESULTS.md, #96 "A"). Supported settings: stage.SUPPORTED_MA.
 QUALITY_GATE_DBC = LIMIT_DBC_12AX7[("standard", "fir")]          # {2.0: -118.3, 8.0: -48.6}
-# The CI check of T and P2 (P1's is in the test): (mode, bias mA, drive V, the sweep's worst tone there)
-CI_CASES_MODES = [("T", 0.3, 8.0, 19037), ("P2", 0.25, 8.0, 19037)]   # grid_hardness 0 (#111 records); T: its top
-# ... and of the default stage, with grid current (#112): (mode, bias mA, drive V, the grid sweep's worst tone there):
-# P1 at the default and at its top, T at the top of its envelope at both drives
-CI_CASES_GRID = [("P1", BIAS_MA, 8.0, 19037), ("P1", 0.6, 8.0, 19037), ("T", 0.5, 2.0, 19037), ("T", 0.5, 8.0, 17037)]
+# The live CI check without grid current (grid_hardness 0, #111 records): (mode, bias mA, drive V, the sweep's worst
+# tone there), the top of T's envelope. The default stage (grid current, #112) is measured by the CI guards on its own
+# k140 resampler: aliasing_guard.py, and cpp/aliasing_6as6.py at every supported setting.
+CI_CASE_NO_GRID = ("T", 0.3, 8.0, 19037)
 
 
 def measure(drive, f, bias=BIAS_MA, quality="standard", filt="fir", window=WINDOW_S, settle=SETTLE_S, fs=FS,

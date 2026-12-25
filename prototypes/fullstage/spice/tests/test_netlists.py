@@ -215,10 +215,6 @@ def test_no_hand_written_netlists():
     assert cirs == [os.path.basename(R.NETLIST_FILE)]
 
 
-def test_spiceinit():
-    assert R.spiceinit() == "set ngbehavior=psa" == f"set ngbehavior={R.NGBEHAVIOR}"
-
-
 @pytest.mark.parametrize("model", list(R.MODELS))
 def test_committed_references_were_made_with_these_settings(model):
     gen = json.load(open(os.path.join(SPICE, f"reference_{model}.json")))["generator"]

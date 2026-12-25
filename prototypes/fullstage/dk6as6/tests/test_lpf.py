@@ -166,14 +166,14 @@ def test_stage_filters_inside_the_oversampled_block():
     assert np.max(np.abs(np.degrees(np.angle(e)))) <= PHASE_DEG
 
 
-@pytest.mark.parametrize("fs,f", [(48000, 10037), (48000, 19037), (44100, 10037), (44100, 19037)])
-def test_aliasing_with_filter_not_worse_than_off(fs, f):
-    """8 V, default bias, standard 8x, FIR, the CI window (0.1 s) after dk6as6.aliasing.SETTLE_S (1.25 s, validated
-    for the #102 stage): total alias energy relative to the UNFILTERED fundamental (lpf_aliasing.measure), each
-    position against off. This checks the total, not every alias line (lines from several internal frequencies can
+def test_aliasing_with_filter_not_worse_than_off(fs=48000, f=19037):
+    """One point of the full sweep, live (lpf_aliasing.json has every rate and tone, and test_dk6as6_aliasing_quality.py
+    checks it): 8 V, default bias, standard 8x, FIR, the CI window (0.1 s) after dk6as6.aliasing.SETTLE_S (1.25 s,
+    validated for the #102 stage): total alias energy relative to the UNFILTERED fundamental (lpf_aliasing.measure),
+    each position against off. This checks the total, not every alias line (lines from several internal frequencies can
     fold onto one output bin). The settle is checked too: the 'other' energy (on no harmonic fold, e.g. the startup
-    drift) must stay OTHER_BELOW_DB under the off total, so the comparison measures aliasing; with dk's 0.2 s settle
-    the drift dominated, at -81.6 dB for every position."""
+    drift) must stay OTHER_BELOW_DB under the off total, so the comparison measures aliasing; with dk's 0.2 s settle the
+    drift dominated, at -81.6 dB for every position."""
     r = lpf_aliasing.measure(fs, 8.0, f, window=0.1)
     assert r["settle_s"] == aliasing6.SETTLE_S
     res = {p: r[p]["abs_db_re_off_fund"] for p in lpf.POSITIONS}

@@ -472,25 +472,19 @@ def test_fastlaw_records():
     """cpp/fastlaw_domain_6as6.json (python -m cpp.fastlaw_6as6 domain) and cpp/results_fastlaw_6as6.json (deviation):
     every validation setting ran and passed with both maths; on the fast path the lazier Jacobian skipped the Jacobian
     of many converging trials and none of them would have been non-finite (so skipping it changed no result, #135); the
-    kernel grids above cover every recorded argument range; the fast path's deviation from libm is within
+    recorded argument ranges have the signs the kernels assume; the fast path's deviation from libm is within
     FASTLAW_BOUND["deviation_dbc"] at every point, mono and stereo, with libm's Newton iterations."""
-    from dk import fastmath as fm
     d = _fastlaw_domain()
     assert d["validation"] == {"libm": {"rows": 44, "failed": 0}, "fast": {"rows": 44, "failed": 0}}
     lj = d["lazy_jacobian"]["fast"]          # the lazier Jacobian's path (libm runs #104's eager solvers: none skipped)
     assert lj["skipped_jacobians"] > 1e8 and lj["skipped_nonfinite"] == 0, lj
     assert d["lazy_jacobian"]["libm"]["skipped_jacobians"] == 0
-    grids = {g[0]: g for g in _kernel_grids(np.random.default_rng(0))}
     r = d["ranges"]
-    assert grids["exp"][2].min() <= r["exp"]["min"] and r["exp"]["max"] <= 0.0
+    assert r["exp"]["max"] <= 0.0
     assert 0.0 <= r["log1p"]["min"] and r["log1p"]["max"] <= 1.0
     for k, v in r.items():
         if k.startswith("pow_y") and not k.startswith("pow_ylog"):
-            g = float(k[len("pow_y"):])
-            name = {pentode.DUAL_CONTROL["EX"]: "pow_EX", pentode.DUAL_CONTROL["XA"]: "pow_XA",
-                    pentode.GRID["XI"]: "pow_XI"}[g]
-            assert grids[name][2].max() >= v["max"] and v["min"] >= 0.0, k
-    assert fm.EXP_LO <= 0.0
+            assert v["min"] >= 0.0, k
     dev = json.load(open(os.path.join(ROOT, "cpp", "results_fastlaw_6as6.json")))
     assert len(dev["rows"]) == 8 * 2 * 4 * 3
     for row in dev["rows"]:

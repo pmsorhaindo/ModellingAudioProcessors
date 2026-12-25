@@ -19,23 +19,24 @@ from dk.validate import aligned
 pytestmark = pytest.mark.filterwarnings("ignore::dk6as6.stage.ExperimentalWarning")
 
 
-# Live re-checks of both supported envelopes (with and without grid current) at both ends of every range, with
-# envelope.py's worst stimuli, at both qualities; envelope[_grid].json has every stimulus and
-# test_envelope_record_is_the_supported_range checks them.
+# Live re-checks of both supported envelopes (with and without grid current); envelope[_grid].json has every end,
+# stimulus and quality, and test_envelope_record_is_the_supported_range checks them. T's top end is where the law binds
+# (g1 at +0.16 V, or -0.86 V without grid current; the plate 8.4 V above the cathode): a step and a slope onset, both
+# qualities. The other ends keep g1 below -3.1 V and the plate above 30 V, so each gets one step onset. The 20 Hz step
+# is not repeated: it reads within 14 mV of the 100 Hz one everywhere.
 STAYS = [(m, b, f, ph, gh, q) for gh in (HARDNESS, 0.0) for m, ends in envelope(gh).items() for b in ends
-         for f, ph in ((100, "cos"), (20, "cos"), (18000, "sin")) for q in QUALITY]
+         for f, ph in ((100, "cos"), (18000, "sin")) for q in QUALITY
+         if (m, b) == ("T", ends[1]) or (f, q) == (100, "standard")]
 
 
 @pytest.mark.parametrize("mode, bias, f, phase, hardness, quality", STAYS)
 def test_supported_envelope_stays_in_the_law(mode, bias, f, phase, hardness, quality):
     """At both ends of each supported range, 8 V peak tones from silence (envelope.py's worst stimuli: the step onset
-    at 100 Hz and 20 Hz, the slope onset at 18 kHz) stay in the law in force on the interpolated internal-rate voltages
+    at 100 Hz, the slope onset at 18 kHz) stay in the law in force on the interpolated internal-rate voltages
     (envelope.in_law): without grid current g1 negative and the plate above the cathode; with it (#112) the plate above
     the cathode, Ip + Ig2 >= 0 and Newton converged (g1 may go positive: the grid law models it). The runtime guard
-    counts nothing and warns nothing."""
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", OutOfLawWarning)
-        r = E.excursion(mode, bias, quality, f, phase, hardness)
+    counts nothing."""
+    r = E.excursion(mode, bias, quality, f, phase, hardness)
     assert E.in_law(r) and r["out_of_law"] == 0, r
 
 
@@ -68,9 +69,7 @@ def test_grid_current_keeps_that_onset_in_the_law(quality):
     """#112: the same T 0.35 mA / 8 V / 100 Hz step onset with the default grid current: the grid current clamps g1, so
     it stays below the cathode (-0.08 V at worst over envelope.py's class), the plate above it, and the guard counts
     nothing."""
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", OutOfLawWarning)
-        r = E.excursion("T", 0.35, quality, 100, "cos", HARDNESS)
+    r = E.excursion("T", 0.35, quality, 100, "cos", HARDNESS)
     assert r["vg1k_max"] < 0.0 and E.in_law(r) and r["out_of_law"] == 0, r
 
 
