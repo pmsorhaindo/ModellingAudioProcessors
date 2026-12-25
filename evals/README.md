@@ -78,5 +78,5 @@ The runs are in `results/`; `python evals/run.py report evals/results/*.json` pr
 3. Write `grade.py` with `grade(ws, python)`, which returns `{check: (passed, detail)}`. Test behaviour, so that any
    correct implementation passes. Do not depend on names or structure the prompt did not ask for.
 4. Add `refs/good.patch` and one patch per mistake, name the checks each mistake fails in `case.json`, and run `selftest`.
-5. Read every early failure by hand. While these cases were being written, eight correct answers were first marked wrong.
+5. Read every early failure by hand. While these cases were being written, nine correct answers were first marked wrong.
    Save such an answer as another `good_*` reference.
