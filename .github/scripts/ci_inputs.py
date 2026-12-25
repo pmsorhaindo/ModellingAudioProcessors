@@ -28,6 +28,8 @@ INPUTS = {
     "test-fit6as6": ["prototypes/fit6as6"],
     "test-wdf": ["prototypes/wdf", F + "requirements.txt", F + "analysis.py", F + "dk/*.py", F + "spice"],
     "test-fullstage": ["prototypes/fullstage", "prototypes/fit6as6"],          # every shard
+    "test-fullstage-macos": ["prototypes/fullstage", "prototypes/fit6as6"],
+    "plugin-macos": ["plugin", F + "cpp/*.h", F + "dk/*.h"],
     "aliasing": DK,
     "aliasing-6as6": DK6AS6,
     "aliasing-6as6-cpp": DK6AS6 + [F + "cpp/*.py", F + "cpp/*.h", F + "cpp/*.cpp", F + "cpp/*.json"],

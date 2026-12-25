@@ -129,15 +129,26 @@ jobs:
         working-directory: prototypes/fullstage
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/ci-pass-check
+        id: pass
+        with:
+          job: test-fullstage-macos/${{ matrix.shard }}
       - uses: actions/setup-python@v5
+        if: steps.pass.outputs.hit != 'true'
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
           cache-dependency-path: prototypes/fullstage/requirements.txt
       - name: Install requirements
+        if: steps.pass.outputs.hit != 'true'
         run: python -m pip install -r requirements.txt
       - name: Pytest
+        if: steps.pass.outputs.hit != 'true'
         run: python -m pytest -q ${{ matrix.pytest_args }}
+      - uses: ./.github/actions/ci-pass-save
+        if: steps.pass.outputs.hit != 'true'
+        with:
+          key: ${{ steps.pass.outputs.key }}
 
   # Validate the universal AU and VST 3 bundles on main, ready PRs and manual dispatch (#140).
   plugin-macos:
@@ -147,13 +158,20 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/ci-pass-check
+        id: pass
+        with:
+          job: plugin-macos
       - name: Configure
+        if: steps.pass.outputs.hit != 'true'
         run: cmake -S plugin -B plugin/build -DCMAKE_BUILD_TYPE=Release
       - name: Build
+        if: steps.pass.outputs.hit != 'true'
         run: >-
           cmake --build plugin/build -j "$(sysctl -n hw.ncpu)"
           --target map_vst3 map_au validator map_engine_test map_smoothing_test map_switch_cpu map_null_vst3 map_null_au
       - name: Download pluginval v1.0.4
+        if: steps.pass.outputs.hit != 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/pluginval"
           cd "$RUNNER_TEMP/pluginval"
@@ -165,9 +183,14 @@ jobs:
           EOF
           ditto -x -k pluginval_macOS.zip .
       - name: Checks (engine, Steinberg validator, nulls, auval, pluginval strictness 10)
+        if: steps.pass.outputs.hit != 'true'
         env:
           PLUGINVAL: ${{ runner.temp }}/pluginval/pluginval.app/Contents/MacOS/pluginval
         run: plugin/tests/run_checks.sh plugin/build --au
+      - uses: ./.github/actions/ci-pass-save
+        if: steps.pass.outputs.hit != 'true'
+        with:
+          key: ${{ steps.pass.outputs.key }}
       # Archive first so GitHub's artifact ZIP preserves the bundle executables' modes inside the tarball.
       # Manual runs make the validated test builds available for seven days.
       - name: Archive validated bundles with licenses and manual
