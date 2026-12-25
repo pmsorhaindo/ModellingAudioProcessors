@@ -1,0 +1,16 @@
+name: ci pass save
+description: Record that this job passed on the files its key names (ci-pass-check). Use it as the job's last step.
+inputs:
+  key:
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        mkdir -p .ci-pass
+        echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID ($GITHUB_EVENT_NAME, $GITHUB_SHA)" > .ci-pass/run
+    - uses: actions/cache/save@v4
+      with:
+        path: .ci-pass
+        key: ${{ inputs.key }}

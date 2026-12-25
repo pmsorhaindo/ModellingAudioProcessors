@@ -65,21 +65,33 @@ jobs:
         working-directory: prototypes/${{ matrix.prototype }}
     steps:
       - uses: actions/checkout@v4
+      # Skip the work when this job already passed on the same files (.github/scripts/ci_inputs.py); PRs only.
+      - uses: ./.github/actions/ci-pass-check
+        id: pass
+        with:
+          job: test-${{ matrix.prototype }}/${{ matrix.shard }}
       - uses: actions/setup-python@v5
+        if: steps.pass.outputs.hit != 'true'
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
           cache-dependency-path: prototypes/${{ matrix.prototype }}/requirements.txt
       - name: Install requirements
+        if: steps.pass.outputs.hit != 'true'
         run: python -m pip install -r requirements.txt
       # fit.py writes figures into plots/, which is gitignored.
       - name: Prepare output dirs
-        if: matrix.prototype == 'fit6as6'
+        if: matrix.prototype == 'fit6as6' && steps.pass.outputs.hit != 'true'
         run: mkdir -p plots
       # The DK and WDF tests compare against committed ngspice reference JSONs
       # (spice/reference_*.json), so ngspice itself is not needed here.
       - name: Pytest
+        if: steps.pass.outputs.hit != 'true'
         run: python -m pytest -q ${{ matrix.pytest_args }}
+      - uses: ./.github/actions/ci-pass-save
+        if: steps.pass.outputs.hit != 'true'
+        with:
+          key: ${{ steps.pass.outputs.key }}
 
   # Apple silicon (#72): the plugin's first target (AU is macOS-only). The same fullstage suite as above, on an
   # arm64 macOS runner (Apple clang, numpy on Accelerate). Blocking since #70 was fixed.
@@ -202,21 +214,31 @@ jobs:
         working-directory: prototypes/fullstage
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/ci-pass-check
+        id: pass
+        with:
+          job: aliasing
       - uses: actions/setup-python@v5
+        if: steps.pass.outputs.hit != 'true'
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
           cache-dependency-path: prototypes/fullstage/requirements.txt
       - name: Install requirements
+        if: steps.pass.outputs.hit != 'true'
         run: python -m pip install -r requirements.txt
+      - name: The job lists every file the guard loads
+        if: steps.pass.outputs.hit != 'true'
+        run: python ../../.github/scripts/ci_inputs.py --check aliasing -- dk.aliasing_guard
       - name: Aliasing guard (limits + baseline ratchet)
+        if: steps.pass.outputs.hit != 'true'
         run: python -m dk.aliasing_guard --workers "$(nproc)" --json aliasing_guard_results.json
       # #96: 11 FIR points, verified against full/short 44.1 kHz sweeps. Separate baseline; retain 48 kHz above.
       - name: Aliasing guard at 44.1 kHz (FIR limits + baseline ratchet)
-        if: success() || failure()
+        if: (success() || failure()) && steps.pass.outputs.hit != 'true'
         run: python -m dk.aliasing_guard --fs 44100 --workers "$(nproc)" --json aliasing_guard_44100_results.json
       - name: Upload results
-        if: always()
+        if: always() && steps.pass.outputs.hit != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: aliasing-guard-results
@@ -224,6 +246,10 @@ jobs:
             prototypes/fullstage/aliasing_guard_results.json
             prototypes/fullstage/aliasing_guard_44100_results.json
           if-no-files-found: warn
+      - uses: ./.github/actions/ci-pass-save
+        if: steps.pass.outputs.hit != 'true'
+        with:
+          key: ${{ steps.pass.outputs.key }}
 
   # Blocking 6AS6 aliasing guard (#113): the same method as `aliasing` on dk6as6.stage.Stage, a lean subset of the
   # full sweeps (dk6as6/aliasing_quality.json) against each key's limit (worst + 3 dB) and each tone's own committed
@@ -245,21 +271,35 @@ jobs:
         working-directory: prototypes/fullstage
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/ci-pass-check
+        id: pass
+        with:
+          job: aliasing-6as6/${{ matrix.fs }}
       - uses: actions/setup-python@v5
+        if: steps.pass.outputs.hit != 'true'
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
           cache-dependency-path: prototypes/fullstage/requirements.txt
       - name: Install requirements
+        if: steps.pass.outputs.hit != 'true'
         run: python -m pip install -r requirements.txt
+      - name: The job lists every file the guard loads
+        if: steps.pass.outputs.hit != 'true'
+        run: python ../../.github/scripts/ci_inputs.py --check aliasing-6as6 -- dk6as6.aliasing_guard
       - name: 6AS6 aliasing guard (limits + baseline ratchet)
+        if: steps.pass.outputs.hit != 'true'
         run: python -m dk6as6.aliasing_guard --fs ${{ matrix.fs }} --workers "$(nproc)" --json aliasing6as6_guard_${{ matrix.fs }}_results.json
       - name: Upload results
-        if: always()
+        if: always() && steps.pass.outputs.hit != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: aliasing-6as6-guard-results-${{ matrix.fs }}
           path: prototypes/fullstage/aliasing6as6_guard_${{ matrix.fs }}_results.json
+      - uses: ./.github/actions/ci-pass-save
+        if: steps.pass.outputs.hit != 'true'
+        with:
+          key: ${{ steps.pass.outputs.key }}
 
   # The C++ 6AS6 core's aliasing guard (#104, #98 per-tone convention): every supported setting (P1 0.1-0.6 mA, T
   # 0.1-0.5 mA, grid current on) x standard / hq x 2 / 8 V at its full sweep's worst tone and 19037 Hz, full 1 s windows
@@ -279,21 +319,31 @@ jobs:
         working-directory: prototypes/fullstage
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/ci-pass-check
+        id: pass
+        with:
+          job: aliasing-6as6-cpp/${{ matrix.fs }}
       - uses: actions/setup-python@v5
+        if: steps.pass.outputs.hit != 'true'
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
           cache-dependency-path: prototypes/fullstage/requirements.txt
       - name: Install requirements
+        if: steps.pass.outputs.hit != 'true'
         run: python -m pip install -r requirements.txt
+      - name: The job lists every file the guard loads
+        if: steps.pass.outputs.hit != 'true'
+        run: python ../../.github/scripts/ci_inputs.py --check aliasing-6as6-cpp -- cpp.aliasing_6as6
       - name: 6AS6 C++ aliasing guard (gate + per-tone baseline ratchet)
+        if: steps.pass.outputs.hit != 'true'
         run: python -m cpp.aliasing_6as6 guard --fs ${{ matrix.fs }} --workers "$(nproc)" --json aliasing_6as6_cpp_${{ matrix.fs }}.json
       # #135: the same gate and baselines on the fast valve law, run on the two-lane kernel (vector lane maths)
       - name: 6AS6 C++ aliasing guard, fast maths on the two-lane kernel (#135)
-        if: success() || failure()
+        if: (success() || failure()) && steps.pass.outputs.hit != 'true'
         run: python -m cpp.aliasing_6as6 guard --fs ${{ matrix.fs }} --workers "$(nproc)" --math fast --stereo --json aliasing_6as6_cpp_fast_stereo_${{ matrix.fs }}.json
       - name: Upload results
-        if: always()
+        if: always() && steps.pass.outputs.hit != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: aliasing-6as6-cpp-${{ matrix.fs }}
@@ -301,6 +351,10 @@ jobs:
             prototypes/fullstage/aliasing_6as6_cpp_${{ matrix.fs }}.json
             prototypes/fullstage/aliasing_6as6_cpp_fast_stereo_${{ matrix.fs }}.json
           if-no-files-found: warn
+      - uses: ./.github/actions/ci-pass-save
+        if: steps.pass.outputs.hit != 'true'
+        with:
+          key: ${{ steps.pass.outputs.key }}
 
   # Blocking lint (#87). Settings (line length 120, select E and F) are in ruff.toml at the repo root, shared with
   # the pre-commit hook (.pre-commit-config.yaml); keep the ruff version here and the hook's rev the same.

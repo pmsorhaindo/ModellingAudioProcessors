@@ -1,0 +1,34 @@
+name: ci pass check
+description: >-
+  Has this job already passed on exactly the files it reads (.github/scripts/ci_inputs.py)? Asked on pull requests only,
+  so pushes to main and manual runs always do the work.
+inputs:
+  job:
+    description: a job of ci_inputs.INPUTS, "<job>/<shard>" for a matrix leg
+    required: true
+outputs:
+  key:
+    value: ${{ steps.key.outputs.key }}
+  hit:
+    description: "'true' if it has"
+    value: ${{ steps.pass.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    - id: key
+      shell: bash
+      env:
+        JOB: ${{ inputs.job }}
+      run: |
+        key=$(python3 .github/scripts/ci_inputs.py "$JOB")
+        echo "key=$key" >> "$GITHUB_OUTPUT"
+    - id: pass
+      if: github.event_name == 'pull_request'
+      uses: actions/cache/restore@v4
+      with:
+        path: .ci-pass
+        key: ${{ steps.key.outputs.key }}
+    - if: steps.pass.outputs.cache-hit == 'true'
+      shell: bash
+      run: |
+        echo "Already passed on the same files, skipped: $(cat .ci-pass/run)" | tee -a "$GITHUB_STEP_SUMMARY"
