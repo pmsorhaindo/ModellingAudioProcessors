@@ -7,7 +7,8 @@ guard's stage untouched. Pushes to main and manual runs always do the work, and 
   python3 .github/scripts/ci_inputs.py <job>      print the key (standard library and git only)
   python3 .github/scripts/ci_inputs.py --check <job> -- <module>
                                                   fail if importing <module> loads a file under prototypes/ that the job
-                                                  does not list (run from the job's directory, with its packages)
+                                                  does not list, or if a C / C++ file next to a loaded one is not listed
+                                                  (run from the job's directory, with its packages)
 """
 import glob
 import hashlib
@@ -19,14 +20,15 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 F, FIT = "prototypes/fullstage/", "prototypes/fit6as6/"
 COMMON = [".github/workflows/ci.yml", ".github/actions", ".github/scripts/ci_inputs.py"]
-DK = [F + "requirements.txt", F + "dk/*.py", F + "dk/*.h", F + "dk/aliasing_baseline*.json"]
-DK6AS6 = DK + [F + "analysis.py", F + "dk6as6/*.py", F + "dk6as6/aliasing_baseline*.json", F + "spice/*.py",
-               F + "spice6as6/*.py", FIT + "*.py", FIT + "results/fit_results.json"]
+DK = [F + "requirements.txt", F + "dk/*.py", F + "dk/*.[ch]*", F + "dk/aliasing_baseline*.json"]
+DK6AS6 = DK + [F + "analysis.py", F + "dk6as6/*.py", F + "dk6as6/*.[ch]*", F + "dk6as6/aliasing_baseline*.json",
+               F + "spice/*.py", F + "spice6as6/*.py", FIT + "*.py", FIT + "results/fit_results.json"]
 # git pathspecs per job; "*" does not cross "/". A directory means everything in it.
 INPUTS = {
     "test-valvelab": ["prototypes/valvelab"],
     "test-fit6as6": ["prototypes/fit6as6"],
-    "test-wdf": ["prototypes/wdf", F + "requirements.txt", F + "analysis.py", F + "dk/*.py", F + "spice"],
+    "test-wdf": ["prototypes/wdf", F + "requirements.txt", F + "analysis.py", F + "dk/*.py", F + "dk/*.[ch]*",
+                 F + "spice"],
     "test-fullstage": ["prototypes/fullstage", "prototypes/fit6as6"],          # every shard
     "test-fullstage-macos": ["prototypes/fullstage", "prototypes/fit6as6"],
     "plugin-macos": ["plugin", F + "cpp/*.h", F + "dk/*.h"],
@@ -52,13 +54,17 @@ def key(job, root=ROOT):
 
 
 def unlisted(job, module):
-    """The files under prototypes/ that importing `module` loads and the job does not list."""
+    """The files under prototypes/ the job should list and does not: those that importing `module` loads, and the C and
+    C++ sources in the same directories (a module may compile one when it runs, which an import does not show)."""
     sys.path.insert(0, os.getcwd())
     importlib.import_module(module)
     listed = {os.path.realpath(f) for p in job_inputs(job) for f in glob.glob(os.path.join(ROOT, p))}
     loaded = {os.path.realpath(m.__file__) for m in list(sys.modules.values()) if getattr(m, "__file__", None)}
     proto = os.path.realpath(os.path.join(ROOT, "prototypes")) + os.sep
-    return sorted(os.path.relpath(f, ROOT) for f in loaded - listed if f.startswith(proto))
+    loaded = {f for f in loaded if f.startswith(proto)}
+    beside = {f for d in map(os.path.dirname, loaded) for e in ("c", "cc", "cpp", "h", "hpp", "m", "mm")
+              for f in glob.glob(os.path.join(d, "*." + e))}
+    return sorted(os.path.relpath(f, ROOT) for f in (loaded | beside) - listed)
 
 
 if __name__ == "__main__":
