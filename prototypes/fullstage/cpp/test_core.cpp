@@ -234,7 +234,8 @@ static void test_resampler(const std::map<std::string, Vec>& V) {
     check(r.latency_samples() == 117, "resampler 44.1 kHz HQ latency");
     r.prepare(4, 44100.0);
     check(r.latency_samples() == 113, "resampler 44.1 kHz eco latency");
-    check(!r.prepare(3, 48000.0) && !r.prepare(32, 48000.0), "os must be 2, 4, 8 or 16");
+    check(!r.prepare(3, 48000.0) && !r.prepare(64, 48000.0), "os must be 2, 4, 8, 16 or 32 (MAX_OS)");
+    check(r.prepare(32, 48000.0) && r.os() == 32, "os 32 fits MAX_OS (#113)");
 }
 
 // The Python pack for a vectors coef.<name>: the C++ build (parameters, Newton, math) with Python's matrices, DC

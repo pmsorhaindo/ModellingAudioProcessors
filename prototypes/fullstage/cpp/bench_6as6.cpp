@@ -229,7 +229,7 @@ int main(int argc, char** argv) {
     const std::size_t n = std::size_t(seconds * FS) / 512 * 512;
     if (n == 0 || reps < 1) { std::fprintf(stderr, "need --seconds >= %g and --reps >= 1\n", 512 / FS); return 2; }
 
-    std::vector<BenchQuality> qs = {{"standard", STANDARD}, {"hq", HQ}};
+    std::vector<BenchQuality> qs = {{"standard", OS8}, {"hq", OS16}};
 #ifdef DK6AS6_BENCH_EXTENDED_RATES
     qs.push_back({"research32", {32, 0.0}});
     qs.push_back({"research64", {64, 0.0}});

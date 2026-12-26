@@ -108,7 +108,7 @@ def test_bound_currents_match_the_reference_and_its_jacobian(shape):
 
 def test_bounds_have_no_supported_envelope():
     """A bound is experimental only, in every mode; the nominal envelope is unchanged."""
-    assert stg.envelope() == stg.envelope(1.0, "RSD-1") == stg.SUPPORTED_MA == {"P1": (0.1, 0.6), "T": (0.1, 0.5)}
+    assert stg.envelope() == stg.envelope(1.0, "RSD-1") == stg.SUPPORTED_MA == {"P1": (0.1, 0.6), "T": (0.1, 0.35)}
     assert stg.envelope(0.0, "EHX-1") == stg.SUPPORTED_MA_NO_GRID      # no grid current: the shape is moot
     for s in P.GRID_BOUNDS:
         assert stg.envelope(1.0, s) == {}

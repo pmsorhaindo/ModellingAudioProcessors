@@ -39,7 +39,8 @@ sys.path.insert(0, os.path.dirname(HERE))
 from dk.aliasing import SWEEP_HZ, DRIVES, WINDOW_S  # noqa: E402 -- after the sys.path setup
 from dk6as6 import lpf, lpf_aliasing  # noqa: E402 -- after the sys.path setup
 from dk6as6.aliasing import SETTLE_S  # noqa: E402 -- after the sys.path setup
-from dk6as6.stage import supported, ExperimentalWarning  # noqa: E402 -- after the sys.path setup
+from dk6as6.stage import supported_record as supported, ExperimentalWarning  # noqa: E402 -- after the sys.path setup
+# (a #113-era record: its cases are the envelope it was assessed on, T to 0.5 mA, stage.SUPPORTED_MA_RECORDS)
 from dk6as6.pentode import HARDNESS  # noqa: E402 -- after the sys.path setup
 from spice6as6.run_refs import MODE_BIASES, GRID_BIASES  # noqa: E402 -- after the sys.path setup
 
@@ -60,7 +61,7 @@ SCAN_HZ = (19237, 19437, 19637, 19831, 19837, 19987)   # 19831 Hz: the PR #129 r
 #                  default (#112: g1 grid current at pentode.HARDNESS) reads the same to <= 4.4e-4 dB at every compared
 #                  point (model_check in OUT_JSON; test_default_stage_equals_the_no_grid_sweeps), so these sweeps
 #                  stand for the default stage there.
-#   CASES_GRID     the biases supported only WITH grid current (T 0.35 / 0.45 / 0.5 mA, stage.SUPPORTED_MA), at
+#   CASES_GRID     the biases supported only WITH grid current (T 0.35 / 0.45 / 0.5 mA, stage.SUPPORTED_MA_RECORDS), at
 #                  pentode.HARDNESS: the production default.
 CASES_NO_GRID = tuple((m, b, 0.0) for m in ("P1", "T")
                       for b in sorted(set(MODE_BIASES[m]) | ({0.3} if m == "T" else set()))
