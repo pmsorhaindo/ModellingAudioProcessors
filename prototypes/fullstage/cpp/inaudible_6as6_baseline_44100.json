@@ -1,0 +1,1042 @@
+{
+ "format": "inaudible-cpp-v1",
+ "fs": 44100,
+ "reason": "#113: first baseline of the offered tiers (Eco 8x / Standard 16x / HQ 32x, k140), from the committed sweep's worst tone per key",
+ "updated": "2026-12-26",
+ "tolerance_db": 1.5,
+ "method": {
+  "engine": "cpp/dk6as6_core.h through test_core_6as6 cli (-O2), libm law, mono, 256-sample blocks",
+  "git_head": "dbea38e99b26326eff48f68c9a65728177a21c44",
+  "platform": "macOS-15.6.1-arm64-arm-64bit-Mach-O",
+  "python": "3.15.2",
+  "numpy": "2.5.4",
+  "criterion": "dk6as6/inaudible.py (metric 3)",
+  "citation": "E. Terhardt, Calculating virtual pitch, Hearing Research 1 (1979) 155-182; T. Painter, A. Spanias, Perceptual coding of digital audio, Proc. IEEE 88(4) (2000) 451-515, eq. (1)",
+  "calibration": "0 dBFS sine = 105 dB SPL (SMPTE RP 200: -20 dBFS RMS pink noise = 85 dB SPL C), 0 dBFS = output peak",
+  "floor_dbfs": -100.0,
+  "under_threshold_db": 10.0,
+  "settle_s": 1.25,
+  "window_s": 1.0,
+  "fir": "k140 (DEFAULT_FIR)",
+  "grid_hardness": 1.0,
+  "tier_os_48k": {
+   "eco": 8,
+   "standard": 16,
+   "hq": 32
+  },
+  "hq_margin_db": 18.5,
+  "hq_bar_db": 18.45,
+  "tolerance_db": 1.5,
+  "input_scope": "tones below 20 kHz (#147 tracks inputs above 20 kHz)"
+ },
+ "values": {
+  "eco/P1 0.1 mA/2V/4k": {
+   "margin_db": 43.19686797209076,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -161.1385763437662,
+   "tone": 19997,
+   "os": 8,
+   "nonconverged": 0
+  },
+  "eco/P1 0.1 mA/2V/7k": {
+   "margin_db": 48.495910490622094,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -166.43761886229754,
+   "tone": 19997,
+   "os": 8,
+   "nonconverged": 0
+  },
+  "eco/P1 0.1 mA/2V/off": {
+   "margin_db": 61.96866701099333,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -179.91037538266878,
+   "tone": 19997,
+   "os": 8,
+   "nonconverged": 0
+  },
+  "eco/P1 0.1 mA/8V/4k": {
+   "margin_db": -31.48800559780193,
+   "worst_hz": 2934.0,
+   "worst_dbfs": -87.89727877203492,
+   "tone": 19437,
+   "os": 8,
+   "nonconverged": 0
+  },
+  "eco/P1 0.1 mA/8V/7k": {
+   "margin_db": -25.38229929286669,
+   "worst_hz": 2934.0,
+   "worst_dbfs": -94.00298507697016,
+   "tone": 19437,
+   "os": 8,
+   "nonconverged": 0
+  },
+  "eco/P1 0.1 mA/8V/off": {
+   "margin_db": -11.760341860053742,
+   "worst_hz": 4158.0,
+   "worst_dbfs": -105.95577333185231,
+   "tone": 19831,
+   "os": 8,
+   "nonconverged": 0
+  },
+  "eco/P1 0.25 mA/2V/4k": {
+   "margin_db": 64.22586330584794,
+   "worst_hz": 4011.0,
+   "worst_dbfs": -182.56831220466148,
+   "tone": 16037,
+   "os": 8,
+   "nonconverged": 0
+  },
+  "eco/P1 0.25 mA/2V/7k": {
+   "margin_db": 68.92790966678287,
+   "worst_hz": 4011.0,
+   "worst_dbfs": -187.2703585655964,
+   "tone": 16037,
+   "os": 8,
+   "nonconverged": 0
+  },
+  "eco/P1 0.25 mA/2V/off": {
+   "margin_db": 70.70700031532772,
+   "worst_hz": 20.0,
+   "worst_dbfs": -170.70700031532772,
+   "tone": 1037,
+   "os": 8,
+   "nonconverged": 0
+  },
+  "eco/P1 0.25 mA/8V/4k": {
+   "margin_db": -34.057650337849154,
+   "worst_hz": 4158.0,
+   "worst_dbfs": -83.6584648540569,
+   "tone": 19831,
+   "os": 8,
+   "nonconverged": 0
+  },
+  "eco/P1 0.25 mA/8V/7k": {
+   "margin_db": -28.929607482961217,
+   "worst_hz": 4158.0,
+   "worst_dbfs": -88.78650770894484,
+   "tone": 19831,
+   "os": 8,
+   "nonconverged": 0
+  },
+  "eco/P1 0.25 mA/8V/off": {
+   "margin_db": -15.74404526173555,
+   "worst_hz": 4158.0,
+   "worst_dbfs": -101.9720699301705,
+   "tone": 19831,
+   "os": 8,
+   "nonconverged": 0
+  },
+  "eco/P1 0.45 mA/2V/4k": {
+   "margin_db": 33.277091330838516,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -151.21879970251396,
+   "tone": 19997,
+   "os": 8,
+   "nonconverged": 0
+  },
+  "eco/P1 0.45 mA/2V/7k": {
+   "margin_db": 38.55520780337977,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -156.49691617505522,
+   "tone": 19997,
+   "os": 8,
+   "nonconverged": 0
+  },
+  "eco/P1 0.45 mA/2V/off": {
+   "margin_db": 51.99693497908322,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -169.93864335075867,
+   "tone": 19997,
+   "os": 8,
+   "nonconverged": 0
+  },
+  "eco/P1 0.45 mA/8V/4k": {
+   "margin_db": -31.256567800553327,
+   "worst_hz": 2934.0,
+   "worst_dbfs": -88.12871656928353,
+   "tone": 19437,
+   "os": 8,
+   "nonconverged": 0
+  },
+  "eco/P1 0.45 mA/8V/7k": {
+   "margin_db": -25.840274769596476,
+   "worst_hz": 4158.0,
+   "worst_dbfs": -91.87584042230958,
+   "tone": 19831,
+   "os": 8,
+   "nonconverged": 0
+  },
+  "eco/P1 0.45 mA/8V/off": {
+   "margin_db": -12.654757451028686,
+   "worst_hz": 4158.0,
+   "worst_dbfs": -105.06135774087737,
+   "tone": 19831,
+   "os": 8,
+   "nonconverged": 0
+  },
+  "eco/P1 0.6 mA/2V/4k": {
+   "margin_db": 26.36794437680024,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -144.30965274847568,
+   "tone": 19997,
+   "os": 8,
+   "nonconverged": 0
+  },
+  "eco/P1 0.6 mA/2V/7k": {
+   "margin_db": 31.632558278406776,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -149.57426665008222,
+   "tone": 19997,
+   "os": 8,
+   "nonconverged": 0
+  },
+  "eco/P1 0.6 mA/2V/off": {
+   "margin_db": 45.05305711835862,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -162.99476549003407,
+   "tone": 19997,
+   "os": 8,
+   "nonconverged": 0
+  },
+  "eco/P1 0.6 mA/8V/4k": {
+   "margin_db": -41.30868208702634,
+   "worst_hz": 2934.0,
+   "worst_dbfs": -78.07660228281051,
+   "tone": 19437,
+   "os": 8,
+   "nonconverged": 0
+  },
+  "eco/P1 0.6 mA/8V/7k": {
+   "margin_db": -35.20334194995033,
+   "worst_hz": 2934.0,
+   "worst_dbfs": -84.18194241988652,
+   "tone": 19437,
+   "os": 8,
+   "nonconverged": 0
+  },
+  "eco/P1 0.6 mA/8V/off": {
+   "margin_db": -21.264181312705873,
+   "worst_hz": 2934.0,
+   "worst_dbfs": -98.12110305713098,
+   "tone": 19437,
+   "os": 8,
+   "nonconverged": 0
+  },
+  "eco/T 0.1 mA/2V/4k": {
+   "margin_db": 43.50969894668606,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -161.4514073183615,
+   "tone": 19997,
+   "os": 8,
+   "nonconverged": 0
+  },
+  "eco/T 0.1 mA/2V/7k": {
+   "margin_db": 48.78671176290803,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -166.72842013458347,
+   "tone": 19997,
+   "os": 8,
+   "nonconverged": 0
+  },
+  "eco/T 0.1 mA/2V/off": {
+   "margin_db": 62.227208046292134,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -180.16891641796758,
+   "tone": 19997,
+   "os": 8,
+   "nonconverged": 0
+  },
+  "eco/T 0.1 mA/8V/4k": {
+   "margin_db": 28.54911382854681,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -146.49082220022225,
+   "tone": 19997,
+   "os": 8,
+   "nonconverged": 0
+  },
+  "eco/T 0.1 mA/8V/7k": {
+   "margin_db": 33.81244196843983,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -151.75415034011527,
+   "tone": 19997,
+   "os": 8,
+   "nonconverged": 0
+  },
+  "eco/T 0.1 mA/8V/off": {
+   "margin_db": 47.2361311538572,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -165.17783952553265,
+   "tone": 19997,
+   "os": 8,
+   "nonconverged": 0
+  },
+  "eco/T 0.25 mA/2V/4k": {
+   "margin_db": 39.356104682260536,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -157.29781305393598,
+   "tone": 19997,
+   "os": 8,
+   "nonconverged": 0
+  },
+  "eco/T 0.25 mA/2V/7k": {
+   "margin_db": 44.599586340317984,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -162.54129471199343,
+   "tone": 19997,
+   "os": 8,
+   "nonconverged": 0
+  },
+  "eco/T 0.25 mA/2V/off": {
+   "margin_db": 57.98882275349678,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -175.93053112517222,
+   "tone": 19997,
+   "os": 8,
+   "nonconverged": 0
+  },
+  "eco/T 0.25 mA/8V/4k": {
+   "margin_db": 24.299329932102864,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -142.2410383037783,
+   "tone": 19997,
+   "os": 8,
+   "nonconverged": 0
+  },
+  "eco/T 0.25 mA/8V/7k": {
+   "margin_db": 29.535522785392146,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -147.4772311570676,
+   "tone": 19997,
+   "os": 8,
+   "nonconverged": 0
+  },
+  "eco/T 0.25 mA/8V/off": {
+   "margin_db": 42.917853722879926,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -160.85956209455537,
+   "tone": 19997,
+   "os": 8,
+   "nonconverged": 0
+  },
+  "eco/T 0.35 mA/2V/4k": {
+   "margin_db": 36.17012901555407,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -154.1118373872295,
+   "tone": 19997,
+   "os": 8,
+   "nonconverged": 0
+  },
+  "eco/T 0.35 mA/2V/7k": {
+   "margin_db": 41.39792986623533,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -159.33963823791078,
+   "tone": 19997,
+   "os": 8,
+   "nonconverged": 0
+  },
+  "eco/T 0.35 mA/2V/off": {
+   "margin_db": 54.76366538561612,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -172.70537375729157,
+   "tone": 19997,
+   "os": 8,
+   "nonconverged": 0
+  },
+  "eco/T 0.35 mA/8V/4k": {
+   "margin_db": -40.35091294558289,
+   "worst_hz": 2934.0,
+   "worst_dbfs": -79.03437142425396,
+   "tone": 19437,
+   "os": 8,
+   "nonconverged": 0
+  },
+  "eco/T 0.35 mA/8V/7k": {
+   "margin_db": -34.24521536963549,
+   "worst_hz": 2934.0,
+   "worst_dbfs": -85.14006900020136,
+   "tone": 19437,
+   "os": 8,
+   "nonconverged": 0
+  },
+  "eco/T 0.35 mA/8V/off": {
+   "margin_db": -20.305539161074194,
+   "worst_hz": 2934.0,
+   "worst_dbfs": -99.07974520876266,
+   "tone": 19437,
+   "os": 8,
+   "nonconverged": 0
+  },
+  "hq/P1 0.1 mA/2V/4k": {
+   "margin_db": 43.29914635233288,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -161.24085472400833,
+   "tone": 19997,
+   "os": 32,
+   "nonconverged": 0
+  },
+  "hq/P1 0.1 mA/2V/7k": {
+   "margin_db": 48.57131635556894,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -166.51302472724439,
+   "tone": 19997,
+   "os": 32,
+   "nonconverged": 0
+  },
+  "hq/P1 0.1 mA/2V/off": {
+   "margin_db": 61.97305674679595,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -179.9147651184714,
+   "tone": 19997,
+   "os": 32,
+   "nonconverged": 0
+  },
+  "hq/P1 0.1 mA/8V/4k": {
+   "margin_db": 18.462842523568895,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -136.40455089524434,
+   "tone": 19997,
+   "os": 32,
+   "nonconverged": 0
+  },
+  "hq/P1 0.1 mA/8V/7k": {
+   "margin_db": 23.686338652334115,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -141.62804702400956,
+   "tone": 19997,
+   "os": 32,
+   "nonconverged": 0
+  },
+  "hq/P1 0.1 mA/8V/off": {
+   "margin_db": 37.02618481000047,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -154.96789318167592,
+   "tone": 19997,
+   "os": 32,
+   "nonconverged": 0
+  },
+  "hq/P1 0.25 mA/2V/4k": {
+   "margin_db": 64.26995816276282,
+   "worst_hz": 4011.0,
+   "worst_dbfs": -182.61240706157636,
+   "tone": 16037,
+   "os": 32,
+   "nonconverged": 0
+  },
+  "hq/P1 0.25 mA/2V/7k": {
+   "margin_db": 68.95322183934864,
+   "worst_hz": 4011.0,
+   "worst_dbfs": -187.2956707381622,
+   "tone": 16037,
+   "os": 32,
+   "nonconverged": 0
+  },
+  "hq/P1 0.25 mA/2V/off": {
+   "margin_db": 70.70692204436259,
+   "worst_hz": 20.0,
+   "worst_dbfs": -170.70692204436259,
+   "tone": 1037,
+   "os": 32,
+   "nonconverged": 0
+  },
+  "hq/P1 0.25 mA/8V/4k": {
+   "margin_db": 18.93146626343247,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -136.87317463510792,
+   "tone": 19997,
+   "os": 32,
+   "nonconverged": 0
+  },
+  "hq/P1 0.25 mA/8V/7k": {
+   "margin_db": 24.13939430375018,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -142.08110267542563,
+   "tone": 19997,
+   "os": 32,
+   "nonconverged": 0
+  },
+  "hq/P1 0.25 mA/8V/off": {
+   "margin_db": 37.456688729613404,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -155.39839710128885,
+   "tone": 19997,
+   "os": 32,
+   "nonconverged": 0
+  },
+  "hq/P1 0.45 mA/2V/4k": {
+   "margin_db": 33.37389449343658,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -151.31560286511203,
+   "tone": 19997,
+   "os": 32,
+   "nonconverged": 0
+  },
+  "hq/P1 0.45 mA/2V/7k": {
+   "margin_db": 38.625116570215226,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -156.56682494189067,
+   "tone": 19997,
+   "os": 32,
+   "nonconverged": 0
+  },
+  "hq/P1 0.45 mA/2V/off": {
+   "margin_db": 51.99568617047268,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -169.93739454214813,
+   "tone": 19997,
+   "os": 32,
+   "nonconverged": 0
+  },
+  "hq/P1 0.45 mA/8V/4k": {
+   "margin_db": 24.566112272447356,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -142.5078206441228,
+   "tone": 19997,
+   "os": 32,
+   "nonconverged": 0
+  },
+  "hq/P1 0.45 mA/8V/7k": {
+   "margin_db": 29.700865372582285,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -147.64257374425773,
+   "tone": 19997,
+   "os": 32,
+   "nonconverged": 0
+  },
+  "hq/P1 0.45 mA/8V/off": {
+   "margin_db": 42.92725799251801,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -160.86896636419345,
+   "tone": 19997,
+   "os": 32,
+   "nonconverged": 0
+  },
+  "hq/P1 0.6 mA/2V/4k": {
+   "margin_db": 26.46554401197875,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -144.4072523836542,
+   "tone": 19997,
+   "os": 32,
+   "nonconverged": 0
+  },
+  "hq/P1 0.6 mA/2V/7k": {
+   "margin_db": 31.703188300583292,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -149.64489667225874,
+   "tone": 19997,
+   "os": 32,
+   "nonconverged": 0
+  },
+  "hq/P1 0.6 mA/2V/off": {
+   "margin_db": 45.052416905513724,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -162.99412527718917,
+   "tone": 19997,
+   "os": 32,
+   "nonconverged": 0
+  },
+  "hq/P1 0.6 mA/8V/4k": {
+   "margin_db": 25.121057775257327,
+   "worst_hz": 20.0,
+   "worst_dbfs": -125.12105777525733,
+   "tone": 19997,
+   "os": 32,
+   "nonconverged": 0
+  },
+  "hq/P1 0.6 mA/8V/7k": {
+   "margin_db": 32.354067825084016,
+   "worst_hz": 4011.0,
+   "worst_dbfs": -150.69651672389756,
+   "tone": 16037,
+   "os": 32,
+   "nonconverged": 0
+  },
+  "hq/P1 0.6 mA/8V/off": {
+   "margin_db": 34.287196092469514,
+   "worst_hz": 3038.0,
+   "worst_dbfs": -153.94339693963983,
+   "tone": 3037,
+   "os": 32,
+   "nonconverged": 0
+  },
+  "hq/T 0.1 mA/2V/4k": {
+   "margin_db": 43.618564834368016,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -161.56027320604346,
+   "tone": 19997,
+   "os": 32,
+   "nonconverged": 0
+  },
+  "hq/T 0.1 mA/2V/7k": {
+   "margin_db": 48.86859699154135,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -166.8103053632168,
+   "tone": 19997,
+   "os": 32,
+   "nonconverged": 0
+  },
+  "hq/T 0.1 mA/2V/off": {
+   "margin_db": 62.23786610537198,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -180.17957447704742,
+   "tone": 19997,
+   "os": 32,
+   "nonconverged": 0
+  },
+  "hq/T 0.1 mA/8V/4k": {
+   "margin_db": 28.661043225619522,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -146.60275159729497,
+   "tone": 19997,
+   "os": 32,
+   "nonconverged": 0
+  },
+  "hq/T 0.1 mA/8V/7k": {
+   "margin_db": 33.897337711969385,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -151.83904608364483,
+   "tone": 19997,
+   "os": 32,
+   "nonconverged": 0
+  },
+  "hq/T 0.1 mA/8V/off": {
+   "margin_db": 47.24975859795384,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -165.1914669696293,
+   "tone": 19997,
+   "os": 32,
+   "nonconverged": 0
+  },
+  "hq/T 0.25 mA/2V/4k": {
+   "margin_db": 39.4591251920811,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -157.40083356375655,
+   "tone": 19997,
+   "os": 32,
+   "nonconverged": 0
+  },
+  "hq/T 0.25 mA/2V/7k": {
+   "margin_db": 44.67549900252419,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -162.61720737419964,
+   "tone": 19997,
+   "os": 32,
+   "nonconverged": 0
+  },
+  "hq/T 0.25 mA/2V/off": {
+   "margin_db": 57.99329475191229,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -175.93500312358773,
+   "tone": 19997,
+   "os": 32,
+   "nonconverged": 0
+  },
+  "hq/T 0.25 mA/8V/4k": {
+   "margin_db": 24.402729124662898,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -142.34443749633834,
+   "tone": 19997,
+   "os": 32,
+   "nonconverged": 0
+  },
+  "hq/T 0.25 mA/8V/7k": {
+   "margin_db": 29.611757707995793,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -147.55346607967124,
+   "tone": 19997,
+   "os": 32,
+   "nonconverged": 0
+  },
+  "hq/T 0.25 mA/8V/off": {
+   "margin_db": 42.92262622659132,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -160.86433459826677,
+   "tone": 19997,
+   "os": 32,
+   "nonconverged": 0
+  },
+  "hq/T 0.35 mA/2V/4k": {
+   "margin_db": 36.271423377435724,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -154.21313174911117,
+   "tone": 19997,
+   "os": 32,
+   "nonconverged": 0
+  },
+  "hq/T 0.35 mA/2V/7k": {
+   "margin_db": 41.472066577893855,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -159.4137749495693,
+   "tone": 19997,
+   "os": 32,
+   "nonconverged": 0
+  },
+  "hq/T 0.35 mA/2V/off": {
+   "margin_db": 54.76624457515936,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -172.7079529468348,
+   "tone": 19997,
+   "os": 32,
+   "nonconverged": 0
+  },
+  "hq/T 0.35 mA/8V/4k": {
+   "margin_db": 23.554060930235664,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -141.4957693019111,
+   "tone": 19997,
+   "os": 32,
+   "nonconverged": 0
+  },
+  "hq/T 0.35 mA/8V/7k": {
+   "margin_db": 28.725900580119713,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -146.66760895179516,
+   "tone": 19997,
+   "os": 32,
+   "nonconverged": 0
+  },
+  "hq/T 0.35 mA/8V/off": {
+   "margin_db": 41.971937008468416,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -159.91364538014386,
+   "tone": 19997,
+   "os": 32,
+   "nonconverged": 0
+  },
+  "standard/P1 0.1 mA/2V/4k": {
+   "margin_db": 43.27882195703958,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -161.22053032871503,
+   "tone": 19997,
+   "os": 16,
+   "nonconverged": 0
+  },
+  "standard/P1 0.1 mA/2V/7k": {
+   "margin_db": 48.556344522220286,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -166.49805289389573,
+   "tone": 19997,
+   "os": 16,
+   "nonconverged": 0
+  },
+  "standard/P1 0.1 mA/2V/off": {
+   "margin_db": 61.9721936919228,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -179.91390206359824,
+   "tone": 19997,
+   "os": 16,
+   "nonconverged": 0
+  },
+  "standard/P1 0.1 mA/8V/4k": {
+   "margin_db": 18.4441415868543,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -136.38584995852975,
+   "tone": 19997,
+   "os": 16,
+   "nonconverged": 0
+  },
+  "standard/P1 0.1 mA/8V/7k": {
+   "margin_db": 23.673048420548014,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -141.61475679222346,
+   "tone": 19997,
+   "os": 16,
+   "nonconverged": 0
+  },
+  "standard/P1 0.1 mA/8V/off": {
+   "margin_db": 37.027054654850986,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -154.96876302652643,
+   "tone": 19997,
+   "os": 16,
+   "nonconverged": 0
+  },
+  "standard/P1 0.25 mA/2V/4k": {
+   "margin_db": 64.26116732662199,
+   "worst_hz": 4011.0,
+   "worst_dbfs": -182.60361622543553,
+   "tone": 16037,
+   "os": 16,
+   "nonconverged": 0
+  },
+  "standard/P1 0.25 mA/2V/7k": {
+   "margin_db": 68.94817638454951,
+   "worst_hz": 4011.0,
+   "worst_dbfs": -187.29062528336306,
+   "tone": 16037,
+   "os": 16,
+   "nonconverged": 0
+  },
+  "standard/P1 0.25 mA/2V/off": {
+   "margin_db": 70.70702366384904,
+   "worst_hz": 20.0,
+   "worst_dbfs": -170.70702366384904,
+   "tone": 1037,
+   "os": 16,
+   "nonconverged": 0
+  },
+  "standard/P1 0.25 mA/8V/4k": {
+   "margin_db": 18.9117685364846,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -136.85347690816005,
+   "tone": 19997,
+   "os": 16,
+   "nonconverged": 0
+  },
+  "standard/P1 0.25 mA/8V/7k": {
+   "margin_db": 24.12508710723023,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -142.06679547890568,
+   "tone": 19997,
+   "os": 16,
+   "nonconverged": 0
+  },
+  "standard/P1 0.25 mA/8V/off": {
+   "margin_db": 37.45657483797012,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -155.39828320964557,
+   "tone": 19997,
+   "os": 16,
+   "nonconverged": 0
+  },
+  "standard/P1 0.45 mA/2V/4k": {
+   "margin_db": 33.354658077047304,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -151.29636644872275,
+   "tone": 19997,
+   "os": 16,
+   "nonconverged": 0
+  },
+  "standard/P1 0.45 mA/2V/7k": {
+   "margin_db": 38.6112308568795,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -156.55293922855495,
+   "tone": 19997,
+   "os": 16,
+   "nonconverged": 0
+  },
+  "standard/P1 0.45 mA/2V/off": {
+   "margin_db": 51.99593122210413,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -169.93763959377958,
+   "tone": 19997,
+   "os": 16,
+   "nonconverged": 0
+  },
+  "standard/P1 0.45 mA/8V/4k": {
+   "margin_db": 21.722748457374593,
+   "worst_hz": 1332.0,
+   "worst_dbfs": -134.46195046323786,
+   "tone": 19637,
+   "os": 16,
+   "nonconverged": 0
+  },
+  "standard/P1 0.45 mA/8V/7k": {
+   "margin_db": 28.996166649916077,
+   "worst_hz": 5705.0,
+   "worst_dbfs": -142.23518354673072,
+   "tone": 19997,
+   "os": 16,
+   "nonconverged": 0
+  },
+  "standard/P1 0.45 mA/8V/off": {
+   "margin_db": 40.80225002189319,
+   "worst_hz": 5705.0,
+   "worst_dbfs": -154.04126691870783,
+   "tone": 19997,
+   "os": 16,
+   "nonconverged": 0
+  },
+  "standard/P1 0.6 mA/2V/4k": {
+   "margin_db": 26.44615161465407,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -144.38785998632952,
+   "tone": 19997,
+   "os": 16,
+   "nonconverged": 0
+  },
+  "standard/P1 0.6 mA/2V/7k": {
+   "margin_db": 31.689159597047507,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -149.63086796872295,
+   "tone": 19997,
+   "os": 16,
+   "nonconverged": 0
+  },
+  "standard/P1 0.6 mA/2V/off": {
+   "margin_db": 45.05254280657104,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -162.9942511782465,
+   "tone": 19997,
+   "os": 16,
+   "nonconverged": 0
+  },
+  "standard/P1 0.6 mA/8V/4k": {
+   "margin_db": 17.947391222768005,
+   "worst_hz": 1332.0,
+   "worst_dbfs": -130.68659322863127,
+   "tone": 19637,
+   "os": 16,
+   "nonconverged": 0
+  },
+  "standard/P1 0.6 mA/8V/7k": {
+   "margin_db": 25.199679719933343,
+   "worst_hz": 5705.0,
+   "worst_dbfs": -138.438696616748,
+   "tone": 19997,
+   "os": 16,
+   "nonconverged": 0
+  },
+  "standard/P1 0.6 mA/8V/off": {
+   "margin_db": 34.28733367299779,
+   "worst_hz": 3038.0,
+   "worst_dbfs": -153.9435345201681,
+   "tone": 3037,
+   "os": 16,
+   "nonconverged": 0
+  },
+  "standard/T 0.1 mA/2V/4k": {
+   "margin_db": 43.59694477176416,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -161.5386531434396,
+   "tone": 19997,
+   "os": 16,
+   "nonconverged": 0
+  },
+  "standard/T 0.1 mA/2V/7k": {
+   "margin_db": 48.85235394126124,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -166.7940623129367,
+   "tone": 19997,
+   "os": 16,
+   "nonconverged": 0
+  },
+  "standard/T 0.1 mA/2V/off": {
+   "margin_db": 62.23577008747435,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -180.1774784591498,
+   "tone": 19997,
+   "os": 16,
+   "nonconverged": 0
+  },
+  "standard/T 0.1 mA/8V/4k": {
+   "margin_db": 28.638764539410346,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -146.5804729110858,
+   "tone": 19997,
+   "os": 16,
+   "nonconverged": 0
+  },
+  "standard/T 0.1 mA/8V/7k": {
+   "margin_db": 33.88045131794715,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -151.8221596896226,
+   "tone": 19997,
+   "os": 16,
+   "nonconverged": 0
+  },
+  "standard/T 0.1 mA/8V/off": {
+   "margin_db": 47.24702164374193,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -165.18873001541738,
+   "tone": 19997,
+   "os": 16,
+   "nonconverged": 0
+  },
+  "standard/T 0.25 mA/2V/4k": {
+   "margin_db": 39.438658608272306,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -157.38036697994775,
+   "tone": 19997,
+   "os": 16,
+   "nonconverged": 0
+  },
+  "standard/T 0.25 mA/2V/7k": {
+   "margin_db": 44.660430609984445,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -162.6021389816599,
+   "tone": 19997,
+   "os": 16,
+   "nonconverged": 0
+  },
+  "standard/T 0.25 mA/2V/off": {
+   "margin_db": 57.99241529421778,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -175.93412366589322,
+   "tone": 19997,
+   "os": 16,
+   "nonconverged": 0
+  },
+  "standard/T 0.25 mA/8V/4k": {
+   "margin_db": 24.38211017668081,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -142.32381854835626,
+   "tone": 19997,
+   "os": 16,
+   "nonconverged": 0
+  },
+  "standard/T 0.25 mA/8V/7k": {
+   "margin_db": 29.596554448933574,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -147.53826282060902,
+   "tone": 19997,
+   "os": 16,
+   "nonconverged": 0
+  },
+  "standard/T 0.25 mA/8V/off": {
+   "margin_db": 42.92160777986467,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -160.86331615154012,
+   "tone": 19997,
+   "os": 16,
+   "nonconverged": 0
+  },
+  "standard/T 0.35 mA/2V/4k": {
+   "margin_db": 36.251295389264556,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -154.19300376094,
+   "tone": 19997,
+   "os": 16,
+   "nonconverged": 0
+  },
+  "standard/T 0.35 mA/2V/7k": {
+   "margin_db": 41.457344525063235,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -159.39905289673868,
+   "tone": 19997,
+   "os": 16,
+   "nonconverged": 0
+  },
+  "standard/T 0.35 mA/2V/off": {
+   "margin_db": 54.76573720104031,
+   "worst_hz": 4106.0,
+   "worst_dbfs": -172.70744557271576,
+   "tone": 19997,
+   "os": 16,
+   "nonconverged": 0
+  },
+  "standard/T 0.35 mA/8V/4k": {
+   "margin_db": 9.815667065928821,
+   "worst_hz": 5705.0,
+   "worst_dbfs": -123.05468396274347,
+   "tone": 19997,
+   "os": 16,
+   "nonconverged": 0
+  },
+  "standard/T 0.35 mA/8V/7k": {
+   "margin_db": 13.871662455280898,
+   "worst_hz": 5705.0,
+   "worst_dbfs": -127.11067935209554,
+   "tone": 19997,
+   "os": 16,
+   "nonconverged": 0
+  },
+  "standard/T 0.35 mA/8V/off": {
+   "margin_db": 25.65925430829158,
+   "worst_hz": 5705.0,
+   "worst_dbfs": -138.89827120510623,
+   "tone": 19997,
+   "os": 16,
+   "nonconverged": 0
+  }
+ }
+}

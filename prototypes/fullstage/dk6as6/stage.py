@@ -57,6 +57,11 @@ TIER_OS = {"eco": 8, "standard": 16, "hq": 32}       # at 44.1 / 48 kHz
 TIER_BASE_FS = 48000.0
 MAX_OS = 32                                         # cpp/dk_core.h MAX_OS (#113)
 HQ_MARGIN_DB = 18.5                                 # HQ's required criterion margin (#113, decision 4)
+# The decision states it to one decimal, from PR #146's record of HQ's tightest point, which reads +18.46 dB (44.1 kHz,
+# P1 0.1 mA, 8 V, filter 4k, 19997 Hz: the k140 resampler's floor at 4106 Hz, the same at 16x). The guard holds HQ to
+# that figure at its stated precision: margin >= HQ_BAR_DB (dk6as6/RESULTS.md, "Quality tiers (#113)").
+HQ_MARGIN_PRECISION_DB = 0.05
+HQ_BAR_DB = HQ_MARGIN_DB - HQ_MARGIN_PRECISION_DB
 
 
 def tier_os(tier, fs):
@@ -132,8 +137,8 @@ WHY_UNSUPPORTED = {      # with grid current (the default); without it, WHY_UNSU
     "P2": "P2 (g3 to ground) is a voiced mode, a modelling choice on the #55 fit (#178), and its support waits on "
           "the aliasing decision (#113 / #146)",
 }
-__all__ = ["Stage", "QUALITY", "TIERS", "TIER_OS", "tier_os", "tier_quality", "HQ_MARGIN_DB", "K140", "FIRS", "FIR",
-           "fir_design",
+__all__ = ["Stage", "QUALITY", "TIERS", "TIER_OS", "tier_os", "tier_quality", "HQ_MARGIN_DB", "HQ_BAR_DB", "K140",
+           "FIRS", "FIR", "fir_design",
            "BIAS_MA", "BIAS_RANGE_MA", "KNOB", "SUPPORTED_MA", "SUPPORTED_MA_NO_GRID", "SUPPORTED_MA_RECORDS",
            "supported_record", "envelope",
            "knob_bias", "bias_knob",

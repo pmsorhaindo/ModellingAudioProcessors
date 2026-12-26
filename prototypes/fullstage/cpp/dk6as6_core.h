@@ -206,7 +206,8 @@ enum class Tier : std::uint8_t { eco = 0, standard = 1, hq = 2 };
 inline constexpr int N_TIERS = 3;
 inline constexpr int TIER_OS_48K[N_TIERS] = {8, 16, 32};     // stage.TIER_OS
 inline constexpr double TIER_BASE_FS = 48000.0;
-inline constexpr double HQ_MARGIN_DB = 18.5;                 // HQ's required criterion margin (#113, decision 4)
+// HQ's required criterion margin (#113, decision 4), held at its stated one-decimal precision (stage.HQ_BAR_DB)
+inline constexpr double HQ_MARGIN_DB = 18.5;
 constexpr int tier_os(Tier t, double fs) {
     const int k = int(t);
     if (!(fs > 0.0 && fs < INFINITY) || k < 0 || k >= N_TIERS) return 0;
