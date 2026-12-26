@@ -190,6 +190,12 @@ inline bool supported(Mode m, double bias_ma, double hardness = HARDNESS) {   //
 // before #113 (standard 8x, hq 16x, stage.QUALITY), at which every committed record, vector and benchmark was made;
 // they keep those names' meaning out of the offered tiers.
 inline constexpr Quality OS8{8, 0.0}, OS16{16, 0.0}, OS32{32, 0.0};
+// The pre-#113 names of OS8 / OS16, kept only so an older harness still compiles against this core (bench-6as6.yml's
+// paired control builds the base branch's bench_6as6.cpp against the head's core). Not the offered tiers.
+[[deprecated("8x, the pre-#113 standard: use OS8, or tier_quality(Tier::standard, fs) for the offered tier")]]
+inline constexpr Quality STANDARD = OS8;
+[[deprecated("16x, the pre-#113 hq: use OS16, or tier_quality(Tier::hq, fs) for the offered tier")]]
+inline constexpr Quality HQ = OS16;
 
 /* The offered qualities (Michael's decision on #113, 25 Dec 2026, decision 4): each is a TARGET INTERNAL RATE,
  * TIER_OS_48K[tier] x 48 kHz, so the factor halves as the host rate doubles:
