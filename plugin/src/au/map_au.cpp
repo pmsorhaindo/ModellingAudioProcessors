@@ -18,7 +18,8 @@
  *                          never takes parameter values from a restore in progress (restore_seq_, a seqlock), and a
  *                          restore that fails or throws puts the previous values back and ends the seqlock (RAII).
  *   scheduled parameters   AUBase's own slicing: immediate events take effect at their buffer offsets (the render is
- *                          split there and the store updated per slice). Its event list is a std::vector: Initialize
+ *                          split there and the store updated per slice; ours at an offset above 0 are queued without
+ *                          AUBase's write at queue time, which would apply them from frame 0, #194). Its event list is a std::vector: Initialize
  *                          reserves kMaxScheduledEvents, and an immediate event beyond that capacity in one render
  *                          cycle is not appended, so the render thread never grows it. Such an event is applied at
  *                          once (as AUBase applies every immediate event when it is scheduled) and, after the render's
@@ -145,10 +146,11 @@ public:
             const UInt32 off = e.eventValues.immediate.bufferOffset;   // NOLINT union
             const bool ours = e.scope == kAudioUnitScope_Global && e.element == 0 && e.parameter < kNumParams;
             if (list.size() < list.capacity()) {
-                // AUBase also writes an immediate event to the store as soon as it is queued. A lone Maths
-                // event at a later offset would then change the law at frame zero. Queue it directly within
-                // the reserve and let AUBase apply it at the slice boundary.
-                if (ours && e.parameter == kMath6 && off > 0) list.push_back(e);
+                // AUBase also writes an immediate event to the store as soon as it is queued, so a lone event of
+                // any parameter at a later offset would take effect from frame zero (#194; #192 fixed only Maths).
+                // Queue ours at a later offset directly, within the reserve: AUBase's slicing applies it at its
+                // offset. At offset 0 the early write is the slice's own value, so AUBase's path is kept.
+                if (ours && off > 0) list.push_back(e);
                 else Base::ScheduleParameter(&e, 1);
                 if (ours) sched_.queued(e.parameter, off);
             } else {
