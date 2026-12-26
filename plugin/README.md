@@ -1,8 +1,8 @@
 # plugin/ — AU v2 + VST 3 wrapper of the C++ DK cores (#22, #114)
 
 The first loadable plugin. It wraps two valve stages behind one Valve parameter ([Valve paths](#valve-paths-114)):
-the 6AS6 pentode stage `dk6as6::Stage` from
-[`prototypes/fullstage/cpp/dk6as6_core.h`](../prototypes/fullstage/cpp/dk6as6_core.h) (Gyre's v1 distortion stage,
+the 6AS6 pentode stage `dk6as6::LiveStereoStage` from
+[`prototypes/fullstage/cpp/dk6as6_stereo.h`](../prototypes/fullstage/cpp/dk6as6_stereo.h) (Gyre's v1 distortion stage,
 #104), and `dkcore::StereoStage` from [`prototypes/fullstage/cpp/dk_core.h`](../prototypes/fullstage/cpp/dk_core.h),
 the validated 12AX7 common-cathode stage (#75 option A). The wrapper is a thin one of our own, written directly against the Steinberg
 VST® 3 SDK and Apple's AudioUnitSDK ([licensing plan](../docs/licensing-and-wrapper-plan.md), section 6). It does not
@@ -27,9 +27,9 @@ these, so a renamed plugin looks like a new plugin to them, and old sessions wil
 | `src/au/map_au.cpp` | AU v2 effect (`ausdk::AUEffectBase`) |
 | `src/*/Info.plist.in` | bundle plists, filled from `map_identity.h` |
 | `tests/smoothing_test.cpp` | #73 / #115: full-range Drive / Output / Bias moves during a sine and silence on both paths (worst step vs a continuous reference, stated limits), 6AS6 Mode switches, block sizes 16 / 64 / 512, the Drive ramp vs aliasing ([12AX7 results](../prototypes/fullstage/cpp/RESULTS-smoothing.md), [6AS6 results](../prototypes/fullstage/cpp/RESULTS-smoothing-6as6.md)) |
-| `tests/engine_test.cpp` | engine tests, both paths: exact null vs each path's core (3 qualities × 44.1 / 48 / 96 kHz, stereo and mono; 6AS6 modes, the T cap, the filter), bypass, live quality / bias / valve / mode switches with no allocation, lock or listed syscall in `process()`, null after a switch, a 6AS6 mono → stereo change without re-activation (#183), NaN / inf input and parameters, saved-state decoding |
+| `tests/engine_test.cpp` | engine tests, both paths: exact null vs each path's core (3 qualities × 44.1 / 48 / 96 kHz, stereo and mono; 6AS6 modes, the T cap, the filter), bypass, live quality / bias / valve / mode / maths switches with no allocation, lock or listed syscall in `process()`, null after a switch, 6AS6 mono → stereo changes without re-activation under both maths settings (#183), NaN / inf input and parameters, saved-state decoding |
 | `tests/rt_hooks.cpp` | test-only dylib linked into the engine test: counts locks, waits, allocations and common syscalls on the audio thread (dyld interposing) |
-| `tests/null_vst3.cpp`, `tests/null_au.cpp` | offline renders **through the built plugins** (VST 3 hosting classes; AudioComponent API), compared to the direct core of either path; live valve switch; saved state (round trip, pre-#114 states, refused / sanitized values) |
+| `tests/null_vst3.cpp`, `tests/null_au.cpp` | offline renders **through the built plugins** (VST 3 hosting classes; AudioComponent API), compared to the direct core of either path; live valve switch; saved state (round trip, pre-#114 and pre-Maths states, refused / sanitized values) |
 | `tests/run_checks.sh` | runs the tests, the Steinberg validator, auval with `--au`, and strictness-10 pluginval when `PLUGINVAL` points to the external executable |
 | `install.sh` | installs both macOS bundles for a local smoke test |
 
@@ -96,7 +96,7 @@ Record the source commit or CI run, Live and macOS versions, and the result for 
 
 ## Parameters
 
-IDs are what hosts store; 0–4 are the pre-#114 IDs, unchanged, and 5–8 are new (`src/map_params.h`).
+Hosts store parameter IDs. IDs 0–8 are unchanged and Maths is appended at 9 (`src/map_params.h`).
 
 | ID | parameter | path | range (default) | what |
 |---|---|---|---|---|
@@ -109,6 +109,7 @@ IDs are what hosts store; 0–4 are the pre-#114 IDs, unchanged, and 5–8 are n
 | 6 | 6AS6 Bias | 6AS6 | 0.1–0.6 mA (0.45) | target DC cathode current (#110); the core solves the Rk that draws it. **T caps it at 0.5 mA**. 20 ms ramp in the core along the mode's bias line (#115) |
 | 7 | 6AS6 Mode | 6AS6 | P1 / T / P2 (experimental) (P1) | the Distortion switch (#111); a 27.5 ms one-voice switch in the core: 2.5 ms fade-out into a linear stand-in, 5 ms bridge, 20 ms fade-in (#115) |
 | 8 | 6AS6 Filter | 6AS6 | Off / 4k / 7k (Off) | the post-distortion low-pass (#103), 15 ms crossfade in the core |
+| 9 | 6AS6 Maths | 6AS6 | Fast / Exact (Fast) | vector fast law or per-lane libm, selected at the next engine chunk (#164) |
 
 **Latency: one constant per sample rate**, whatever valve and quality run: **130 samples at 44.1 kHz, 82 elsewhere**
 (the 48 kHz-rate geometry), the largest stage latency there (6AS6 HQ). The stages' own latencies are 12AX7 113 / 69
@@ -127,8 +128,13 @@ plugin reported the stage's own latency, so its latency grows by that pad.
   8, against 0.108 FS for the old single swap. The circuit's own operating-point transient (a thump) remains: it is
   physical and present in the continuous reference. Details:
   [RESULTS-smoothing.md](../prototypes/fullstage/cpp/RESULTS-smoothing.md).
+- **6AS6 Maths (#164)** selects the valve law for both channels. Fast uses vector maths in the two-lane Newton
+  solver. Exact uses scalar libm on each lane, as in the mono reference. Both use the same libm DC solve. Automation
+  changes only the next solve and preserves capacitor, filter, resampler and bridge histories, including any
+  switch or ramp in progress. There is no worker build, muted interval or latency change. Select Exact from the
+  start of a render for reference parity. Switching to it mid-render retains the prior Fast history.
 - **6AS6 Bias and Mode (#115)** move on the audio thread, without the worker; the engine passes the targets to the
-  running stages (`dk6as6::LiveStage`, one per channel) once per 256-sample chunk. Details:
+  running `dk6as6::LiveStereoStage` once per 256-sample chunk. Details:
   [RESULTS-smoothing-6as6.md](../prototypes/fullstage/cpp/RESULTS-smoothing-6as6.md).
   - *Bias*: the #73 method ported. A 20 ms linear ramp along the mode's bias line, one exact pack per **internal**
     sample (the 6AS6 stage has no cathode bypass capacitor, so Rk is in the signal path), landing on the Rk that draws
@@ -141,8 +147,8 @@ plugin reported the stage's own latency, so its latency grows by that pad.
     1 mV RMS at the stage, R² < 0.5, or a gain above 20, beyond what the stage can have), re-installs the voice at the
     new mode and the current bias
     (bounded: a pack copy and a few DC solves), runs it 5 ms behind the stand-in, then fades the stand-in into it over
-    20 ms. A switch costs no more CPU than the stage: 51–53 % of a 64-sample period in stereo at Standard on this
-    repo's M1, against 133–208 % for the first, two-voice design (`map_switch_cpu`).
+    20 ms. For steady and switching costs on the M1, see the
+    [live stereo measurements](../prototypes/fullstage/cpp/RESULTS-cpu-6as6.md#live-stereo-in-gyre-164).
   - *Mode limits*: a mode switch with a signal has its own, loosened step limit (Michael, 1 Dec 2026): 0.5 V at the
     stage, 7.81e-3 FS here, and 2× below a hard switch. It covers the reported 0.023–0.23 V with 2.2× margin; the
     switch measures 3.4e-4–1.32e-3 FS at Drive 1 here (at least 67.5× below a hard switch). In silence, and for bias,
@@ -164,16 +170,21 @@ plugin reported the stage's own latency, so its latency grows by that pad.
 
 ## Default Quality and CPU (#143)
 
-**A new instance opens on the 6AS6 path at Standard (8×)**, P1 0.45 mA, filter off. This is Michael's decision of
-27 Nov 2026, and it knowingly trades the #113 inaudibility criterion for CPU.
+**A new instance opens on the 6AS6 path at Standard (8×)**, P1 0.45 mA, filter off, Fast maths.
+The choice of Standard follows Michael’s decision of 27 Nov 2026 and trades the #113 inaudibility criterion for CPU.
 - At that setting Standard misses the criterion at 8 V drive: by 18.7 dB at 48 kHz and 12.7 dB at 44.1 kHz. At 2 V
   it passes by ≥ 52 dB.
-- HQ meets it (+41.7 / +40.8 dB) and stays selectable, but in stereo at 48 kHz it overruns the callback at the
-  median on an Apple M1 (measured below).
+- HQ meets it (+41.7 / +40.8 dB) and stays selectable. The original two-mono implementation
+  overran the callback at the median on an Apple M1.
 - These margins are PR #146's sweep on the shipping core, for inputs below 20 kHz. Between 20 kHz and Nyquist, HQ
   fails by up to 76.7 dB, and Standard was not measured there (#147).
 
-**M1 CPU (quiet-window run, 1 Dec 2026).** These are % of one core at 48 kHz, one instance, block 64, at
+**M1 live stereo (#164, 22 Dec 2026).** Fast used 33–35% of the 64-frame callback at Standard and 70% at HQ
+in steady state (median, 48 kHz). With simultaneous mode and bias changes the medians rose to 43% and 86–87%.
+Exact used 54% at Standard and 109% at HQ in steady state. Exact HQ exceeded the callback budget.
+See [method and overruns](../prototypes/fullstage/cpp/RESULTS-cpu-6as6.md#live-stereo-in-gyre-164).
+
+**Earlier M1 CPU baseline (quiet-window run, 1 Dec 2026).** These are % of one core at 48 kHz, one instance, block 64, at
 0.5–8 V peak. Block p50 / p99 are in % of the 1.333 ms callback.
 - Harness: the #20 harness (`python3 -m cpp.bench --core 6as6 --flags=-O3 --seconds 2 --reps 11`), two runs that
   agree to within 1.00–1.04×.
@@ -187,18 +198,9 @@ plugin reported the stage's own latency, so its latency grows by that pad.
 | 12AX7 (`StereoStage`, libm) | 19.5–23.7 % | 37.9–41.7 % | not timed apart (≤ HQ stereo, inferred) |
 | 6AS6 (two mono stages, libm) | **55–68 %** (p50 53–68 %, p99 75–91 %) | **109–119 %** (p50 106–115 %, p99 137–165 %) | 54–60 % |
 
-So 6AS6 Standard stereo stays inside the 64-sample callback at the block p50 and p99, though its slowest blocks
-exceed it. The harness runs at user priority and cannot separate those blocks from preemption. HQ stereo overruns
-the callback at the median. All of this is at 48 kHz, under the measured conditions. Live itself was not timed. Michael accepted these near-quiet figures as #143's M1 timing on 1 Dec 2026, "for now";
-a clean idle rerun can come later. They time `dk6as6::Stage`. The plugin now runs #161's `LiveStage`, whose own
-timing in the same window agrees: 52 % / 104–108 % of the callback at Standard / HQ. #135's opt-in two-lane vector
-kernel, merged in #163 but not used by the plugin (libm stays the default), measured 0.50–0.52× of these in the
-same window: HQ stereo 54–60 %. The full record, with method, load, spread and the earlier loaded runs, is
-`prototypes/fullstage/cpp/m1_timing/README.md`.
-
-The 12AX7 path's mono runs the same `StereoStage` with one signal on both lanes, so it was not timed apart.
-`kQualityDefault` and `kValveDefault` (`src/map_params.h`) hold the default, and the engine test checks it. Revisit
-it when #135's kernel (or other CPU work) brings 6AS6 HQ stereo clearly under one core.
+The table records the earlier two-mono baseline. The [full record](../prototypes/fullstage/cpp/m1_timing/README.md)
+includes load and spread. For the current engine, see [live stereo in Gyre](../prototypes/fullstage/cpp/RESULTS-cpu-6as6.md#live-stereo-in-gyre-164).
+The 12AX7 path's mono runs the same `StereoStage` with one signal on both lanes.
 
 ## Valve paths (#114)
 
@@ -208,7 +210,7 @@ separate binary. A 12AX7-only build is #145's fallback and is not built here.
 **Shared by both paths:** Drive, Output, Quality, Bypass and their ramps; the host full scale ↔ volts map below
 (unchanged, the same constants for both); the engine's 256-sample chunking, dry-delay ring and bypass crossfade; the
 worker thread and the two-slot switch; latency reporting. **Per path:** the stage objects; 12AX7 Bias (Rk scale) on
-the 12AX7 path; 6AS6 Bias (mA), Mode and Filter on the 6AS6 path. A control of the other path is kept but has no
+the 12AX7 path; 6AS6 Bias (mA), Mode, Filter and Maths on the 6AS6 path. A control of the other path is kept but has no
 effect: the 12AX7 Rk-scale Bias and the 6AS6 cathode-current Bias are different quantities, so neither is mapped onto
 the other.
 
@@ -227,16 +229,17 @@ On the 6AS6 path a change between Eco and Standard builds nothing (both run 8×)
 **Saved state and presets.** Every save carries both paths' values, so switching the path and back restores the
 same sound, and a session reopens on the path it was saved on.
 - VST 3: the pre-#114 layout first (`int32` 1, then the 5 normalized values Drive … Bypass), then the #114 extension
-  (`int32` magic `GYR2`, `int32` extension version 1, the 4 values Valve … Filter). A pre-#114 build checks the
+  (`int32` magic `GYR2`, `int32` extension version 2, the 5 values Valve … Maths). An extension version 1
+  loads its four values through Filter and defaults Maths to Fast. A pre-#114 build checks the
   version, reads the 5 values and ignores the rest, so a session saved by this build still opens there with its
   shared and 12AX7 values (rolling back keeps them). A state without the extension is the 12AX7 plugin: it loads on
   the 12AX7 path with the 6AS6 values at their defaults. Another head version, a stream short of its values, or a
   NaN / inf value is refused and nothing changes; a finite value outside 0..1 is clamped.
 - VST 3 host values: a NaN / inf normalized value from the host (processor queue or controller) is ignored, so it
-  never reaches the saved state or an integer conversion. List parameters (Quality, Valve, Mode, Filter) round a
+  never reaches the saved state or an integer conversion. List parameters (Quality, Valve, Mode, Filter, Maths) round a
   normalized value to the nearest entry on both sides: the controller's display uses the processor's
   `index_from_norm` rather than `StringListParameter`'s floor, so the two agree between entries too.
-- AU: AUBase's ClassInfo plus a `gyre-state-version` key (a pre-#114 build ignores the key and the IDs it lacks).
+- AU: AUBase's ClassInfo plus a `gyre-state-version` key (now 3). Older presets without ID 9 load Fast.
   RestoreState first sets every parameter to its default, so a preset defines all of them; a ClassInfo without the key
   is from before #114 and loads on the 12AX7 path (set before AUBase announces the preset); NaN and out-of-range values
   are sanitized (`sanitize_plain`). If AUBase refuses the preset, or throws while decoding it, the previous values come
@@ -298,17 +301,16 @@ the host of anything. The AU tail time and VST 3 `getTailSamples()` follow the r
 - A 6AS6 Mode switch passes for 27.5 ms through a linear stand-in of the stage, so the distortion of both modes is
   partly missing there (the loosened switch limit, above). At Drive 8 the new mode then settles over ~0.1 s from rest.
   A Mode change during a switch waits for it to finish (at most 27.5 ms).
-- The 6AS6 path costs about 2.6× the 12AX7's instructions per sample and has no stereo SIMD kernel (README-6as6.md,
-  "CPU"); HQ stereo overruns one Apple M1 core at 48 kHz (109–119 %, p50 106–115 % of a 64-sample callback, quiet-window run), and the default is Standard ([Default Quality and CPU](#default-quality-and-cpu-143)).
 - On the 6AS6 path a mono instance runs the left stage only. If a host changes from mono to stereo without
   re-activating, the right stage is reset to the current Mode, Bias and Filter at the first stereo block (#183), so the
-  right channel starts from rest there, as after a re-activation, while the left one carries on.
+  right channel starts from rest while the left one carries on. If their mode or bias clocks differ, the two mono
+  voices run independently until both have settled. The next sub-block then shares the SIMD kernel again.
 - Sample rates other than 48 kHz are untested against the reference (#74). The plugin prepares at whatever rate the
   host gives. The wrapper's nulls were run at 44.1, 48 and 96 kHz, and the validators process at many more rates;
   neither tells whether the model is accurate there.
 - Quality and valve changes reach the stage through the worker. They land about 5 ms (wall clock) plus the build time
   after the parameter changes, also in an offline render that runs faster than real time. The 12AX7 Bias (since #73)
-  and the 6AS6 Bias, Mode and Filter (since #115) do not go through the worker: they are sample-aligned and build
+  and the 6AS6 Bias, Mode, Filter and Maths do not go through the worker: they are sample-aligned and build
   nothing (`engine_test` 4c counts the builds).
 - Reported tail: latency + 0.2 s on the 12AX7 path, about 6 × the slowest time constant of its circuit values
   (Ck · Rk = 33 ms); latency + 0.8 s on the 6AS6 path, about 6 × its slowest coupling RC (Cout · (Ra + Rl) =

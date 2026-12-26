@@ -18,7 +18,7 @@
  * Exit status 0 only if the null is exact (max abs diff 0) and the live and state checks pass.
  *
  *   map_null_au [--fs 48000] [--quality 1] [--drive 2] [--bias 1.25] [--output 1.25] [--seconds 2]
- *               [--valve 1] [--bias6 0.3] [--mode6 0] [--filter6 0]
+ *               [--valve 1] [--bias6 0.3] [--mode6 0] [--filter6 0] [--math6 0]
  */
 #include "null_common.h"
 
@@ -230,6 +230,7 @@ int main(int argc, char** argv) {
     CHECK(AudioUnitSetParameter(au, mapvs::kBias6, kAudioUnitScope_Global, 0, float(s.bias6), 0));
     CHECK(AudioUnitSetParameter(au, mapvs::kMode6, kAudioUnitScope_Global, 0, float(s.mode6), 0));
     CHECK(AudioUnitSetParameter(au, mapvs::kFilter6, kAudioUnitScope_Global, 0, float(s.filter6), 0));
+    CHECK(AudioUnitSetParameter(au, mapvs::kMath6, kAudioUnitScope_Global, 0, float(s.math6), 0));
     CHECK(AudioUnitInitialize(au));
     CHECK(AudioUnitAddPropertyListener(au, kAudioUnitProperty_PresentPreset, on_property, nullptr));
 
@@ -396,7 +397,7 @@ int main(int argc, char** argv) {
         ok = ok && st == noErr && rr == noErr && hooked == 0 && kept && adopted;
     }
 
-    // 2c. immediate events take effect at their buffer offsets (AUBase's slices): Drive 1 at frame 0, 8 at frame 128
+    // 2c. immediate events take effect at their buffer offsets (AUBase's slices): Drive 1 at frame 0, 8 and a Maths change at 128
     {
         CHECK(AudioUnitSetParameter(au, mapvs::kDrive, kAudioUnitScope_Global, 0, 1.0f, 0));
         AudioUnitUninitialize(au);
@@ -413,21 +414,25 @@ int main(int argc, char** argv) {
             case mapvs::kValve: ref.set_valve(int(v)); break;
             case mapvs::kBias6: ref.set_bias6(v); break;
             case mapvs::kMode6: ref.set_mode6(int(v)); break;
+            case mapvs::kMath6: ref.set_math6(int(v)); break;
             case mapvs::kFilter6: ref.set_filter6(int(v)); break;
             default: break;
             }
         }
         if (!ref.prepare(s.fs)) { std::fprintf(stderr, "FAIL: reference engine\n"); return 1; }
-        AudioUnitParameterEvent two[2] = {};
+        AudioUnitParameterEvent events[3] = {};
         for (int k = 0; k < 2; ++k) {
-            two[k].scope = kAudioUnitScope_Global;
-            two[k].parameter = mapvs::kDrive;
-            two[k].eventType = kParameterEvent_Immediate;
-            two[k].eventValues.immediate.bufferOffset = k ? 128u : 0u;
-            two[k].eventValues.immediate.value = k ? 8.0f : 1.0f;
+            events[k].scope = kAudioUnitScope_Global;
+            events[k].parameter = mapvs::kDrive;
+            events[k].eventType = kParameterEvent_Immediate;
+            events[k].eventValues.immediate.bufferOffset = k ? 128u : 0u;
+            events[k].eventValues.immediate.value = k ? 8.0f : 1.0f;
         }
         std::vector<float> aL(1024), aR(1024), eL(1024), eR(1024);
-        CHECK(AudioUnitScheduleParameters(au, two, 2));
+        events[2] = events[1];
+        events[2].parameter = mapvs::kMath6;
+        events[2].eventValues.immediate.value = float(1 - s.math6);
+        CHECK(AudioUnitScheduleParameters(au, events, 3));
         CHECK(render_once(au, in, aL, aR, 0, 512, 0.0));
         CHECK(render_once(au, in, aL, aR, 512, 512, 512.0));   // no events: Drive stays 8
         const float* ri[2] = {L.data(), R.data()};
@@ -435,6 +440,7 @@ int main(int argc, char** argv) {
         ref.set_drive(1.0);
         ref.process(ri, ro, 2, 128);
         ref.set_drive(8.0);
+        ref.set_math6(1 - s.math6);
         const float* ri2[2] = {L.data() + 128, R.data() + 128};
         float* ro2[2] = {eL.data() + 128, eR.data() + 128};
         ref.process(ri2, ro2, 2, 384);
@@ -443,9 +449,10 @@ int main(int argc, char** argv) {
         ref.process(ri3, ro3, 2, 512);
         ref.release();
         const Diff a = compare(aL, eL), b = compare(aR, eR);
-        std::printf("scheduled Drive 1 @ frame 0, 8 @ frame 128: AU output vs an Engine run 0-128 at 1, then 8: max abs diff "
+        std::printf("scheduled Drive 1 @ frame 0, 8 and a Maths change @ frame 128: AU vs Engine max abs diff "
                     "L %.3g R %.3g\n", a.max_abs, b.max_abs);
-        ok = ok && a.max_abs == 0.0 && b.max_abs == 0.0 && a.nonfinite == 0 && a.peak_ref > 0.0;
+        ok = ok && a.max_abs == 0.0 && b.max_abs == 0.0 && a.nonfinite == 0 && a.peak_ref > 0.0 &&
+             get_param(au, mapvs::kMath6) == float(1 - s.math6);
         CHECK(AudioUnitSetParameter(au, mapvs::kDrive, kAudioUnitScope_Global, 0, float(s.drive), 0));
         t0 = 1024.0;
     }
@@ -466,6 +473,7 @@ int main(int argc, char** argv) {
         // round trip, after moving every parameter away
         for (AudioUnitParameterID id = 0; id < mapvs::kNumParams; ++id)
             CHECK(AudioUnitSetParameter(au, id, kAudioUnitScope_Global, 0, float(mapvs::sanitize_plain(id, 1e9)), 0));
+        CHECK(AudioUnitSetParameter(au, mapvs::kMath6, kAudioUnitScope_Global, 0, 1.0f - values[mapvs::kMath6], 0));
         CHECK(AudioUnitSetProperty(au, kAudioUnitProperty_ClassInfo, kAudioUnitScope_Global, 0, &saved, sizeof saved));
         bool same = has_key && int(std::lround(values[mapvs::kValve])) == other_valve;
         for (AudioUnitParameterID id = 0; id < mapvs::kNumParams; ++id) same = same && get_param(au, id) == values[id];
@@ -529,6 +537,7 @@ int main(int argc, char** argv) {
         CHECK(AudioUnitSetParameter(au, mapvs::kValve, kAudioUnitScope_Global, 0, float(mapvs::k6AS6), 0));
         CHECK(AudioUnitSetParameter(au, mapvs::kBias6, kAudioUnitScope_Global, 0, 0.2f, 0));
         CHECK(AudioUnitSetParameter(au, mapvs::kMode6, kAudioUnitScope_Global, 0, float(mapvs::kT), 0));
+        CHECK(AudioUnitSetParameter(au, mapvs::kMath6, kAudioUnitScope_Global, 0, float(mapvs::kExact), 0));
         CFPropertyListRef legacy = edit_state(saved, true, 0xffffffffu, 0.0f);
         // a pre-#114 blob has only IDs 0..4: rename the new IDs to IDs no build defines, which AUBase ignores
         {
@@ -562,7 +571,8 @@ int main(int argc, char** argv) {
                    g_valve_at_preset == float(mapvs::k12AX7) &&
                    get_param(au, mapvs::kBias6) == float(mapvs::kBias6Range.def) &&
                    get_param(au, mapvs::kMode6) == float(mapvs::kMode6Default) &&
-                   get_param(au, mapvs::kFilter6) == float(mapvs::kFilter6Default);
+                   get_param(au, mapvs::kFilter6) == float(mapvs::kFilter6Default) &&
+                   get_param(au, mapvs::kMath6) == float(mapvs::kFast);
         for (AudioUnitParameterID id = 0; id < AudioUnitParameterID(mapvs::kNumParamsV1); ++id)
             old = old && get_param(au, id) == values[id];
         std::printf("pre-#114 ClassInfo (no key, IDs 0-4 only): the 12AX7 path (also when PresentPreset is announced: "

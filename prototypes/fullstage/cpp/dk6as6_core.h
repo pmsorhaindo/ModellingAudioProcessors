@@ -2012,6 +2012,7 @@ public:
     const PostFilter& post_filter() const { return lpf_; }
 
 private:
+    template <int> friend class LiveStereoStageT;
     friend struct AdaptiveOsProbe;  // #148 research access to prepared packs and histories, separate from #115.
 
     Status install(double fs_base, int os, const Pack& p, Lpf lpf, const FirDesign& fir) {
@@ -2095,7 +2096,7 @@ private:
     // One internal sample's bias on the line (#115, after line_plan): the matrices and the rest constants at bias b
     // (clamped), referenced to the plan's currents, the table's Rk corrected along the move; x re-expressed so that the
     // absolute history x_dc + x is kept, as #73 does. At the plan's end the exact pack (final_). Nothing when there.
-    void line_follow(double b) noexcept {
+    template <class T> void line_follow(double b, T (&x)[NX]) noexcept {
         const double bl = line_->clamp(b);
         if (bl == b_line_) return;
         double xo[NX];
@@ -2115,7 +2116,7 @@ private:
             pack_.supported = supported(pack_.mode, bl, pack_.g.hardness);
             at_exact_ = false;
         }
-        for (int i = 0; i < NX; ++i) x_[i] = x_[i] + (xo[i] - pack_.x_dc[i]);
+        for (int i = 0; i < NX; ++i) x[i] = x[i] + dkcore::simd::bcast<T>(xo[i] - pack_.x_dc[i]);
         b_line_ = bl;
         ++stats_.line_updates;
     }
@@ -2131,7 +2132,7 @@ private:
             if (!std::isfinite(x)) { x = 0.0; ++stats_.nonfinite_inputs; }
             rs_.up(x, u);
             for (int j = 0; j < os; ++j) {
-                if (bias && planned_) line_follow(j == os - 1 ? bias[i] : b0 + db * double(j + 1) / double(os));
+                if (bias && planned_) line_follow(j == os - 1 ? bias[i] : b0 + db * double(j + 1) / double(os), x_);
                 y[j] = lpf_.tick(tick<GRID, M>(u[j], rec, i * std::size_t(os) + std::size_t(j)));
             }
             const double yd = rs_.down(y);
@@ -2344,66 +2345,12 @@ public:
         dkcore::ScopedFlushDenormals ftz;
         if (!prepared_) { for (std::size_t i = 0; i < n; ++i) out[i] = 0.0; return; }
         read_targets();
-        constexpr std::uint32_t mask = RING - 1;
-        static_assert((RING & (RING - 1)) == 0, "the bridge's ring is a power of two");
         for (std::size_t off = 0; off < n;) {
-            if (phase_ == Phase::idle && want_ != voice_.pack().mode && !failed_) start_switch();
-            std::size_t len = n - off < std::size_t(SUB) ? n - off : std::size_t(SUB);
-            if (phase_ != Phase::idle && std::size_t(left_) < len) len = std::size_t(left_);
-            const double* bp = nullptr;
-            const double b_start = b_;
-            if (b_left_ > 0) {                           // the bias at the end of each base sample of this sub-block
-                for (std::size_t i = 0; i < len; ++i) {
-                    if (b_left_ > 0) {
-                        --b_left_;
-                        b_ = b_left_ == 0 ? b_tgt_ : b_ + b_step_;
-                    }
-                    bias_[i] = b_;
-                }
-                bp = bias_;
-            }
-            // the driven input into the bridge's delay line (read first: in and out may alias), then the voice
-            for (std::size_t i = 0; i < len; ++i) {
-                const double x = drive_ * in[off + i];
-                ring_[(pos_ + std::uint32_t(i)) & mask] = std::isfinite(x) ? x : 0.0;
-            }
-            voice_.process_line(in + off, y_, len, bp, b_start);
-            for (std::size_t i = 0; i < len; ++i) {
-                const double xd = ring_[(pos_ + std::uint32_t(i) - std::uint32_t(lat_)) & mask], y = y_[i];
-                double o = y;
-                switch (phase_) {
-                case Phase::idle:                       // the bridge's gain, tracked: leaky least squares of y on xd
-                    sxy_ = ls_a_ * sxy_ + y * xd;
-                    sxx_ = ls_a_ * sxx_ + xd * xd;
-                    syy_ = ls_a_ * syy_ + y * y;
-                    // a finite input far outside any signal (e.g. the largest double) overflows the sums, and leaky
-                    // sums never recover from inf / NaN: start the fit again (review round 4)
-                    if (!(std::isfinite(sxy_) && std::isfinite(sxx_) && std::isfinite(syy_))) sxy_ = sxx_ = syy_ = 0.0;
-                    break;
-                case Phase::fade_out: {
-                    const double w = double(out_len_ - left_ + int(i) + 1) / double(out_len_);
-                    o = (1.0 - w) * y + w * g_ * xd;
-                    break;
-                }
-                case Phase::bridge:
-                    o = g_ * xd;
-                    break;
-                case Phase::fade_in: {
-                    const double w = double(in_len_ - left_ + int(i) + 1) / double(in_len_);
-                    o = (1.0 - w) * g_ * xd + w * y;
-                    break;
-                }
-                }
-                // the bridge multiplies the input outside the voice's own output check: a finite input far outside
-                // any signal can overflow it. Written as 0 and counted, as the voice does (review round 4).
-                if (!std::isfinite(o)) { o = 0.0; ++nonfinite_; }
-                out[off + i] = o;
-            }
-            pos_ = (pos_ + std::uint32_t(len)) & mask;
-            if (phase_ != Phase::idle) {
-                left_ -= int(len);
-                if (left_ == 0) next_phase();
-            }
+            const std::size_t len = sub_length(n - off);
+            const double start = b_;
+            const double* bp = begin_sub(in + off, len);
+            voice_.process_line(in + off, y_, len, bp, start);
+            end_sub(out + off, len);
             off += len;
         }
     }
@@ -2435,6 +2382,74 @@ public:
     std::uint64_t nonconverged() const { return retired_nonconv_ + voice_.stats().nonconverged; }
 
 private:
+    template <int> friend class LiveStereoStageT;
+    static constexpr std::uint32_t mask = RING - 1;
+    static_assert((RING & (RING - 1)) == 0, "the bridge's ring is a power of two");
+
+    // The mono and stereo drivers share the same sub-block boundaries, bias clock and per-channel bridge.
+    std::size_t sub_length(std::size_t n) noexcept {
+        if (phase_ == Phase::idle && want_ != voice_.pack().mode && !failed_) start_switch();
+        std::size_t len = n < std::size_t(SUB) ? n : std::size_t(SUB);
+        if (phase_ != Phase::idle && std::size_t(left_) < len) len = std::size_t(left_);
+        return len;
+    }
+    const double* begin_sub(const double* in, std::size_t len) noexcept {
+        const double* bp = nullptr;
+        if (b_left_ > 0) {                           // the bias at the end of each base sample of this sub-block
+            for (std::size_t i = 0; i < len; ++i) {
+                if (b_left_ > 0) {
+                    --b_left_;
+                    b_ = b_left_ == 0 ? b_tgt_ : b_ + b_step_;
+                }
+                bias_[i] = b_;
+            }
+            bp = bias_;
+        }
+        // the driven input into the bridge's delay line (read first: in and out may alias), then the voice
+        for (std::size_t i = 0; i < len; ++i) {
+            const double x = drive_ * in[i];
+            ring_[(pos_ + std::uint32_t(i)) & mask] = std::isfinite(x) ? x : 0.0;
+        }
+        return bp;
+    }
+    void end_sub(double* out, std::size_t len) noexcept {
+        for (std::size_t i = 0; i < len; ++i) {
+            const double xd = ring_[(pos_ + std::uint32_t(i) - std::uint32_t(lat_)) & mask], y = y_[i];
+            double o = y;
+            switch (phase_) {
+            case Phase::idle:                       // the bridge's gain, tracked: leaky least squares of y on xd
+                sxy_ = ls_a_ * sxy_ + y * xd;
+                sxx_ = ls_a_ * sxx_ + xd * xd;
+                syy_ = ls_a_ * syy_ + y * y;
+                // a finite input far outside any signal (e.g. the largest double) overflows the sums, and leaky
+                // sums never recover from inf / NaN: start the fit again (review round 4)
+                if (!(std::isfinite(sxy_) && std::isfinite(sxx_) && std::isfinite(syy_))) sxy_ = sxx_ = syy_ = 0.0;
+                break;
+            case Phase::fade_out: {
+                const double w = double(out_len_ - left_ + int(i) + 1) / double(out_len_);
+                o = (1.0 - w) * y + w * g_ * xd;
+                break;
+            }
+            case Phase::bridge:
+                o = g_ * xd;
+                break;
+            case Phase::fade_in: {
+                const double w = double(in_len_ - left_ + int(i) + 1) / double(in_len_);
+                o = (1.0 - w) * g_ * xd + w * y;
+                break;
+            }
+            }
+            // the bridge multiplies the input outside the voice's own output check: a finite input far outside
+            // any signal can overflow it. Written as 0 and counted, as the voice does (review round 4).
+            if (!std::isfinite(o)) { o = 0.0; ++nonfinite_; }
+            out[i] = o;
+        }
+        pos_ = (pos_ + std::uint32_t(len)) & mask;
+        if (phase_ != Phase::idle) {
+            left_ -= int(len);
+            if (left_ == 0) next_phase();
+        }
+    }
     enum class Phase : std::uint8_t { idle, fade_out, bridge, fade_in };
     void read_targets() noexcept {
         const double t = bias_t_.load(std::memory_order_relaxed);

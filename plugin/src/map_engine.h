@@ -1,6 +1,6 @@
 /* map_engine.h -- the realtime engine shared by the AU and VST 3 wrappers (#22, #114).
  *
- * Two valve paths (#114): the 6AS6 DK stage (dk6as6::Stage, one per channel; Gyre's v1 stage, #104) and the 12AX7 DK
+ * Two valve paths (#114): the 6AS6 DK stage (dk6as6::LiveStereoStage; Gyre's v1 stage, #104) and the 12AX7 DK
  * stage (dkcore::StereoStage, #75 option A). The Valve parameter picks one. The wrappers only translate host calls;
  * everything with realtime rules lives here. Design: plugin/README.md, "Valve paths".
  *
@@ -13,8 +13,8 @@
  *                                 thread: a stage's prepare() (matrix build, DC solve; the 6AS6 Rk solve).
  *
  * Slots. prepare() of a stage must not run while that stage is processed, so the engine owns two slots. Each slot
- * holds both kinds of stage (a StereoStage, and per channel a dk6as6::LiveStage with the three modes' bias lines it
- * shares), allocated once in the constructor, and the configuration it was last built for (valve and quality; on the
+ * holds both kinds of stage (a StereoStage and a dk6as6::LiveStereoStage with three bias lines), allocated once in the
+ * constructor, and the configuration it was last built for (valve and quality, on the
  * 6AS6 path also the mode and bias it was prepared at). The worker builds the idle slot whenever the requested valve
  * or quality differs from the running one, and publishes its index with a release store. The audio thread fades the
  * output out (5 ms), switches slots at a block boundary, acknowledges, and fades back in (5 ms). The worker only
@@ -22,11 +22,11 @@
  * waits on the audio thread.
  *
  * Applied live by the audio thread, once per chunk, without the worker: Drive, Output, Bypass (both paths), the
- * 12AX7 Bias (StereoStage::set_bias, the core's 20 ms ramp, #73), and on the 6AS6 path (#115, dk6as6::LiveStage) the
+ * 12AX7 Bias (StereoStage::set_bias, the core's 20 ms ramp, #73), and on the 6AS6 path (#115, dk6as6::LiveStereoStage) the
  * Bias (a 20 ms ramp along the mode's bias line, one exact pack per internal sample, no matrix build), the Mode (a
  * 27.5 ms one-voice switch: 2.5 ms fade-out into a linear stand-in, 5 ms with the voice re-installed at the new mode
- * behind it, 20 ms fade-in; never two voices) and the Filter (the core's 15 ms crossfade, #103). Method and
- * measurements: prototypes/fullstage/cpp/RESULTS-smoothing-6as6.md.
+ * behind it, 20 ms fade-in), the Filter (the core's 15 ms crossfade, #103) and Maths (same histories, next solve).
+ * Method and measurements in prototypes/fullstage/cpp/RESULTS-smoothing-6as6.md.
  *
  * Drive and Output: linear ramps over 20 ms in the wrapper, applied per sample at the host rate. Drive is applied to
  * the input before the stage, so before its upsampler (the drive-aliasing check in tests/smoothing_test.cpp). The
@@ -43,7 +43,7 @@
 #ifndef MAP_ENGINE_H
 #define MAP_ENGINE_H
 
-#include "dk6as6_core.h"   // includes dk_core.h
+#include "dk6as6_stereo.h"
 #include "map_params.h"
 
 #include <atomic>
@@ -97,6 +97,7 @@ public:
     void set_bias6(double ma) { store(bias6_t_, kBias6Range, ma); }           // 6AS6 path, mA (T capped at build)
     void set_mode6(int m) { mode6_t_.store(clamp_index(m, kNumModes6), std::memory_order_relaxed); }
     void set_filter6(int f) { filter6_t_.store(clamp_index(f, kNumFilters6), std::memory_order_relaxed); }
+    void set_math6(int m) { math6_t_.store(clamp_index(m, kNumMaths6), std::memory_order_relaxed); }
     void set_bypass(bool b) { bypass_t_.store(b, std::memory_order_relaxed); }
     void set_host_bypass(bool b) { host_bypass_t_.store(b, std::memory_order_relaxed); }
     void request_reset() { reset_req_.store(true, std::memory_order_relaxed); }
@@ -169,7 +170,7 @@ private:
     struct Slot {
         dkcore::StereoStage tri;                        // 12AX7, both channels
         dk6as6::Lines lines6;                           // 6AS6: the three modes' bias lines, shared by both channels
-        dk6as6::LiveStage pen[kMaxChannels];            // 6AS6, one per channel (#115: live bias and mode, one voice)
+        dk6as6::LiveStereoStage pen;                    // 6AS6, one voice, two lanes
         Config cfg;
         int latency = 0;
         bool experimental = false;
@@ -184,7 +185,7 @@ private:
     void begin_chunk() noexcept;
     void adopt(int slot) noexcept;
     void publish_6as6(const Slot& s) noexcept;
-    void send_6as6_targets(Slot& s) noexcept;          // the Mode, Bias and Filter targets to both 6AS6 stages
+    void send_6as6_targets(Slot& s) noexcept;          // the live 6AS6 targets, once for both lanes
     void reset_audio_state() noexcept;
     void start_worker();
     void stop_worker();
@@ -197,7 +198,7 @@ private:
     std::atomic<double> drive_t_{kDriveRange.def}, bias_t_{kBiasRange.def}, output_t_{kOutputRange.def},
         bias6_t_{kBias6Range.def};
     std::atomic<int> quality_t_{kQualityDefault}, valve_t_{kValveDefault}, mode6_t_{kMode6Default},
-        filter6_t_{kFilter6Default};
+        filter6_t_{kFilter6Default}, math6_t_{kMath6Default};
     std::atomic<bool> bypass_t_{false}, host_bypass_t_{false}, reset_req_{false};
 
     // worker <-> audio thread handshake

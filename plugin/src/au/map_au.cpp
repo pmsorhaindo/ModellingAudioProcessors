@@ -105,6 +105,7 @@ public:
         case kBias6: fill(info, CFSTR("6AS6 Bias (mA)"), kAudioUnitParameterUnit_Generic, kBias6Range); break;
         case kMode6: fill_list(info, CFSTR("6AS6 Mode"), kNumModes6, kMode6Default); break;
         case kFilter6: fill_list(info, CFSTR("6AS6 Filter"), kNumFilters6, kFilter6Default); break;
+        case kMath6: fill_list(info, CFSTR("6AS6 Maths"), kNumMaths6, kMath6Default); break;
         default: return kAudioUnitErr_InvalidParameter;
         }
         return noErr;
@@ -118,12 +119,13 @@ public:
         case kValve: list = kValveNames; count = kNumValves; break;
         case kMode6: list = kMode6Names; count = kNumModes6; break;
         case kFilter6: list = kFilter6Names; count = kNumFilters6; break;
+        case kMath6: list = kMath6Names; count = kNumMaths6; break;
         default: return kAudioUnitErr_InvalidProperty;
         }
         if (!outStrings) return noErr;                  // asking whether strings exist
         constexpr int kMaxNames = 3;
         static_assert(int(kNumQualities) <= kMaxNames && int(kNumValves) <= kMaxNames && int(kNumModes6) <= kMaxNames &&
-                      int(kNumFilters6) <= kMaxNames, "every list fits");
+                      int(kNumFilters6) <= kMaxNames && int(kNumMaths6) <= kMaxNames, "every list fits");
         CFStringRef names[kMaxNames];
         for (int i = 0; i < count; ++i)
             names[i] = CFStringCreateWithCString(kCFAllocatorDefault, list[i], kCFStringEncodingUTF8);
@@ -143,7 +145,11 @@ public:
             const UInt32 off = e.eventValues.immediate.bufferOffset;   // NOLINT union
             const bool ours = e.scope == kAudioUnitScope_Global && e.element == 0 && e.parameter < kNumParams;
             if (list.size() < list.capacity()) {
-                Base::ScheduleParameter(&e, 1);             // push_back within capacity: no allocation
+                // AUBase also writes an immediate event to the store as soon as it is queued. A lone Maths
+                // event at a later offset would then change the law at frame zero. Queue it directly within
+                // the reserve and let AUBase apply it at the slice boundary.
+                if (ours && e.parameter == kMath6 && off > 0) list.push_back(e);
+                else Base::ScheduleParameter(&e, 1);
                 if (ours) sched_.queued(e.parameter, off);
             } else {
                 // past the reserve: applied at once (as AUBase does for every immediate event when it is scheduled),
@@ -254,6 +260,7 @@ private:
         case kBias6: engine_.set_bias6(v); break;
         case kMode6: engine_.set_mode6(int(v)); break;
         case kFilter6: engine_.set_filter6(int(v)); break;
+        case kMath6: engine_.set_math6(int(v)); break;
         default: break;
         }
     }

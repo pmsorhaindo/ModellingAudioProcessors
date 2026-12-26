@@ -3,7 +3,7 @@
  * it. Prints, per configuration, the thread CPU time and wall time of each process() call (median, p95, max) and how
  * many exceed the host period, before switching and during each switch (LIVE_OUT_S + LIVE_BRIDGE_S + LIVE_IN_S).
  *
- *   map_switch_cpu [--rt] [--quality 1|2] [--block 64]
+ *   map_switch_cpu [--rt] [--exact] [--quality 1|2] [--block 64]
  *     --rt   run the calling thread under a Mach time-constraint policy for the period and pace process() calls to it
  *            (each call starts at its period boundary, as an audio I/O thread's callbacks do; macOS). Without pacing a
  *            time-constraint thread that runs back to back exceeds its constraint and is demoted, which measures the
@@ -60,10 +60,11 @@ static Stats stats(std::vector<double> v, double period) {
 }
 
 int main(int argc, char** argv) {
-    bool rt = false;
+    bool rt = false, exact = false;
     int quality = mapvs::kStandard, block = 64;
     for (int i = 1; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--rt")) rt = true;
+        else if (!std::strcmp(argv[i], "--exact")) exact = true;
         else if (!std::strcmp(argv[i], "--quality") && i + 1 < argc) quality = std::atoi(argv[++i]);
         else if (!std::strcmp(argv[i], "--block") && i + 1 < argc) block = std::max(1, std::atoi(argv[++i]));
     }
@@ -71,17 +72,18 @@ int main(int argc, char** argv) {
     if (rt) time_constraint(period);
     const int switch_blocks =
         int(std::ceil((dk6as6::LIVE_OUT_S + dk6as6::LIVE_BRIDGE_S + dk6as6::LIVE_IN_S) * fs / block));
-    std::printf("map_switch_cpu: 48 kHz, block %d (period %.3f ms), quality %d, stereo, %s\n", block, period, quality,
-                rt ? "time-constraint thread" : "default thread");
+    std::printf("map_switch_cpu: 48 kHz, block %d (period %.3f ms), quality %d, stereo %s, %s\n", block, period, quality,
+                exact ? "Exact" : "Fast", rt ? "time-constraint thread" : "default thread");
     for (double drive : {1.0, 8.0})
         for (bool ramp : {false, true}) {
             auto e = std::make_unique<mapvs::Engine>();
             e->set_valve(mapvs::k6AS6);
             e->set_quality(quality);
+            e->set_math6(exact ? mapvs::kExact : mapvs::kFast);
             e->set_drive(drive);
             e->set_mode6(mapvs::kP1);
             e->set_bias6(0.45);
-            e->prepare(fs);
+            if (!e->prepare(fs) || e->active_valve() != mapvs::k6AS6 || e->active_quality() != quality) return 1;
             const std::size_t nb = std::size_t(block);
             std::vector<float> L(nb), R(nb), oL(nb), oR(nb);
             long n = 0;

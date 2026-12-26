@@ -56,15 +56,19 @@ Testing is in Ableton Live only; other hosts are out of scope for now (#182, clo
   sourced (#123, PR #179; #178).
 - **6AS6 C++ core** (`prototypes/fullstage/cpp/README-6as6.md`, #104, PR #133). `dk6as6_core.h` reproduces the
   44 committed `dk6as6.validate` results (48 kHz, standard and hq) with the C++ core in place of the Python stage.
-  `LiveStage` moves Bias and Mode on the audio thread without allocation or locks (#115, PR #161). PR #163 adds
-  opt-in fast maths, a lazier Jacobian and a two-lane stereo kernel; the plugin does not use them yet.
-- **6AS6 CPU** (`prototypes/fullstage/cpp/m1_timing/README.md`, Apple M1, 48 kHz, one instance, quiet-window run,
-  #143). Standard 8× stereo takes 55–68 % of one core; HQ 16× stereo takes 109–119 % and overruns a 64-sample
-  callback at the median.
-- **Plugin** (`plugin/README.md`, #22). AU v2 and VST 3 wrappers under the code name Gyre (#116), with a Valve
-  parameter that picks the 6AS6 stage or the stereo 12AX7 stage (#114). A new instance opens on the 6AS6 path at
-  Standard, P1 0.45 mA, filter off (#143, PR #162). Parameters: Drive, Output, Quality, Bypass and Valve; 12AX7 Bias;
-  6AS6 Bias (T capped at 0.5 mA), Mode (P2 experimental only) and Filter. 6AS6 Bias and Mode change live,
+  `LiveStage` moves Bias and Mode on the audio thread without allocation or locks (#115, PR #161).
+  Gyre's `LiveStereoStage` uses the two-lane kernel from PR #163 for live bias ramps and mode switches
+  (#164, PR #192). The channels share the bias update and keep separate signal histories.
+- **6AS6 CPU** ([live stereo measurements](prototypes/fullstage/cpp/RESULTS-cpu-6as6.md#live-stereo-in-gyre-164),
+  Apple M1, 48 kHz, 64 frames). In the paced run, median steady-state CPU with Fast used 33–35% of the callback
+  at Standard 8× and 70% at HQ 16×. Exact used 54% and 109% respectively, exceeding the budget at HQ.
+  The [earlier quiet-window measurements](prototypes/fullstage/cpp/m1_timing/README.md) cover two mono stages (#143).
+- **Plugin** ([plugin guide](plugin/README.md), #22). The AU v2 and VST 3 builds of Gyre (#116) offer the
+  6AS6 and stereo 12AX7 stages (#114). A new instance opens on 6AS6 at Standard, P1 0.45 mA, filter off
+  (#143, PR #162), with Fast maths. Both paths share Drive, Output, Quality, Bypass and Valve. The 12AX7 has
+  its own Bias control. The 6AS6 has Bias (T capped at 0.5 mA), Mode (P2 experimental only), Filter and
+  **6AS6 Maths** (ID 9). Hosts can automate and save Fast (vector maths) or Exact (per-lane libm) without
+  resetting the running stage. Older presets without the parameter load Fast. 6AS6 Bias and Mode change live,
   sample-aligned (#115). A 6AS6 instance that a host changes from mono to stereo without re-activating resets the
   right stage at the first stereo block (#183, PR #189). The engine test checks for no allocation, lock or listed
   syscall on the audio thread, and offline renders through both plugins null exactly against each path's C++ core.
