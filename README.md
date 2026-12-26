@@ -99,8 +99,9 @@ Testing is in Ableton Live only; other hosts are out of scope for now (#182, clo
   decision ([#113][i113]; Michael settled it on 25 Dec 2026, and the quality tiers, the 0.35 mA T cap and the tier
   guard implement it).
 - **Open v0.1 pull requests** (drafts, not merged): the v0.1 WebView editor, [PR #149][p149] (#105).
-- **Aliasing.** On the 6AS6 path Standard (the default) meets #113's inaudibility criterion over the supported
-  envelope for inputs below 20 kHz, HQ meets it by ≥ 18.5 dB, and Eco does not (it is held to a measured-baseline
+- **Aliasing.** On the 6AS6 path, at 44.1 and 48 kHz (88.2–192 kHz spot-checked; no claim at other rates, #214),
+  Standard (the default) meets #113's inaudibility criterion over the supported envelope for inputs below 20 kHz, HQ
+  meets it with ≥ +18.46 dB to spare, and Eco does not (it is held to a measured-baseline
   ratchet); `prototypes/fullstage/dk6as6/RESULTS.md`, "Quality tiers (#113)". Inputs between 20 kHz and Nyquist image
   into the audio band on both stages (#147).
 - **Level.** The host full scale ↔ stage volts mapping is provisional, and at the same Output the 6AS6 path plays

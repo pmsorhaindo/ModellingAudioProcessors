@@ -211,9 +211,16 @@ def guard_points(fs, recs=None):
     return {k: int(r["tone"]) for k, r in sorted(best.items())}
 
 
+def solver_failed(m):
+    """A measured point with any non-converged or out-of-law sample (as #104's guard, cpp/aliasing_6as6.py): its margin
+    is not a measurement of the stage, so it fails whatever it reads. A point without the counters fails too."""
+    return not (m.get("nonconverged") == 0 and m.get("out_of_law") == 0)
+
+
 def compare(measured, baseline, tol=TOLERANCE_DB):
-    """measured / baseline: {key: {margin_db, ...}}. Returns rows (key, tier, margin, base, bar, status): FAIL criterion
-    (under the tier's bar), FAIL ratchet (more than tol under the baseline margin), FAIL missing, or ok."""
+    """measured / baseline: {key: {margin_db, nonconverged, out_of_law, ...}}. Returns rows (key, tier, margin, base,
+    bar, status): FAIL solver (any non-converged or out-of-law sample), FAIL criterion (under the tier's bar), FAIL
+    ratchet (more than tol under the baseline margin), FAIL missing, or ok."""
     rows = []
     for k in sorted(set(measured) | set(baseline)):
         tier = k.split("/")[0]
@@ -221,7 +228,9 @@ def compare(measured, baseline, tol=TOLERANCE_DB):
         if m is None or b is None:
             rows.append((k, tier, m and m["margin_db"], b and b["margin_db"], bar, "FAIL missing"))
             continue
-        if bar is not None and not m["margin_db"] >= bar:
+        if solver_failed(m):
+            st = "FAIL solver"
+        elif bar is not None and not m["margin_db"] >= bar:
             st = "FAIL criterion"
         elif not m["margin_db"] >= b["margin_db"] - tol:
             st = "FAIL ratchet"
@@ -250,16 +259,18 @@ def guard(fs, workers, json_out=None, update=False, reason=None):
     t0 = time.perf_counter()
     with ProcessPoolExecutor(workers, initializer=_init_guard, initargs=(VC.EXE, CLI_OPTS)) as ex:
         res = list(ex.map(_job, [j for _, j in jobs]))
-    measured = {k: {f: r[f] for f in ("margin_db", "worst_hz", "worst_dbfs", "tone", "os", "nonconverged")}
+    measured = {k: {f: r[f] for f in ("margin_db", "worst_hz", "worst_dbfs", "tone", "os", "nonconverged",
+                                      "out_of_law")}
                 for (k, _), r in zip(jobs, res)}
     wall = time.perf_counter() - t0
     if update:
         if CLI_OPTS:
             raise SystemExit("baselines are written from the default path only (libm, mono)")
-        bad = [k for k, m in measured.items() if bar_db(k.split("/")[0]) is not None
-               and not m["margin_db"] >= bar_db(k.split("/")[0])]
+        bad = [k for k, m in measured.items() if solver_failed(m) or (bar_db(k.split("/")[0]) is not None
+               and not m["margin_db"] >= bar_db(k.split("/")[0]))]
         if bad:
-            raise SystemExit(f"refusing to write a baseline with points under their tier's bar: {bad}")
+            raise SystemExit(f"refusing to write a baseline with points under their tier's bar or with non-converged "
+                             f"/ out-of-law samples: {bad}")
         with open(baseline_path(fs), "w") as fh:
             json.dump(dict(format=FORMAT, fs=fs, reason=reason, updated=datetime.date.today().isoformat(),
                            tolerance_db=TOLERANCE_DB, method=method(), values=measured), fh, indent=1)

@@ -3273,13 +3273,20 @@ rate keeps each tier's aliasing. This is a spot check on the same tones, not the
 and 48 kHz and other rates use its 48 kHz first stage (`dk_core.h` `K140_FIR`), and the 6AS6 stage has no ngspice
 comparison at these rates (README, "Not done").
 
+**Other host rates have no claim** (PR #213 review): the first-stage FIR is chosen by an exact match on the rate
+(`dk_core.h` `first_fir_taps`), so an unlisted rate gets the 48 kHz design. Below 48 kHz, that design's transition
+band is too wide for the rate: at 44,101 Hz Standard reads **−74.06 dB** (T 0.35 mA, 8 V, 4k, 19,997 Hz; a resampler
+product at 4,107 Hz), against +9.82 dB at 44,100 Hz and +31.12 dB at 47,999 Hz. Choosing the design for unlisted
+rates (both stages, Python and C++, and the 12AX7 path's identical lookup) is #214.
+
 ### The CI guard (`cpp/inaudible_6as6.py guard`, jobs `aliasing (6as6 C++ core, 48000 / 44100 Hz)`)
 
 Per rate, for each tier × setting × drive × post-filter position, the tone with the smallest margin in
 `cpp/inaudible_6as6.json` (126 points per rate), re-measured with the full 1.25 s settle and 1 s window. Standard must
 reach margin ≥ 0, HQ ≥ 18.45 dB (above), Eco nothing absolute; every point must read within 1.5 dB of its committed
-margin (`cpp/inaudible_6as6_baseline[_44100].json`, written from the libm mono path; `--update-baseline` refuses a
-Standard or HQ point under its bar). A second step runs the same keys on the fast law and the two-lane kernel, what
+margin (`cpp/inaudible_6as6_baseline[_44100].json`, written from the libm mono path); and any point with a
+non-converged or out-of-law sample fails whatever its margin (as #104's guard; PR #213 review). `--update-baseline`
+refuses a Standard or HQ point under its bar, and any point with such a sample. A second step runs the same keys on the fast law and the two-lane kernel, what
 the plugin runs: locally both rates read the baselines exactly (largest difference 0.0000 dB, 0 failing; 58–60 s per
 rate on 7 workers). It replaces #104's dBc guard in CI (`cpp/aliasing_6as6.py`, whose records and baselines stay).
 The Python stage's dBc guard (`dk6as6/aliasing_guard.py`, jobs `aliasing (6as6, …)`) still runs on its pre-#113 keys,

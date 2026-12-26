@@ -108,12 +108,16 @@ custom editor; builds without #105 display the host parameter names directly.)*
     | Quality | 44.1 / 48 kHz | 88.2 / 96 kHz | 176.4 / 192 kHz | Aliasing |
     |---|---|---|---|---|
     | `Eco` | 8× | 4× | 2× | Lowest CPU. Not held to the inaudibility target: strongly driven high notes can leave audible aliasing. |
-    | `Standard` (default) | 16× | 8× | 4× | Every alias product inaudible for inputs below 20 kHz, across the supported `P1` and `T` settings. |
-    | `HQ` | 32× | 16× | 8× | The same target with at least 18.5 dB to spare. Heavy CPU: a mixdown / render setting. |
+    | `Standard` (default) | 16× | 8× | 4× | Every alias product inaudible for inputs below 20 kHz, across the supported `P1` and `T` settings (as measured: see below). |
+    | `HQ` | 32× | 16× | 8× | The same target with about 18.5 dB to spare (at least 18.46 dB measured). Heavy CPU: a mixdown / render setting. |
 
     "Inaudible" here is a stated, measured target, not a listening test: every alias product below −100 dBFS and at
     least 10 dB under the threshold of hearing, with a full-scale sine at 105 dB SPL (details in
     `prototypes/fullstage/dk6as6/RESULTS.md`, "Quality tiers (#113)"). `P2 (experimental)` is not covered.
+    **Where it was measured:** at 44.1 and 48 kHz on every supported `P1` / `T` setting, at 2 and 8 V drive, in every
+    Filter position, on 29 test tones from 1 kHz up to 19.997 kHz. At 88.2, 96, 176.4 and 192 kHz only the two hardest
+    settings were spot-checked, on 7 tones. **Other sample rates carry no aliasing claim.** In particular, an unusual
+    rate below 48 kHz other than 44.1 kHz (for example 44,101 Hz) can alias audibly even at `Standard` (#214).
   - On **`12AX7 DK`**: `Eco` runs 4× (with pre-warped valve capacitances), `Standard` runs 8×, and `HQ` runs 16×, at
     any sample rate.
   - Quality changes rebuild in the background and transition with a brief 5 ms fade out / 5 ms fade in without

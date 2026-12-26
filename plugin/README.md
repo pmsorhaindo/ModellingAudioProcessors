@@ -173,12 +173,14 @@ plugin reported the stage's own latency, so its latency grows by that pad.
 
 **A new instance opens on the 6AS6 path at Standard**, P1 0.45 mA, filter off, Fast maths. Standard is Michael's
 choice of default (#143, 27 Nov 2026). Since #113 (Michael, 25 Dec 2026) the 6AS6 qualities are target internal rates
-(the table above), each with its own aliasing bar for inputs below 20 kHz, measured on the C++ core over the supported
-envelope (P1 0.1–0.6 mA, T 0.1–0.35 mA, filter off / 4k / 7k, 2 and 8 V; `prototypes/fullstage/dk6as6/RESULTS.md`,
+(the table above), each with its own aliasing bar for inputs below 20 kHz, measured on the C++ core at 44.1 and
+48 kHz over the supported envelope (P1 0.1–0.6 mA, T 0.1–0.35 mA, filter off / 4k / 7k, 2 and 8 V; 88.2–192 kHz
+spot-checked; no claim at other rates, #214; `prototypes/fullstage/dk6as6/RESULTS.md`,
 "Quality tiers (#113)"; CI: `aliasing (6as6 C++ core, …)`):
 - **Eco, 8×**: a 1.5 dB regression ratchet on its measured margins only; it does not meet the inaudibility criterion.
 - **Standard, 16×** (the default): meets the criterion everywhere in that envelope.
-- **HQ, 32×**: meets it by at least 18.5 dB. A render tier: about twice Standard's CPU.
+- **HQ, 32×**: meets it with ≥ +18.46 dB to spare (the decision's +18.5 dB to one decimal; Michael's call on
+  PR #213). A render tier: about twice Standard's CPU.
 - Inputs between 20 kHz and Nyquist are #147, tracked separately.
 Before #113 the default ran 8× (now Eco's factor), so the default's CPU has about doubled: in the CPU records below,
 "Standard" is 8× (today's Eco) and "HQ" 16× (today's Standard). **Per tier (26 Dec 2026, M1, 48 kHz, stereo Fast,

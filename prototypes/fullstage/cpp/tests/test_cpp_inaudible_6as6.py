@@ -25,7 +25,7 @@ def test_the_sweep_covers_the_whole_grid_once():
     assert len(got) == len(set(got)) and set(got) == want
     assert all(r["os"] == S.tier_os(r["tier"], r["fs"]) for r in DATA)
     assert all(r["tone"] < 20000 for r in DATA)
-    assert all(r["nonconverged"] == 0 for r in DATA)
+    assert all(r["nonconverged"] == 0 and r["out_of_law"] == 0 for r in DATA)
     assert all(r["supported"] and S.supported(r["mode"], r["bias_ma"]) for r in DATA)
     assert {tuple(s) for s in json.load(open(I.SWEEP_JSON))["settings"]} == set(I.SETTINGS)
 
@@ -80,10 +80,11 @@ def test_guard_keys_and_baselines_come_from_the_sweep(fs):
         assert base["values"][k]["tone"] == tone
         assert abs(base["values"][k]["margin_db"] - r["margin_db"]) < 1e-3, k
         assert base["values"][k]["os"] == S.tier_os(k.split("/")[0], fs)
+        assert not I.solver_failed(base["values"][k]), k        # no baseline from a point with solver failures
 
 
-def _m(x):
-    return {"margin_db": x}
+def _m(x, nonconverged=0, out_of_law=0):
+    return {"margin_db": x, "nonconverged": nonconverged, "out_of_law": out_of_law}
 
 
 def test_compare_fails_under_the_bar_and_on_the_ratchet():
@@ -106,6 +107,17 @@ def test_compare_fails_under_the_bar_and_on_the_ratchet():
     assert I.compare({"hq/x": _m(20.0)}, {})[0][-1] == "FAIL missing"
 
 
+@pytest.mark.parametrize("tier,margin", [("eco", -40.0), ("standard", 9.8), ("hq", 20.0)])
+def test_compare_fails_any_solver_failure(tier, margin):
+    """A point that passes its bar and ratchet still fails with one non-converged or out-of-law sample (as #104's
+    guard), or when the counters are missing."""
+    base = {f"{tier}/x": _m(margin)}
+    assert I.compare({f"{tier}/x": _m(margin)}, base)[0][-1] == "ok"
+    assert I.compare({f"{tier}/x": _m(margin, nonconverged=1)}, base)[0][-1] == "FAIL solver"
+    assert I.compare({f"{tier}/x": _m(margin, out_of_law=1)}, base)[0][-1] == "FAIL solver"
+    assert I.compare({f"{tier}/x": {"margin_db": margin}}, base)[0][-1] == "FAIL solver"
+
+
 def test_one_live_guard_point_reproduces_its_baseline():
     """The tightest Standard key at 44.1 kHz, measured now on the C++ core, reads its committed margin."""
     fs = 44100
@@ -113,6 +125,6 @@ def test_one_live_guard_point_reproduces_its_baseline():
     k = min((k for k in base if k.startswith("standard/")), key=lambda k: base[k]["margin_db"])
     tier, setting, drive, lpf = k.split("/")
     r = I.measure(fs, tier, setting.split()[0], float(setting.split()[1]), float(drive[:-1]), lpf, base[k]["tone"])
-    assert r["os"] == 16 and r["nonconverged"] == 0
+    assert r["os"] == 16 and r["nonconverged"] == 0 and r["out_of_law"] == 0
     assert abs(r["margin_db"] - base[k]["margin_db"]) < 0.01
     assert r["margin_db"] >= 0.0

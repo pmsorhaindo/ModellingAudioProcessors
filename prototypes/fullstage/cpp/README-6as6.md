@@ -350,11 +350,13 @@ bars and what they mean are in `dk6as6/RESULTS.md`, "Quality tiers (#113)".
 
 **Guard (CI, `aliasing (6as6 C++ core, 48000 / 44100 Hz)`).** Per rate, for every tier × setting × drive × post-filter
 position, the sweep's worst tone (126 points per rate), re-measured with full 1 s windows after the 1.25 s settle:
-Standard must pass the criterion (margin ≥ 0), HQ by ≥ 18.5 dB (`HQ_MARGIN_DB`), Eco only its ratchet; every point
-within 1.5 dB of its committed margin (`inaudible_6as6_baseline[_44100].json`). A second step runs the same keys on the
-fast law and the two-lane kernel (what the plugin runs) against the same bars and baselines. To update a baseline
-intentionally: `python -m cpp.inaudible_6as6 guard --fs N --update-baseline --reason "..."` (refused while any
-Standard or HQ point is under its bar).
+Standard must pass the criterion (margin ≥ 0), HQ by ≥ 18.45 dB (`stage.HQ_BAR_DB`, the decision's 18.5 dB to one
+decimal; dk6as6/RESULTS.md), Eco only its ratchet; every point within 1.5 dB of its committed margin
+(`inaudible_6as6_baseline[_44100].json`); and, as #104's guard, any point with a non-converged or out-of-law sample
+fails whatever its margin (`FAIL solver`). A second step runs the same keys on the fast law and the two-lane kernel
+(what the plugin runs) against the same bars and baselines. To update a baseline intentionally:
+`python -m cpp.inaudible_6as6 guard --fs N --update-baseline --reason "..."` (refused while any Standard or HQ point is
+under its bar, or any point has a non-converged or out-of-law sample).
 
 ## CPU
 

@@ -1,12 +1,12 @@
 {
  "format": "inaudible-cpp-v1",
  "fs": 48000,
- "reason": "#113: first baseline of the offered tiers (Eco 8x / Standard 16x / HQ 32x, k140), from the committed sweep's worst tone per key",
+ "reason": "#113 review round 1: the baselines carry out_of_law too (the guard fails any non-converged or out-of-law sample); margins unchanged",
  "updated": "2026-12-26",
  "tolerance_db": 1.5,
  "method": {
   "engine": "cpp/dk6as6_core.h through test_core_6as6 cli (-O2), libm law, mono, 256-sample blocks",
-  "git_head": "dbea38e99b26326eff48f68c9a65728177a21c44",
+  "git_head": "dacb131c1c52e5f3ebf2fe4abf30d803193d12d4",
   "platform": "macOS-15.6.1-arm64-arm-64bit-Mach-O",
   "python": "3.15.2",
   "numpy": "2.5.4",
@@ -36,7 +36,8 @@
    "worst_dbfs": -143.88964122598125,
    "tone": 19997,
    "os": 8,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "eco/P1 0.1 mA/2V/7k": {
    "margin_db": 51.98703144687687,
@@ -44,7 +45,8 @@
    "worst_dbfs": -151.98703144687687,
    "tone": 19997,
    "os": 8,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "eco/P1 0.1 mA/2V/off": {
    "margin_db": 62.7049070302171,
@@ -52,7 +54,8 @@
    "worst_dbfs": -162.7049070302171,
    "tone": 1037,
    "os": 8,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "eco/P1 0.1 mA/8V/4k": {
    "margin_db": -26.50245078302332,
@@ -60,7 +63,8 @@
    "worst_dbfs": -91.64822969400379,
    "tone": 19997,
    "os": 8,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "eco/P1 0.1 mA/8V/7k": {
    "margin_db": -21.279668946481806,
@@ -68,7 +72,8 @@
    "worst_dbfs": -96.8710115305453,
    "tone": 19997,
    "os": 8,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "eco/P1 0.1 mA/8V/off": {
    "margin_db": -7.903437456259496,
@@ -76,7 +81,8 @@
    "worst_dbfs": -110.24724302076761,
    "tone": 19997,
    "os": 8,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "eco/P1 0.25 mA/2V/4k": {
    "margin_db": 62.97077323555506,
@@ -84,7 +90,8 @@
    "worst_dbfs": -175.77743416152094,
    "tone": 18037,
    "os": 8,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "eco/P1 0.25 mA/2V/7k": {
    "margin_db": 66.55278653547002,
@@ -92,7 +99,8 @@
    "worst_dbfs": -179.3594474614359,
    "tone": 18037,
    "os": 8,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "eco/P1 0.25 mA/2V/off": {
    "margin_db": 70.70437534817552,
@@ -100,7 +108,8 @@
    "worst_dbfs": -170.70437534817552,
    "tone": 1037,
    "os": 8,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "eco/P1 0.25 mA/8V/4k": {
    "margin_db": -33.37452932784282,
@@ -108,7 +117,8 @@
    "worst_dbfs": -84.77615114918429,
    "tone": 19997,
    "os": 8,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "eco/P1 0.25 mA/8V/7k": {
    "margin_db": -28.152103516165013,
@@ -116,7 +126,8 @@
    "worst_dbfs": -89.9985769608621,
    "tone": 19997,
    "os": 8,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "eco/P1 0.25 mA/8V/off": {
    "margin_db": -14.77613870661905,
@@ -124,7 +135,8 @@
    "worst_dbfs": -103.37454177040806,
    "tone": 19997,
    "os": 8,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "eco/P1 0.45 mA/2V/4k": {
    "margin_db": 35.45154073855241,
@@ -132,7 +144,8 @@
    "worst_dbfs": -135.4515407385524,
    "tone": 19997,
    "os": 8,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "eco/P1 0.45 mA/2V/7k": {
    "margin_db": 43.548942810423625,
@@ -140,7 +153,8 @@
    "worst_dbfs": -143.54894281042363,
    "tone": 19997,
    "os": 8,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "eco/P1 0.45 mA/2V/off": {
    "margin_db": 59.11081315534568,
@@ -148,7 +162,8 @@
    "worst_dbfs": -159.11081315534568,
    "tone": 19997,
    "os": 8,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "eco/P1 0.45 mA/8V/4k": {
    "margin_db": -37.28631323591155,
@@ -156,7 +171,8 @@
    "worst_dbfs": -80.86436724111556,
    "tone": 19997,
    "os": 8,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "eco/P1 0.45 mA/8V/7k": {
    "margin_db": -32.06346943940852,
@@ -164,7 +180,8 @@
    "worst_dbfs": -86.08721103761859,
    "tone": 19997,
    "os": 8,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "eco/P1 0.45 mA/8V/off": {
    "margin_db": -18.68732271220979,
@@ -172,7 +189,8 @@
    "worst_dbfs": -99.46335776481732,
    "tone": 19997,
    "os": 8,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "eco/P1 0.6 mA/2V/4k": {
    "margin_db": 30.023915380715835,
@@ -180,7 +198,8 @@
    "worst_dbfs": -130.02391538071583,
    "tone": 19997,
    "os": 8,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "eco/P1 0.6 mA/2V/7k": {
    "margin_db": 38.1213078485695,
@@ -188,7 +207,8 @@
    "worst_dbfs": -138.1213078485695,
    "tone": 19997,
    "os": 8,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "eco/P1 0.6 mA/2V/off": {
    "margin_db": 50.3561394131097,
@@ -196,7 +216,8 @@
    "worst_dbfs": -170.01234026028,
    "tone": 3037,
    "os": 8,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "eco/P1 0.6 mA/8V/4k": {
    "margin_db": -39.70291103409893,
@@ -204,7 +225,8 @@
    "worst_dbfs": -78.44776944292818,
    "tone": 19997,
    "os": 8,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "eco/P1 0.6 mA/8V/7k": {
    "margin_db": -34.47974516073536,
@@ -212,7 +234,8 @@
    "worst_dbfs": -83.67093531629175,
    "tone": 19997,
    "os": 8,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "eco/P1 0.6 mA/8V/off": {
    "margin_db": -21.103526966504333,
@@ -220,7 +243,8 @@
    "worst_dbfs": -97.04715351052278,
    "tone": 19997,
    "os": 8,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "eco/T 0.1 mA/2V/4k": {
    "margin_db": 46.18562241678097,
@@ -228,7 +252,8 @@
    "worst_dbfs": -146.18562241678097,
    "tone": 19997,
    "os": 8,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "eco/T 0.1 mA/2V/7k": {
    "margin_db": 54.28308161788803,
@@ -236,7 +261,8 @@
    "worst_dbfs": -154.28308161788803,
    "tone": 19997,
    "os": 8,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "eco/T 0.1 mA/2V/off": {
    "margin_db": 64.60995672397416,
@@ -244,7 +270,8 @@
    "worst_dbfs": -164.60995672397416,
    "tone": 1037,
    "os": 8,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "eco/T 0.1 mA/8V/4k": {
    "margin_db": 32.707762612953786,
@@ -252,7 +279,8 @@
    "worst_dbfs": -132.7077626129538,
    "tone": 19997,
    "os": 8,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "eco/T 0.1 mA/8V/7k": {
    "margin_db": 40.80514742905575,
@@ -260,7 +288,8 @@
    "worst_dbfs": -140.80514742905575,
    "tone": 19997,
    "os": 8,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "eco/T 0.1 mA/8V/off": {
    "margin_db": 54.804361386182364,
@@ -268,7 +297,8 @@
    "worst_dbfs": -165.006833046144,
    "tone": 19997,
    "os": 8,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "eco/T 0.25 mA/2V/4k": {
    "margin_db": 46.12637366104025,
@@ -276,7 +306,8 @@
    "worst_dbfs": -146.12637366104025,
    "tone": 19997,
    "os": 8,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "eco/T 0.25 mA/2V/7k": {
    "margin_db": 54.22393151999688,
@@ -284,7 +315,8 @@
    "worst_dbfs": -154.22393151999688,
    "tone": 19997,
    "os": 8,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "eco/T 0.25 mA/2V/off": {
    "margin_db": 65.43327206074036,
@@ -292,7 +324,8 @@
    "worst_dbfs": -165.43327206074036,
    "tone": 1037,
    "os": 8,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "eco/T 0.25 mA/8V/4k": {
    "margin_db": 32.33106825746003,
@@ -300,7 +333,8 @@
    "worst_dbfs": -132.33106825746003,
    "tone": 19997,
    "os": 8,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "eco/T 0.25 mA/8V/7k": {
    "margin_db": 40.42853639371225,
@@ -308,7 +342,8 @@
    "worst_dbfs": -140.42853639371225,
    "tone": 19997,
    "os": 8,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "eco/T 0.25 mA/8V/off": {
    "margin_db": 50.51550693565579,
@@ -316,7 +351,8 @@
    "worst_dbfs": -160.71797859561744,
    "tone": 19997,
    "os": 8,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "eco/T 0.35 mA/2V/4k": {
    "margin_db": 45.904861434167145,
@@ -324,7 +360,8 @@
    "worst_dbfs": -145.90486143416715,
    "tone": 19997,
    "os": 8,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "eco/T 0.35 mA/2V/7k": {
    "margin_db": 53.09171661074248,
@@ -332,7 +369,8 @@
    "worst_dbfs": -163.29418827070413,
    "tone": 19997,
    "os": 8,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "eco/T 0.35 mA/2V/off": {
    "margin_db": 62.3407561398148,
@@ -340,7 +378,8 @@
    "worst_dbfs": -172.54322779977645,
    "tone": 19997,
    "os": 8,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "eco/T 0.35 mA/8V/4k": {
    "margin_db": -41.62058800101293,
@@ -348,7 +387,8 @@
    "worst_dbfs": -78.3459754766937,
    "tone": 19037,
    "os": 8,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "eco/T 0.35 mA/8V/7k": {
    "margin_db": -35.856949204931226,
@@ -356,7 +396,8 @@
    "worst_dbfs": -84.1096142727754,
    "tone": 19037,
    "os": 8,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "eco/T 0.35 mA/8V/off": {
    "margin_db": -22.456737997809526,
@@ -364,7 +405,8 @@
    "worst_dbfs": -97.5098254798971,
    "tone": 19037,
    "os": 8,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "hq/P1 0.1 mA/2V/4k": {
    "margin_db": 43.94241930070859,
@@ -372,7 +414,8 @@
    "worst_dbfs": -143.9424193007086,
    "tone": 19997,
    "os": 32,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "hq/P1 0.1 mA/2V/7k": {
    "margin_db": 52.0321792239437,
@@ -380,7 +423,8 @@
    "worst_dbfs": -152.0321792239437,
    "tone": 19997,
    "os": 32,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "hq/P1 0.1 mA/2V/off": {
    "margin_db": 62.704943914577825,
@@ -388,7 +432,8 @@
    "worst_dbfs": -162.70494391457783,
    "tone": 1037,
    "os": 32,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "hq/P1 0.1 mA/8V/4k": {
    "margin_db": 23.950824508994927,
@@ -396,7 +441,8 @@
    "worst_dbfs": -123.95082450899493,
    "tone": 19997,
    "os": 32,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "hq/P1 0.1 mA/8V/7k": {
    "margin_db": 32.04040906848019,
@@ -404,7 +450,8 @@
    "worst_dbfs": -132.0404090684802,
    "tone": 19997,
    "os": 32,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "hq/P1 0.1 mA/8V/off": {
    "margin_db": 44.718236577043484,
@@ -412,7 +459,8 @@
    "worst_dbfs": -154.92070823700513,
    "tone": 19997,
    "os": 32,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "hq/P1 0.25 mA/2V/4k": {
    "margin_db": 63.03949606624697,
@@ -420,7 +468,8 @@
    "worst_dbfs": -175.84615699221285,
    "tone": 18037,
    "os": 32,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "hq/P1 0.25 mA/2V/7k": {
    "margin_db": 66.60182123429881,
@@ -428,7 +477,8 @@
    "worst_dbfs": -179.4084821602647,
    "tone": 18037,
    "os": 32,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "hq/P1 0.25 mA/2V/off": {
    "margin_db": 70.70449303287916,
@@ -436,7 +486,8 @@
    "worst_dbfs": -170.70449303287916,
    "tone": 1037,
    "os": 32,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "hq/P1 0.25 mA/8V/4k": {
    "margin_db": 26.936095056793505,
@@ -444,7 +495,8 @@
    "worst_dbfs": -126.9360950567935,
    "tone": 19997,
    "os": 32,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "hq/P1 0.25 mA/8V/7k": {
    "margin_db": 34.85606404366372,
@@ -452,7 +504,8 @@
    "worst_dbfs": -147.6627249696296,
    "tone": 18037,
    "os": 32,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "hq/P1 0.25 mA/8V/off": {
    "margin_db": 44.769619696780055,
@@ -460,7 +513,8 @@
    "worst_dbfs": -157.57628062274594,
    "tone": 18037,
    "os": 32,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "hq/P1 0.45 mA/2V/4k": {
    "margin_db": 35.50115101218657,
@@ -468,7 +522,8 @@
    "worst_dbfs": -135.50115101218657,
    "tone": 19997,
    "os": 32,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "hq/P1 0.45 mA/2V/7k": {
    "margin_db": 43.590932460213054,
@@ -476,7 +531,8 @@
    "worst_dbfs": -143.59093246021305,
    "tone": 19997,
    "os": 32,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "hq/P1 0.45 mA/2V/off": {
    "margin_db": 59.110088031547264,
@@ -484,7 +540,8 @@
    "worst_dbfs": -159.11008803154726,
    "tone": 19997,
    "os": 32,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "hq/P1 0.45 mA/8V/4k": {
    "margin_db": 28.08851869504592,
@@ -492,7 +549,8 @@
    "worst_dbfs": -140.8951796210118,
    "tone": 18037,
    "os": 32,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "hq/P1 0.45 mA/8V/7k": {
    "margin_db": 31.653705544808346,
@@ -500,7 +558,8 @@
    "worst_dbfs": -144.46036647077423,
    "tone": 18037,
    "os": 32,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "hq/P1 0.45 mA/8V/off": {
    "margin_db": 41.659212801113156,
@@ -508,7 +567,8 @@
    "worst_dbfs": -154.46587372707904,
    "tone": 18037,
    "os": 32,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "hq/P1 0.6 mA/2V/4k": {
    "margin_db": 30.07394373022362,
@@ -516,7 +576,8 @@
    "worst_dbfs": -130.07394373022362,
    "tone": 19997,
    "os": 32,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "hq/P1 0.6 mA/2V/7k": {
    "margin_db": 38.16371090317958,
@@ -524,7 +585,8 @@
    "worst_dbfs": -138.16371090317958,
    "tone": 19997,
    "os": 32,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "hq/P1 0.6 mA/2V/off": {
    "margin_db": 50.356120318527076,
@@ -532,7 +594,8 @@
    "worst_dbfs": -170.0123211656974,
    "tone": 3037,
    "os": 32,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "hq/P1 0.6 mA/8V/4k": {
    "margin_db": 25.12389429689287,
@@ -540,7 +603,8 @@
    "worst_dbfs": -125.12389429689287,
    "tone": 19997,
    "os": 32,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "hq/P1 0.6 mA/8V/7k": {
    "margin_db": 30.13545929994008,
@@ -548,7 +612,8 @@
    "worst_dbfs": -142.94212022590597,
    "tone": 18037,
    "os": 32,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "hq/P1 0.6 mA/8V/off": {
    "margin_db": 34.28511270280521,
@@ -556,7 +621,8 @@
    "worst_dbfs": -153.94131354997552,
    "tone": 3037,
    "os": 32,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "hq/T 0.1 mA/2V/4k": {
    "margin_db": 46.24186365573598,
@@ -564,7 +630,8 @@
    "worst_dbfs": -146.24186365573598,
    "tone": 19997,
    "os": 32,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "hq/T 0.1 mA/2V/7k": {
    "margin_db": 54.331672416101384,
@@ -572,7 +639,8 @@
    "worst_dbfs": -154.33167241610138,
    "tone": 19997,
    "os": 32,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "hq/T 0.1 mA/2V/off": {
    "margin_db": 64.6100516889982,
@@ -580,7 +648,8 @@
    "worst_dbfs": -164.6100516889982,
    "tone": 1037,
    "os": 32,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "hq/T 0.1 mA/8V/4k": {
    "margin_db": 32.76568093236739,
@@ -588,7 +657,8 @@
    "worst_dbfs": -132.7656809323674,
    "tone": 19997,
    "os": 32,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "hq/T 0.1 mA/8V/7k": {
    "margin_db": 40.855443816919575,
@@ -596,7 +666,8 @@
    "worst_dbfs": -140.85544381691957,
    "tone": 19997,
    "os": 32,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "hq/T 0.1 mA/8V/off": {
    "margin_db": 54.82017924672698,
@@ -604,7 +675,8 @@
    "worst_dbfs": -165.02265090668863,
    "tone": 19997,
    "os": 32,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "hq/T 0.25 mA/2V/4k": {
    "margin_db": 46.17907599219882,
@@ -612,7 +684,8 @@
    "worst_dbfs": -146.17907599219882,
    "tone": 19997,
    "os": 32,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "hq/T 0.25 mA/2V/7k": {
    "margin_db": 54.268983822331734,
@@ -620,7 +693,8 @@
    "worst_dbfs": -154.26898382233173,
    "tone": 19997,
    "os": 32,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "hq/T 0.25 mA/2V/off": {
    "margin_db": 65.4332069635986,
@@ -628,7 +702,8 @@
    "worst_dbfs": -165.4332069635986,
    "tone": 1037,
    "os": 32,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "hq/T 0.25 mA/8V/4k": {
    "margin_db": 32.38451453455315,
@@ -636,7 +711,8 @@
    "worst_dbfs": -132.38451453455315,
    "tone": 19997,
    "os": 32,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "hq/T 0.25 mA/8V/7k": {
    "margin_db": 40.47436895602408,
@@ -644,7 +720,8 @@
    "worst_dbfs": -140.47436895602408,
    "tone": 19997,
    "os": 32,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "hq/T 0.25 mA/8V/off": {
    "margin_db": 50.52157384185625,
@@ -652,7 +729,8 @@
    "worst_dbfs": -160.7240455018179,
    "tone": 19997,
    "os": 32,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "hq/T 0.35 mA/2V/4k": {
    "margin_db": 45.95657261824539,
@@ -660,7 +738,8 @@
    "worst_dbfs": -145.9565726182454,
    "tone": 19997,
    "os": 32,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "hq/T 0.35 mA/2V/7k": {
    "margin_db": 53.16854630542349,
@@ -668,7 +747,8 @@
    "worst_dbfs": -163.37101796538514,
    "tone": 19997,
    "os": 32,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "hq/T 0.35 mA/2V/off": {
    "margin_db": 62.343928785308606,
@@ -676,7 +756,8 @@
    "worst_dbfs": -172.54640044527025,
    "tone": 19997,
    "os": 32,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "hq/T 0.35 mA/8V/4k": {
    "margin_db": 32.467607346432686,
@@ -684,7 +765,8 @@
    "worst_dbfs": -152.37249501687674,
    "tone": 19837,
    "os": 32,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "hq/T 0.35 mA/8V/7k": {
    "margin_db": 38.41541437183693,
@@ -692,7 +774,8 @@
    "worst_dbfs": -158.32030204228099,
    "tone": 19837,
    "os": 32,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "hq/T 0.35 mA/8V/off": {
    "margin_db": 49.47930399952796,
@@ -700,7 +783,8 @@
    "worst_dbfs": -159.6817756594896,
    "tone": 19997,
    "os": 32,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "standard/P1 0.1 mA/2V/4k": {
    "margin_db": 43.93188986110442,
@@ -708,7 +792,8 @@
    "worst_dbfs": -143.93188986110442,
    "tone": 19997,
    "os": 16,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "standard/P1 0.1 mA/2V/7k": {
    "margin_db": 52.02316834941945,
@@ -716,7 +801,8 @@
    "worst_dbfs": -152.02316834941945,
    "tone": 19997,
    "os": 16,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "standard/P1 0.1 mA/2V/off": {
    "margin_db": 62.704889548265584,
@@ -724,7 +810,8 @@
    "worst_dbfs": -162.70488954826558,
    "tone": 1037,
    "os": 16,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "standard/P1 0.1 mA/8V/4k": {
    "margin_db": 23.9411051430602,
@@ -732,7 +819,8 @@
    "worst_dbfs": -123.9411051430602,
    "tone": 19997,
    "os": 16,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "standard/P1 0.1 mA/8V/7k": {
    "margin_db": 32.03220491415573,
@@ -740,7 +828,8 @@
    "worst_dbfs": -132.03220491415573,
    "tone": 19997,
    "os": 16,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "standard/P1 0.1 mA/8V/off": {
    "margin_db": 44.71916583019191,
@@ -748,7 +837,8 @@
    "worst_dbfs": -154.92163749015356,
    "tone": 19997,
    "os": 16,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "standard/P1 0.25 mA/2V/4k": {
    "margin_db": 63.025814521258965,
@@ -756,7 +846,8 @@
    "worst_dbfs": -175.83247544722485,
    "tone": 18037,
    "os": 16,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "standard/P1 0.25 mA/2V/7k": {
    "margin_db": 66.59206288145772,
@@ -764,7 +855,8 @@
    "worst_dbfs": -179.3987238074236,
    "tone": 18037,
    "os": 16,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "standard/P1 0.25 mA/2V/off": {
    "margin_db": 70.70438763279049,
@@ -772,7 +864,8 @@
    "worst_dbfs": -170.70438763279049,
    "tone": 1037,
    "os": 16,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "standard/P1 0.25 mA/8V/4k": {
    "margin_db": 26.926027694574685,
@@ -780,7 +873,8 @@
    "worst_dbfs": -126.92602769457469,
    "tone": 19997,
    "os": 16,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "standard/P1 0.25 mA/8V/7k": {
    "margin_db": 34.84660805544799,
@@ -788,7 +882,8 @@
    "worst_dbfs": -147.65326898141387,
    "tone": 18037,
    "os": 16,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "standard/P1 0.25 mA/8V/off": {
    "margin_db": 44.769597283479655,
@@ -796,7 +891,8 @@
    "worst_dbfs": -157.57625820944554,
    "tone": 18037,
    "os": 16,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "standard/P1 0.45 mA/2V/4k": {
    "margin_db": 35.491339496398865,
@@ -804,7 +900,8 @@
    "worst_dbfs": -135.49133949639887,
    "tone": 19997,
    "os": 16,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "standard/P1 0.45 mA/2V/7k": {
    "margin_db": 43.582636178811526,
@@ -812,7 +909,8 @@
    "worst_dbfs": -143.58263617881153,
    "tone": 19997,
    "os": 16,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "standard/P1 0.45 mA/2V/off": {
    "margin_db": 59.1102616827352,
@@ -820,7 +918,8 @@
    "worst_dbfs": -159.1102616827352,
    "tone": 19997,
    "os": 16,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "standard/P1 0.45 mA/8V/4k": {
    "margin_db": 28.075118181353744,
@@ -828,7 +927,8 @@
    "worst_dbfs": -140.88177910731963,
    "tone": 18037,
    "os": 16,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "standard/P1 0.45 mA/8V/7k": {
    "margin_db": 31.64422224100629,
@@ -836,7 +936,8 @@
    "worst_dbfs": -144.45088316697218,
    "tone": 18037,
    "os": 16,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "standard/P1 0.45 mA/8V/off": {
    "margin_db": 41.65906254778737,
@@ -844,7 +945,8 @@
    "worst_dbfs": -154.46572347375326,
    "tone": 18037,
    "os": 16,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "standard/P1 0.6 mA/2V/4k": {
    "margin_db": 30.064000693828575,
@@ -852,7 +954,8 @@
    "worst_dbfs": -130.06400069382858,
    "tone": 19997,
    "os": 16,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "standard/P1 0.6 mA/2V/7k": {
    "margin_db": 38.15528241042898,
@@ -860,7 +963,8 @@
    "worst_dbfs": -138.15528241042898,
    "tone": 19997,
    "os": 16,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "standard/P1 0.6 mA/2V/off": {
    "margin_db": 50.356103563874086,
@@ -868,7 +972,8 @@
    "worst_dbfs": -170.0123044110444,
    "tone": 3037,
    "os": 16,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "standard/P1 0.6 mA/8V/4k": {
    "margin_db": 24.761138130125772,
@@ -876,7 +981,8 @@
    "worst_dbfs": -140.73964026246784,
    "tone": 19637,
    "os": 16,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "standard/P1 0.6 mA/8V/7k": {
    "margin_db": 30.1259579299833,
@@ -884,7 +990,8 @@
    "worst_dbfs": -142.9326188559492,
    "tone": 18037,
    "os": 16,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "standard/P1 0.6 mA/8V/off": {
    "margin_db": 34.28510037272957,
@@ -892,7 +999,8 @@
    "worst_dbfs": -153.94130121989988,
    "tone": 3037,
    "os": 16,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "standard/T 0.1 mA/2V/4k": {
    "margin_db": 46.23063845948289,
@@ -900,7 +1008,8 @@
    "worst_dbfs": -146.2306384594829,
    "tone": 19997,
    "os": 16,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "standard/T 0.1 mA/2V/7k": {
    "margin_db": 54.32196920374261,
@@ -908,7 +1017,8 @@
    "worst_dbfs": -154.3219692037426,
    "tone": 19997,
    "os": 16,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "standard/T 0.1 mA/2V/off": {
    "margin_db": 64.60997857458005,
@@ -916,7 +1026,8 @@
    "worst_dbfs": -164.60997857458005,
    "tone": 1037,
    "os": 16,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "standard/T 0.1 mA/8V/4k": {
    "margin_db": 32.754119961645756,
@@ -924,7 +1035,8 @@
    "worst_dbfs": -132.75411996164576,
    "tone": 19997,
    "os": 16,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "standard/T 0.1 mA/8V/7k": {
    "margin_db": 40.84539774004011,
@@ -932,7 +1044,8 @@
    "worst_dbfs": -140.8453977400401,
    "tone": 19997,
    "os": 16,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "standard/T 0.1 mA/8V/off": {
    "margin_db": 54.817030236656166,
@@ -940,7 +1053,8 @@
    "worst_dbfs": -165.0195018966178,
    "tone": 19997,
    "os": 16,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "standard/T 0.25 mA/2V/4k": {
    "margin_db": 46.168662619218594,
@@ -948,7 +1062,8 @@
    "worst_dbfs": -146.1686626192186,
    "tone": 19997,
    "os": 16,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "standard/T 0.25 mA/2V/7k": {
    "margin_db": 54.26009057773214,
@@ -956,7 +1071,8 @@
    "worst_dbfs": -154.26009057773214,
    "tone": 19997,
    "os": 16,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "standard/T 0.25 mA/2V/off": {
    "margin_db": 65.4332546798401,
@@ -964,7 +1080,8 @@
    "worst_dbfs": -165.4332546798401,
    "tone": 1037,
    "os": 16,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "standard/T 0.25 mA/8V/4k": {
    "margin_db": 32.3739426616562,
@@ -972,7 +1089,8 @@
    "worst_dbfs": -132.3739426616562,
    "tone": 19997,
    "os": 16,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "standard/T 0.25 mA/8V/7k": {
    "margin_db": 40.465312377721204,
@@ -980,7 +1098,8 @@
    "worst_dbfs": -140.4653123777212,
    "tone": 19997,
    "os": 16,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "standard/T 0.25 mA/8V/off": {
    "margin_db": 50.52031979616652,
@@ -988,7 +1107,8 @@
    "worst_dbfs": -160.72279145612816,
    "tone": 19997,
    "os": 16,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "standard/T 0.35 mA/2V/4k": {
    "margin_db": 45.94632100293745,
@@ -996,7 +1116,8 @@
    "worst_dbfs": -145.94632100293745,
    "tone": 19997,
    "os": 16,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "standard/T 0.35 mA/2V/7k": {
    "margin_db": 53.153274701560576,
@@ -1004,7 +1125,8 @@
    "worst_dbfs": -163.35574636152222,
    "tone": 19997,
    "os": 16,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "standard/T 0.35 mA/2V/off": {
    "margin_db": 62.34330643273756,
@@ -1012,7 +1134,8 @@
    "worst_dbfs": -172.5457780926992,
    "tone": 19997,
    "os": 16,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "standard/T 0.35 mA/8V/4k": {
    "margin_db": 12.950601307721257,
@@ -1020,7 +1143,8 @@
    "worst_dbfs": -128.92910344006333,
    "tone": 19637,
    "os": 16,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "standard/T 0.35 mA/8V/7k": {
    "margin_db": 19.766755626777098,
@@ -1028,7 +1152,8 @@
    "worst_dbfs": -135.74525775911917,
    "tone": 19637,
    "os": 16,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   },
   "standard/T 0.35 mA/8V/off": {
    "margin_db": 34.33699755336511,
@@ -1036,7 +1161,8 @@
    "worst_dbfs": -150.31549968570718,
    "tone": 19637,
    "os": 16,
-   "nonconverged": 0
+   "nonconverged": 0,
+   "out_of_law": 0
   }
  }
 }
