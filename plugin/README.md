@@ -103,19 +103,20 @@ Hosts store parameter IDs. IDs 0–8 are unchanged and Maths is appended at 9 (`
 | 0 | Drive | both | 0–8 × (1) | linear gain on the input, before the stage (20 ms ramp in the wrapper) |
 | 1 | 12AX7 Bias | 12AX7 | 0.5–2.0 × Rk (1) | cathode resistor scale (1.0 = 1.5 kΩ); 20 ms ramp in the core (`set_bias`, #73) |
 | 2 | Output | both | 0–4 × (1) | linear gain after the stage (20 ms ramp in the wrapper) |
-| 3 | Quality | both | Eco / Standard / HQ (Standard, #143) | 12AX7: 4× / 8× / 16× (`dkcore::ECO`, `STANDARD`, `HQ`). 6AS6: 8× / 8× / 16×: it has no eco (`dk6as6::STANDARD`, `HQ`) |
+| 3 | Quality | both | Eco / Standard / HQ (Standard, #143) | 12AX7: 4× / 8× / 16× at any rate (`dkcore::ECO`, `STANDARD`, `HQ`). 6AS6 (#113): target internal rates, 8× / 16× / 32× at 44.1 / 48 kHz, 4× / 8× / 16× at 88.2 / 96, 2× / 4× / 8× at 176.4 / 192 (`dk6as6::tier_quality`) |
 | 4 | Bypass | both | off / on | wrapper-level, 10 ms crossfade to the dry input delayed by the reported latency (the host's AU bypass property and the VST 3 `kIsBypass` parameter both drive it) |
 | 5 | Valve | — | 6AS6 DK / 12AX7 DK (6AS6 DK) | the path ([Valve paths](#valve-paths-114)) |
-| 6 | 6AS6 Bias | 6AS6 | 0.1–0.6 mA (0.45) | target DC cathode current (#110); the core solves the Rk that draws it. **T caps it at 0.5 mA**. 20 ms ramp in the core along the mode's bias line (#115) |
+| 6 | 6AS6 Bias | 6AS6 | 0.1–0.6 mA (0.45) | target DC cathode current (#110); the core solves the Rk that draws it. **T caps it at 0.35 mA** (#113). 20 ms ramp in the core along the mode's bias line (#115) |
 | 7 | 6AS6 Mode | 6AS6 | P1 / T / P2 (experimental) (P1) | the Distortion switch (#111); a 27.5 ms one-voice switch in the core: 2.5 ms fade-out into a linear stand-in, 5 ms bridge, 20 ms fade-in (#115) |
 | 8 | 6AS6 Filter | 6AS6 | Off / 4k / 7k (Off) | the post-distortion low-pass (#103), 15 ms crossfade in the core |
 | 9 | 6AS6 Maths | 6AS6 | Fast / Exact (Fast) | vector fast law or per-lane libm, selected at the next engine chunk (#164) |
 
-**Latency: one constant per sample rate**, whatever valve and quality run: **130 samples at 44.1 kHz, 82 elsewhere**
-(the 48 kHz-rate geometry), the largest stage latency there (6AS6 HQ). The stages' own latencies are 12AX7 113 / 69
-(Eco), 116 / 72 (Standard), 117 / 73 (HQ) (#96) and 6AS6 with its k140 resampler 127 / 79 (Standard, and Eco), 130 /
-82 (HQ); the engine delays each stage's output by the difference (an exact integer pad, at most 17 samples, 0.39 ms, for
-12AX7 Eco at 44.1 kHz). So no switch ever changes what the host compensates: nothing has to tell the host, nothing can
+**Latency: one constant per sample rate**, whatever valve and quality run: **131 samples at 44.1 kHz, 83 at 48 kHz,
+82 at 88.2 / 96 kHz, 79 at 176.4 / 192 kHz**, the largest stage latency there (6AS6 HQ). At 44.1 / 48 kHz the stages'
+own latencies are 12AX7 113 / 69 (Eco), 116 / 72 (Standard), 117 / 73 (HQ) (#96) and 6AS6 with its k140 resampler
+127 / 79 (Eco 8×), 130 / 82 (Standard 16×), 131 / 83 (HQ 32×; #113 added one half-band stage, +1 sample); the engine
+delays each stage's output by the difference (an exact integer pad, at most 18 samples, 0.41 ms, for 12AX7 Eco at
+44.1 kHz). So no switch ever changes what the host compensates: nothing has to tell the host, nothing can
 leave its delay compensation stale, and nothing depends on a host passing a notification on. The pre-#114 12AX7-only
 plugin reported the stage's own latency, so its latency grows by that pad.
 
@@ -155,10 +156,10 @@ plugin reported the stage's own latency, so its latency grows by that pad.
     filter, Drive and Output, the #73 limits are unchanged. At Drive 8 the new mode's own settling (its ~0.1 s coupling
     and grid-leak states start from rest) differs from "always running" by up to 0.023 FS in worst step: reported,
     not asserted (Michael, 27 Nov 2026).
-- **T cap (Michael, #114, 22 Nov 2026).** T's supported envelope ends at 0.5 mA with the grid current
-  (`dk6as6::envelope`, PR #128), so in T the plugin builds at most 0.5 mA: a 6AS6 Bias above 0.5 mA in T runs at
-  0.5 mA. The parameter keeps its value, so switching back to P1 restores it. Whether the T panel range should be
-  narrowed further is #146's open question (Michael's call); it stays 0.5 mA here.
+- **T cap (Michael, #113, 25 Dec 2026; 0.5 mA before, #114).** T's supported envelope ends at 0.35 mA with the grid
+  current (`dk6as6::envelope`): above it Standard (16×) fails the inaudibility criterion at 8 V
+  (`prototypes/fullstage/dk6as6/RESULTS.md`, "Quality tiers (#113)"). So in T the plugin builds at most 0.35 mA: a
+  6AS6 Bias above 0.35 mA in T runs at 0.35 mA. The parameter keeps its value, so switching back to P1 restores it.
 - **P2 is experimental only.** P2 is our hypothesis on the fit's weakest region and is outside every supported
   envelope; the core builds it only with `Settings::experimental`. The plugin labels it "P2 (experimental)" and builds
   it that way; the engine reports `active_experimental()`. P1 is supported over the whole 0.1–0.6 mA range.
@@ -170,14 +171,17 @@ plugin reported the stage's own latency, so its latency grows by that pad.
 
 ## Default Quality and CPU (#143)
 
-**A new instance opens on the 6AS6 path at Standard (8×)**, P1 0.45 mA, filter off, Fast maths.
-The choice of Standard follows Michael’s decision of 27 Nov 2026 and trades the #113 inaudibility criterion for CPU.
-- At that setting Standard misses the criterion at 8 V drive: by 18.7 dB at 48 kHz and 12.7 dB at 44.1 kHz. At 2 V
-  it passes by ≥ 52 dB.
-- HQ meets it (+41.7 / +40.8 dB) and stays selectable. The original two-mono implementation
-  overran the callback at the median on an Apple M1.
-- These margins are PR #146's sweep on the shipping core, for inputs below 20 kHz. Between 20 kHz and Nyquist, HQ
-  fails by up to 76.7 dB, and Standard was not measured there (#147).
+**A new instance opens on the 6AS6 path at Standard**, P1 0.45 mA, filter off, Fast maths. Standard is Michael's
+choice of default (#143, 27 Nov 2026). Since #113 (Michael, 25 Dec 2026) the 6AS6 qualities are target internal rates
+(the table above), each with its own aliasing bar for inputs below 20 kHz, measured on the C++ core over the supported
+envelope (P1 0.1–0.6 mA, T 0.1–0.35 mA, filter off / 4k / 7k, 2 and 8 V; `prototypes/fullstage/dk6as6/RESULTS.md`,
+"Quality tiers (#113)"; CI: `aliasing (6as6 C++ core, …)`):
+- **Eco, 8×**: a 1.5 dB regression ratchet on its measured margins only; it does not meet the inaudibility criterion.
+- **Standard, 16×** (the default): meets the criterion everywhere in that envelope.
+- **HQ, 32×**: meets it by at least 18.5 dB. A render tier: about twice Standard's CPU.
+- Inputs between 20 kHz and Nyquist are #147, tracked separately.
+Before #113 the default ran 8× (now Eco's factor), so the default's CPU has about doubled: in the CPU records below,
+"Standard" is 8× (today's Eco) and "HQ" 16× (today's Standard).
 
 **M1 live stereo (#164, 22 Dec 2026).** Fast used 33–35% of the 64-frame callback at Standard and 70% at HQ
 in steady state (median, 48 kHz). With simultaneous mode and bias changes the medians rose to 43% and 86–87%.
@@ -229,7 +233,7 @@ and the published slot (`engine_test` counts operator new, and through `tests/rt
 wait, allocation and common syscall entry points, during every switch; every atomic is checked lock-free at compile
 time). A valve or quality switch is not click-free beyond those fades, and the output level changes with the path
 (below; #22). Crossfading those too is not in #115's scope.
-On the 6AS6 path a change between Eco and Standard builds nothing (both run 8×).
+On the 6AS6 path every quality change builds (since #113 Eco, Standard and HQ run different factors).
 
 **Saved state and presets.** Every save carries both paths' values, so switching the path and back restores the
 same sound, and a session reopens on the path it was saved on.

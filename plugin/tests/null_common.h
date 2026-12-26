@@ -4,7 +4,8 @@
  * set_output(output * kFullScalePerVolt), float I/O, one call for the whole signal:
  *   12AX7  dkcore::StereoStage::prepare(fs, quality, bias)
  *   6AS6   one dk6as6::Stage per channel, Stage::prepare(fs, quality, settings) with the settings written out here from
- *          #114's rules, not taken from the engine: Eco runs STANDARD, T at most 0.5 mA, P2 experimental, the filter.
+ *          #114's rules and #113's, not taken from the engine: the tier factors per host rate (quality_6as6 below),
+ *          T at most 0.35 mA, P2 experimental, the filter.
  * The plugin side goes through the host API (AU render / VST 3 process) and the wrapper's engine, in blocks of varying
  * size. The plugin's output is the core's delayed by an exact integer pad (delayed() below), so they are compared sample
  * by sample after that shift.
@@ -41,13 +42,21 @@ struct Settings {
 inline dk6as6::Settings settings_6as6(const Settings& s) {
     dk6as6::Settings set;
     set.mode = s.mode6 == mapvs::kT ? dk6as6::Mode::T : (s.mode6 == mapvs::kP2 ? dk6as6::Mode::P2 : dk6as6::Mode::P1);
-    set.bias_ma = (s.mode6 == mapvs::kT && s.bias6 > 0.5) ? 0.5 : s.bias6;   // T capped at 0.5 mA
+    set.bias_ma = (s.mode6 == mapvs::kT && s.bias6 > 0.35) ? 0.35 : s.bias6;   // T capped at 0.35 mA (#113)
     set.lpf = s.filter6 == mapvs::kFilter4k ? dk6as6::Lpf::k4 : (s.filter6 == mapvs::kFilter7k ? dk6as6::Lpf::k7 : dk6as6::Lpf::off);
     set.math = s.math6 == mapvs::kExact ? dk6as6::LawMath::libm : dk6as6::LawMath::fast;
     set.experimental = s.mode6 == mapvs::kP2;           // P2: experimental only
     return set;
 }
-inline dkcore::Quality quality_6as6(int q) { return q == mapvs::kHQ ? dk6as6::HQ : dk6as6::STANDARD; }   // no eco
+/* #113 (Michael, 25 Dec 2026): Eco / Standard / HQ are 8x / 16x / 32x at 44.1 / 48 kHz, halved per doubling of the
+ * host rate. Written out per rate, not computed as dk6as6::tier_os does; 0 (no quality) at a rate not listed. */
+inline dkcore::Quality quality_6as6(int q, double fs) {
+    static const int at48[3] = {8, 16, 32}, at96[3] = {4, 8, 16}, at192[3] = {2, 4, 8};
+    const int k = mapvs::clamp_quality(q);
+    const int os = (fs == 44100.0 || fs == 48000.0) ? at48[k] : (fs == 88200.0 || fs == 96000.0) ? at96[k]
+                 : (fs == 176400.0 || fs == 192000.0) ? at192[k] : 0;
+    return dkcore::Quality{os, 0.0};
+}
 
 // L: two tones with a slow swell (0 .. 0.9 FS); R: deterministic white noise (LCG), 0.5 FS peak, plus a quiet
 // 50 Hz tone. Both channels differ, so a channel swap or mono collapse would not null.
@@ -74,7 +83,7 @@ inline bool reference(const Settings& s, const std::vector<float>& L, const std:
         oL.assign(L.size(), 0.0f);
         oR.assign(R.size(), 0.0f);
         for (int c = 0; c < 2; ++c) {
-            if (ref[c].prepare(s.fs, quality_6as6(s.quality), set) != dk6as6::Status::ok) return false;
+            if (ref[c].prepare(s.fs, quality_6as6(s.quality, s.fs), set) != dk6as6::Status::ok) return false;
             ref[c].set_drive(s.drive * mapvs::kVoltsPerFullScale);
             ref[c].set_output(s.output * mapvs::kFullScalePerVolt);
             ref[c].process((c == 0 ? L : R).data(), (c == 0 ? oL : oR).data(), L.size());

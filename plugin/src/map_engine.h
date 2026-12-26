@@ -61,8 +61,8 @@ public:
     static constexpr int kRing = 512;           // dry / wet delay rings, >= kChunk + the reported latency (130 at 44.1 kHz)
     static constexpr int kMaxChannels = 2;
 
-    // What a slot is built for. On the 12AX7 path mode6 and bias6 are not used (0); on the 6AS6 path quality is never
-    // Eco (quality_6as6) and bias6 is bias6_effective(). Only valve and quality need a build (same_build()); the 6AS6
+    // What a slot is built for. On the 12AX7 path mode6 and bias6 are not used (0); on the 6AS6 path bias6 is
+    // bias6_effective(). Only valve and quality need a build (same_build()); the 6AS6
     // mode and bias are where a build starts, and move live afterwards (#115).
     struct Config {
         int valve = kValveDefault, quality = kQualityDefault, mode6 = kMode6Default;
@@ -107,7 +107,7 @@ public:
     Config target_config() const;                       // what the worker builds for the current targets
     // the latency the output has, whatever runs: reported_latency_for(the prepared rate; 48 kHz before prepare())
     int latency_samples() const { return reported_latency_.load(std::memory_order_relaxed); }
-    // the running slot: its stage's own latency (before the pad), valve, quality (6AS6: Eco reads Standard), 6AS6 mode
+    // the running slot: its stage's own latency (before the pad), valve, quality, 6AS6 mode
     // and bias the stage runs (mA; during a mode switch the old mode until its fade ends, the bias as it ramps), and
     // whether that is outside the supported envelope (only P2 can be: experimental). 6AS6: updated once per chunk.
     int active_latency_samples() const { return active_latency_.load(std::memory_order_relaxed); }
@@ -134,7 +134,8 @@ public:
     static int latency_for(int quality, double sample_rate) { return latency_for(k12AX7, quality, sample_rate); }
     static int reported_latency_for(double sample_rate);                     // max of latency_for over valves, qualities
     static dkcore::Quality core_quality(int quality);               // 12AX7
-    static dkcore::Quality core_quality_6as6(int quality);          // 6AS6: STANDARD or HQ
+    // 6AS6 (#113): the tier's factor at this host rate (dk6as6::tier_quality: 8x / 16x / 32x at 44.1 / 48 kHz)
+    static dkcore::Quality core_quality_6as6(int quality, double sample_rate);
     // the 6AS6 settings the engine builds for a config and filter position (also what the tests' reference uses)
     static dk6as6::Settings settings_6as6(const Config& c, int filter6);
 

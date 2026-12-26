@@ -36,12 +36,17 @@ dkcore::Quality Engine::core_quality(int q) {
     }
 }
 
-dkcore::Quality Engine::core_quality_6as6(int q) { return quality_6as6(q) == kHQ ? dk6as6::HQ : dk6as6::STANDARD; }
+// The plugin's Quality order is the core's tier order (Eco, Standard, HQ).
+static_assert(int(dk6as6::Tier::eco) == kEco && int(dk6as6::Tier::standard) == kStandard &&
+              int(dk6as6::Tier::hq) == kHQ && dk6as6::N_TIERS == kNumQualities, "Quality order is dk6as6::Tier's");
+dkcore::Quality Engine::core_quality_6as6(int q, double sample_rate) {
+    return dk6as6::tier_quality(dk6as6::Tier(clamp_quality(q)), sample_rate);
+}
 
 int Engine::latency_for(int valve, int q, double sample_rate) {
     if (clamp_index(valve, kNumValves) == k12AX7)
         return dkcore::fir_geometry(core_quality(q).os, sample_rate).latency_samples;
-    return dkcore::fir_geometry(core_quality_6as6(q).os, sample_rate, dk6as6::DEFAULT_FIR).latency_samples;
+    return dkcore::fir_geometry(core_quality_6as6(q, sample_rate).os, sample_rate, dk6as6::DEFAULT_FIR).latency_samples;
 }
 
 int Engine::reported_latency_for(double sample_rate) {
@@ -72,7 +77,6 @@ Engine::Config Engine::target_config() const {
         c.mode6 = 0;
         c.bias6 = 0.0;
     } else {
-        c.quality = quality_6as6(c.quality);
         c.mode6 = mode6_t_.load(std::memory_order_relaxed);
         c.bias6 = bias6_effective(c.mode6, bias6_t_.load(std::memory_order_relaxed));
     }
@@ -104,7 +108,7 @@ int Engine::build(Slot& s, const Config& c, double bias12) {
         // channels; then one pack (Rk solve, matrices, DC point) at the requested mode and bias, the same as
         // Stage::prepare() on each channel, which both lanes start on. Mode and bias then move on the audio thread.
         const dk6as6::Settings set = settings_6as6(c, filter6_t_.load(std::memory_order_relaxed));
-        const dkcore::Quality q = core_quality_6as6(c.quality);
+        const dkcore::Quality q = core_quality_6as6(c.quality, fs_);
         const dk6as6::LineRange ranges[kNumModes6] = {{kBias6Range.min, kBias6Range.max, false},
                                                       {kBias6Range.min, kTBiasCapMa, false},
                                                       {kBias6Range.min, kBias6Range.max, true}};
@@ -139,8 +143,8 @@ bool Engine::prepare(double sample_rate) {
     if (st != 0) {
         // 1. the path's default setting (e.g. a 12AX7 bias whose DC point does not solve);
         // 2. then the 12AX7 path's: the 6AS6 core refuses host rates whose internal rate its post-filter cannot run at
-        //    (below about 4 kHz at Standard; the Steinberg validator activates at 1234.5678 Hz). The host gets audio
-        //    rather than a failed activation; active_valve() and build_status() say what happened.
+        //    (internal below 2 x 15.7 kHz: host rates below about 1 kHz, where every tier is clamped to 32x). The host
+        //    gets audio rather than a failed activation; active_valve() and build_status() say what happened.
         Config d;
         d.valve = want.valve;
         d.quality = want.quality;
