@@ -74,9 +74,10 @@ and the P-core share of the cycles 0.996–1.000.
   apart from the one HQ call above). That is the harness's computation budget meeting the controller's clocking, not
   the engine's cost. A host's audio thread is clocked by the same controller, but it runs with the host's own audio
   workgroup and deadlines, which this harness does not model.
-- **This branch's refactor (#194) costs nothing**: on `2c6694f`, instructions per call were 0.9986–1.0039× main's
-  in every row of both modes. Its times and cycles moved by up to +7% unpaced as the load rose to 2.70 in its second
-  run (clock 3.00–3.17 GHz, P-core share down to 0.93), which instructions do not see.
+- **This branch's refactor (#194): near-identical instruction counts** in the measured rows. On `2c6694f`,
+  instructions per call were 0.9986–1.0039× main's in every row of both modes. Its unpaced thread-CPU medians were
+  0.99–1.07× main's, as the load rose to 2.70 in its second run (clock 3.00–3.17 GHz, P-core share down to 0.93), so
+  the times alone neither show nor exclude a difference of that size.
 
 **The #20 harness, as on 1 Dec** (`StageT` / `StereoStageT`, which this branch does not change on the timed paths;
 default setting P1 0.45 mA, 48 kHz, block 64; % of one core, median pass, at 0.5 / 2 / 8 V peak). By

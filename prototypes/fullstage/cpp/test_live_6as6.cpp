@@ -647,8 +647,8 @@ static void test_live_stereo(const Bench& b) {
  * bit for bit two mono LiveStages (the right one paused and reset at the same targets), and the two-lane kernel must not
  * run; once the left's switch and ramp have settled, paired() must be true again within one block and the kernel must
  * run (a try_pair() that silently stopped succeeding would cost the scalar voices' 1.6-2x CPU with no audio test
- * failing). After re-pairing the right voice runs the left's pack (mirror_line_from), so it is compared to the line's
- * rounding only (TOL_BUILT_ABS). */
+ * failing). From the block in which they pair again (the switch-over included) the right voice runs the left's pack
+ * (mirror_line_from), so it is compared to the line's rounding only (TOL_BUILT_ABS). Every output sample must be finite. */
 static void test_live_stereo_repair(const Bench& b) {
     constexpr std::size_t n = 4200, block = 113;
     // block starts; the ramp alone starts later, so that it is still running for several blocks after stereo_at
@@ -703,21 +703,27 @@ static void test_live_stereo_repair(const Bench& b) {
                 const LiveStage& l = pair->channel(0);
                 if (i >= stereo_at && settled_at == n && !l.switching() && !l.bias_moving()) settled_at = i;
             }
-            // bit for bit while apart: every sample before the block in which the channels paired again
-            double err = 0.0;
-            for (std::size_t i = 0; i < paired_at; ++i) {
-                err = std::max(err, std::fabs(y[0][i] - ref[0][i]));
-                if (i < mono_at || i >= stereo_at) err = std::max(err, std::fabs(y[1][i] - ref[1][i]));
-            }
-            const double after = std::max(maxdiff(y[0], ref[0], paired_at + block), maxdiff(y[1], ref[1], paired_at + block));
+            // Bit for bit while apart: every sample before the block in which the channels paired again. From that
+            // block on (the switch-over itself included) to the line's rounding. Every sample of both channels and both
+            // references finite (a NaN would pass the comparisons: std::max drops it), the right one only where run.
+            bool finite = true;
+            double err = 0.0, after = 0.0;
+            for (std::size_t i = 0; i < n; ++i)
+                for (int c = 0; c < 2; ++c) {
+                    if (c == 1 && i >= mono_at && i < stereo_at) continue;     // the right channel paused
+                    finite = finite && std::isfinite(y[c][i]) && std::isfinite(ref[c][i]);
+                    double& e = i < paired_at ? err : after;
+                    e = std::max(e, std::fabs(y[c][i] - ref[c][i]));
+                }
             const bool repaired = paired_at < n && paired_at >= settled_at && paired_at <= settled_at + block &&
                                   pair->paired() && pair->kernel_iterations() > k_apart;
             const std::string mid = std::string(resumed_mid ? "" : "NOT ") + (mode_change ? "mid-switch and mid-ramp" : "mid-ramp");
-            check(ok && resumed_mid && repaired && err == 0.0 && after <= TOL_BUILT_ABS,
+            check(ok && finite && resumed_mid && repaired && err == 0.0 && after <= TOL_BUILT_ABS,
                   what + fmt(", %.0fx: apart from sample %.0f, reset_right() at %.0f ", b.q.os, double(mono_at),
                              double(stereo_at)) + mid +
                   fmt(", paired again in the block at %.0f (left settled in the block at %.0f); worst error apart "
-                      "%.3g V, after %.3g V", double(paired_at), double(settled_at), err, after));
+                      "%.3g V, from that block on %.3g V", double(paired_at), double(settled_at), err, after) +
+                  (finite ? "" : "; NON-FINITE output"));
         }
 }
 
