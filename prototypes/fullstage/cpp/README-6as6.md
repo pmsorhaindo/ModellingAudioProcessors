@@ -130,6 +130,11 @@ The two lanes share one bias-line update and one SIMD Newton solve per internal 
 post-filter histories let a mono block run only the left voice. On the first stereo block the engine calls
 `reset_right()` after sending targets. If the left is still switching or ramping, the two channels process
 independently until they can share a pack again. Only the right history is rebased when joining.
+`paired()` says whether the lanes share the kernel, and `kernel_iterations()` counts the Newton iterations the
+two-lane kernel ran since `prepare` / `reset` (only paired samples). `test_live_6as6 --stereo` checks that the
+channels pair again after a mono stretch with `reset_right()` mid-switch and mid-ramp (#194).
+The stereo driver reaches each channel through `StageT`'s `export_state` / `import_state` and
+`mirror_line_from`, and through `LiveStageT`'s sub-block driver, never through their fields (#194).
 
 Call `prepare` off the audio thread, then `set_targets(mode, bias_ma, lpf, math)` and `process` on that thread.
 The engine applies gains outside this stage. Fast uses `VecFastLaw` and Exact uses `PerLaneLaw<LibmLaw>`.

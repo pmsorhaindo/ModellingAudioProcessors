@@ -183,6 +183,11 @@ The choice of Standard follows Michael’s decision of 27 Nov 2026 and trades th
 in steady state (median, 48 kHz). With simultaneous mode and bias changes the medians rose to 43% and 86–87%.
 Exact used 54% at Standard and 109% at HQ in steady state. Exact HQ exceeded the callback budget.
 See [method and overruns](../prototypes/fullstage/cpp/RESULTS-cpu-6as6.md#live-stereo-in-gyre-164).
+That run was heavily loaded (load average 90.8–98.7). **Idle rerun (#194, 26 Dec 2026, load 1.5–1.8)**, unpaced at
+full clock (3.15–3.22 GHz): Fast 26% at Standard and 52% at HQ in steady state, 32% and 65% with a mode switch and
+a bias ramp; Exact 40% and 81–82%, 45–46% and 90–92% (HQ Exact overran in 1–10 of 630 switching calls). The paced
+`--rt` method does not repeat idle: the thread then ran at 1.06–3.07 GHz and the median call filled 75–93% of
+the period whatever its work, so those times measure the clock. See [the idle rerun](../prototypes/fullstage/cpp/RESULTS-cpu-6as6.md#idle-rerun-26-dec-2026-194).
 
 **Earlier M1 CPU baseline (quiet-window run, 1 Dec 2026).** These are % of one core at 48 kHz, one instance, block 64, at
 0.5–8 V peak. Block p50 / p99 are in % of the 1.333 ms callback.

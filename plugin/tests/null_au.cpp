@@ -11,6 +11,10 @@
  *      take effect at their offsets: the output nulls exactly against an Engine given the same two slices; past the
  *      reserve the last value requested per parameter is kept (a final overflowed Valve wins over earlier queued
  *      ones; a later queued one wins over an earlier overflowed one)
+ *   2d. lone immediate events of Output, Bias, 6AS6 Mode, Bias and Filter at offsets above 0 take effect at their
+ *      offsets on each valve (exact null against an Engine given the same slices, #194), and one past the render's
+ *      length is kept; 2e. events of a cycle DoRender refuses are kept and run from the next render; 2f. of many
+ *      events of one parameter at one offset, the last scheduled wins in the render and in the store
  *   3. saved state (#114): ClassInfo round-trips every value of both paths; a rejected ClassInfo, and one whose decoding
  *      throws inside AUBase (a bad scope in the data), change nothing and leave render publishing parameters; a
  *      ClassInfo without our key (pre-#114) loads on the 12AX7 path with the 6AS6 values at their defaults, and a
@@ -180,6 +184,28 @@ OSStatus render_once(AudioUnit au, Input& in, std::vector<float>& oL, std::vecto
     return AudioUnitRender(au, &flags, &ts, 0, frames, reinterpret_cast<AudioBufferList*>(&abl));
 }
 
+// one parameter of an Engine as the wrapper pushes it (sanitized)
+void set_param(mapvs::Engine& e, AudioUnitParameterID id, double raw) {
+    const double v = mapvs::sanitize_plain(id, raw);
+    switch (id) {
+    case mapvs::kDrive: e.set_drive(v); break;
+    case mapvs::kBias: e.set_bias(v); break;
+    case mapvs::kOutput: e.set_output(v); break;
+    case mapvs::kQuality: e.set_quality(int(v)); break;
+    case mapvs::kBypass: e.set_bypass(v >= 0.5); break;
+    case mapvs::kValve: e.set_valve(int(v)); break;
+    case mapvs::kBias6: e.set_bias6(v); break;
+    case mapvs::kMode6: e.set_mode6(int(v)); break;
+    case mapvs::kMath6: e.set_math6(int(v)); break;
+    case mapvs::kFilter6: e.set_filter6(int(v)); break;
+    default: break;
+    }
+}
+// an Engine with the AU's current parameter values
+void set_from_au(AudioUnit au, mapvs::Engine& e) {
+    for (AudioUnitParameterID id = 0; id < mapvs::kNumParams; ++id) set_param(e, id, double(get_param(au, id)));
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -297,7 +323,9 @@ int main(int argc, char** argv) {
             ev[k].element = 0;
             ev[k].parameter = mapvs::kValve;
             ev[k].eventType = kParameterEvent_Immediate;
-            ev[k].eventValues.immediate.bufferOffset = UInt32(k % 512);
+            // distinct offsets (one queued event per parameter and offset, #194), so that 1100 events overflow the
+            // reserve; those at 512 and later are past the render, kept by the last-value rule
+            ev[k].eventValues.immediate.bufferOffset = UInt32(k);
             ev[k].eventValues.immediate.value = float(k % 2 == 0 ? s.valve : other_valve);
         }
         AudioUnitParameterEvent& ramp = ev[nev];
@@ -340,11 +368,13 @@ int main(int argc, char** argv) {
         ok = ok && st == noErr && rr == noErr && total == 0 && last;
     }
 
-    // 2b'. past the reserve, the last value requested per parameter is the one kept:
-    //   (i)  1099 queued events select this valve (offsets < 511), the 1100th, past the reserve, the other at frame 511:
-    //        the other valve is kept and adopted (the reviewer's case, round 2);
-    //   (ii) 1024 queued events, the last the other valve at frame 450, then an overflowed event of this valve at frame
-    //        100: the queued later one is kept.
+    // 2b'. past the reserve, the last value requested per parameter is the one kept. Offsets are distinct (one queued
+    // event per parameter and offset, #194), so the events past the 1024th overflow; those at 512 and later are past
+    // the render, kept by the last-value rule:
+    //   (i)  1099 events select this valve (offsets 0-1098; 1024 queued, the rest overflowed), the 1100th, overflowed,
+    //        the other at 1099: the other valve is kept and adopted (the reviewer's case, PR #160 round 2);
+    //   (ii) 1023 queued events of this valve (offsets 0-1022), the 1024th the other valve at 1100, then an overflowed
+    //        event of this valve at 1050: the queued later one is kept.
     for (int which = 0; which < 2; ++which) {
         // start from the engine running this valve, so that adopting the other one below means something
         CHECK(AudioUnitSetParameter(au, mapvs::kValve, kAudioUnitScope_Global, 0, float(s.valve), 0));
@@ -362,16 +392,15 @@ int main(int argc, char** argv) {
             ev[k].scope = kAudioUnitScope_Global;
             ev[k].parameter = mapvs::kValve;
             ev[k].eventType = kParameterEvent_Immediate;
-            ev[k].eventValues.immediate.bufferOffset = UInt32(k % 400);
+            ev[k].eventValues.immediate.bufferOffset = UInt32(k);
             ev[k].eventValues.immediate.value = float(s.valve);
         }
         if (which == 0) {
-            ev.back().eventValues.immediate.bufferOffset = 511;
-            ev.back().eventValues.immediate.value = float(other_valve);
+            ev.back().eventValues.immediate.value = float(other_valve);      // at 1099, overflowed
         } else {
-            ev[1023].eventValues.immediate.bufferOffset = 450;         // still queued (the 1024th)
+            ev[1023].eventValues.immediate.bufferOffset = 1100;        // still queued (the 1024th)
             ev[1023].eventValues.immediate.value = float(other_valve);
-            ev.back().eventValues.immediate.bufferOffset = 100;        // past the reserve, earlier than 450
+            ev.back().eventValues.immediate.bufferOffset = 1050;       // past the reserve, earlier than 1100
         }
         std::vector<float> zL(512), zR(512);
         map_rt_clear();
@@ -390,8 +419,8 @@ int main(int argc, char** argv) {
         const bool adopted = tail_property(au) == mapvs::tail_seconds(other_valve);
         std::printf("scheduled past the reserve, %s: status %d / render %d, hooked calls %ld, Valve after the render %s "
                     "(want %s), adopted: %s\n",
-                    which == 0 ? "1099 x this valve then the other at frame 511 (overflowed)"
-                               : "the other valve queued at frame 450, this one overflowed at frame 100",
+                    which == 0 ? "1099 x this valve then the other at offset 1099 (overflowed)"
+                               : "the other valve queued at offset 1100, this one overflowed at 1050",
                     int(st), int(rr), hooked, valve_name(int(std::lround(get_param(au, mapvs::kValve)))),
                     valve_name(other_valve), adopted ? "yes" : "NO");
         ok = ok && st == noErr && rr == noErr && hooked == 0 && kept && adopted;
@@ -403,22 +432,7 @@ int main(int argc, char** argv) {
         AudioUnitUninitialize(au);
         CHECK(AudioUnitInitialize(au));                 // a fresh engine at the current parameters
         mapvs::Engine ref;                              // the same, by hand
-        for (AudioUnitParameterID id = 0; id < mapvs::kNumParams; ++id) {
-            const double v = mapvs::sanitize_plain(id, double(get_param(au, id)));
-            switch (id) {
-            case mapvs::kDrive: ref.set_drive(v); break;
-            case mapvs::kBias: ref.set_bias(v); break;
-            case mapvs::kOutput: ref.set_output(v); break;
-            case mapvs::kQuality: ref.set_quality(int(v)); break;
-            case mapvs::kBypass: ref.set_bypass(v >= 0.5); break;
-            case mapvs::kValve: ref.set_valve(int(v)); break;
-            case mapvs::kBias6: ref.set_bias6(v); break;
-            case mapvs::kMode6: ref.set_mode6(int(v)); break;
-            case mapvs::kMath6: ref.set_math6(int(v)); break;
-            case mapvs::kFilter6: ref.set_filter6(int(v)); break;
-            default: break;
-            }
-        }
+        set_from_au(au, ref);
         if (!ref.prepare(s.fs)) { std::fprintf(stderr, "FAIL: reference engine\n"); return 1; }
         AudioUnitParameterEvent events[3] = {};
         for (int k = 0; k < 2; ++k) {
@@ -456,6 +470,172 @@ int main(int argc, char** argv) {
         CHECK(AudioUnitSetParameter(au, mapvs::kDrive, kAudioUnitScope_Global, 0, float(s.drive), 0));
         t0 = 1024.0;
     }
+
+    // 2d. lone immediate events of the other parameters at offsets above 0 (#194): AUBase writes an immediate event to
+    //     the store when it is queued, which applied such an event from frame 0; #192 had fixed only Maths. Output
+    //     at 64, 12AX7 Bias at 128, 6AS6 Mode at 192, Bias at 256 and Filter at 320, each alone in its parameter, in a
+    //     512-frame render: each takes effect at its offset (exact null against an Engine given the same slices), on
+    //     each valve in turn, so each path's own parameters are heard. And a Drive event at 700, past the render's
+    //     length, which AUBase's slices never reach: the parameter keeps it and the next render runs it.
+    const float valve_before_2d = get_param(au, mapvs::kValve);
+    for (int valve : {mapvs::k6AS6, mapvs::k12AX7}) {
+        CHECK(AudioUnitSetParameter(au, mapvs::kValve, kAudioUnitScope_Global, 0, float(valve), 0));
+        AudioUnitUninitialize(au);
+        CHECK(AudioUnitInitialize(au));                 // a fresh engine at the current parameters
+        mapvs::Engine ref;
+        set_from_au(au, ref);
+        if (!ref.prepare(s.fs)) { std::fprintf(stderr, "FAIL: reference engine\n"); return 1; }
+        struct Ev { AudioUnitParameterID id; UInt32 off; float value; };
+        const float output = get_param(au, mapvs::kOutput), bias = get_param(au, mapvs::kBias),
+                    bias6 = get_param(au, mapvs::kBias6);
+        const Ev evs[] = {
+            {mapvs::kOutput, 64, 0.5f * output},
+            {mapvs::kBias, 128, bias > 1.0f ? 0.8f : 1.4f},
+            {mapvs::kMode6, 192, float((int(get_param(au, mapvs::kMode6)) + 1) % mapvs::kNumModes6)},
+            {mapvs::kBias6, 256, bias6 > 0.4f ? 0.3f : 0.5f},
+            {mapvs::kFilter6, 320, float((int(get_param(au, mapvs::kFilter6)) + 1) % mapvs::kNumFilters6)},
+            {mapvs::kDrive, 700, get_param(au, mapvs::kDrive) > 4.0f ? 1.0f : 2.0f * get_param(au, mapvs::kDrive)},
+        };
+        constexpr int ne = int(sizeof evs / sizeof evs[0]);
+        AudioUnitParameterEvent events[ne] = {};
+        float before[ne];
+        for (int k = 0; k < ne; ++k) {
+            before[k] = get_param(au, evs[k].id);
+            events[k].scope = kAudioUnitScope_Global;
+            events[k].parameter = evs[k].id;
+            events[k].eventType = kParameterEvent_Immediate;
+            events[k].eventValues.immediate.bufferOffset = evs[k].off;
+            events[k].eventValues.immediate.value = evs[k].value;
+        }
+        CHECK(AudioUnitScheduleParameters(au, events, UInt32(ne)));
+        std::vector<float> aL(1024), aR(1024), eL(1024), eR(1024);
+        CHECK(render_once(au, in, aL, aR, 0, 512, 0.0));
+        bool kept = true;
+        for (const Ev& v : evs) kept = kept && get_param(au, v.id) == v.value;
+        CHECK(render_once(au, in, aL, aR, 512, 512, 512.0));   // no events: the Drive from 700 runs here
+        std::size_t from = 0;
+        for (int k = 0; k <= ne; ++k) {                 // the same slices by hand; the last runs to the end
+            const std::size_t to = k < ne - 1 ? evs[k].off : (k == ne - 1 ? 512 : 1024);
+            const float* ri[2] = {L.data() + from, R.data() + from};
+            float* ro[2] = {eL.data() + from, eR.data() + from};
+            ref.process(ri, ro, 2, int(to - from));
+            if (k < ne) set_param(ref, evs[k].id, double(evs[k].value));
+            from = to;
+        }
+        ref.release();
+        const Diff a = compare(aL, eL), b = compare(aR, eR);
+        std::printf("scheduled lone Output @ 64, Bias @ 128, Mode @ 192, Bias6 @ 256, Filter @ 320 and Drive @ 700 (past "
+                    "the 512-frame render, kept: %s), on %s: AU vs Engine max abs diff L %.3g R %.3g\n",
+                    kept ? "yes" : "NO", valve_name(int(std::lround(get_param(au, mapvs::kValve)))), a.max_abs, b.max_abs);
+        ok = ok && kept && a.max_abs == 0.0 && b.max_abs == 0.0 && a.nonfinite == 0 && b.nonfinite == 0 &&
+             a.peak_ref > 0.0;
+        for (int k = 0; k < ne; ++k)                    // back to the values before 2d
+            CHECK(AudioUnitSetParameter(au, evs[k].id, kAudioUnitScope_Global, 0, before[k], 0));
+        t0 = 1024.0;
+    }
+    CHECK(AudioUnitSetParameter(au, mapvs::kValve, kAudioUnitScope_Global, 0, valve_before_2d, 0));
+    AudioUnitUninitialize(au);
+    CHECK(AudioUnitInitialize(au));                     // that valve running, settled, for the checks below
+
+    // 2e / 2f (#194 review): two renders by hand against an Engine given the same slices. sched(): the events to
+    // schedule before render k (a refused render first if `refuse`); slices: (offset, parameter, value) applied to the
+    // reference before the slice that starts at that offset of the 512-frame render.
+    struct Set { UInt32 at; AudioUnitParameterID id; float value; };
+    auto immediate = [](AudioUnitParameterID id, UInt32 off, float value) {
+        AudioUnitParameterEvent e{};
+        e.scope = kAudioUnitScope_Global;
+        e.parameter = id;
+        e.eventType = kParameterEvent_Immediate;
+        e.eventValues.immediate.bufferOffset = off;
+        e.eventValues.immediate.value = value;
+        return e;
+    };
+    auto null_case = [&](const char* what, const std::vector<AudioUnitParameterEvent>& first,
+                         const std::vector<AudioUnitParameterEvent>& before_render, bool refuse,
+                         const std::vector<Set>& slices, bool& pass, const std::vector<Set>& direct = {}) -> int {
+        AudioUnitUninitialize(au);
+        CHECK(AudioUnitInitialize(au));
+        mapvs::Engine ref;
+        set_from_au(au, ref);
+        if (!ref.prepare(s.fs)) { std::fprintf(stderr, "FAIL: reference engine\n"); return 1; }
+        float before[mapvs::kNumParams];
+        for (AudioUnitParameterID id = 0; id < mapvs::kNumParams; ++id) before[id] = get_param(au, id);
+        CHECK(AudioUnitScheduleParameters(au, first.data(), UInt32(first.size())));
+        OSStatus refused = noErr;
+        if (refuse) {                                   // more frames than MaximumFramesPerSlice: DoRender refuses
+            std::vector<float> bL(4097), bR(4097);
+            refused = render_once(au, in, bL, bR, 0, 4097, 0.0);
+        }
+        for (const Set& d : direct)                     // the host's own writes (AudioUnitSetParameter) after it
+            CHECK(AudioUnitSetParameter(au, d.id, kAudioUnitScope_Global, 0, d.value, 0));
+        if (!before_render.empty())
+            CHECK(AudioUnitScheduleParameters(au, before_render.data(), UInt32(before_render.size())));
+        std::vector<float> aL(512), aR(512), eL(512), eR(512);
+        CHECK(render_once(au, in, aL, aR, 0, 512, 0.0));
+        std::size_t from = 0, k = 0;
+        while (from < 512) {
+            while (k < slices.size() && slices[k].at == from) { set_param(ref, slices[k].id, slices[k].value); ++k; }
+            const std::size_t to = k < slices.size() ? slices[k].at : 512;
+            const float* ri[2] = {L.data() + from, R.data() + from};
+            float* ro[2] = {eL.data() + from, eR.data() + from};
+            ref.process(ri, ro, 2, int(to - from));
+            from = to;
+        }
+        ref.release();
+        bool kept = true;                               // the store holds each set's last value after the render
+        for (const Set& v : slices) {
+            float last = v.value;
+            for (const Set& w : slices) if (w.id == v.id) last = w.value;
+            kept = kept && get_param(au, v.id) == last;
+        }
+        const Diff a = compare(aL, eL), b = compare(aR, eR);
+        const bool ok_case = (!refuse || refused != noErr) && kept && a.max_abs == 0.0 && b.max_abs == 0.0 &&
+                             a.nonfinite == 0 && b.nonfinite == 0 && a.peak_ref > 0.0;
+        std::printf("%s: %srender refused (%d), last values kept: %s; AU vs Engine max abs diff L %.3g R %.3g: %s\n",
+                    what, refuse ? "" : "no ", int(refused), kept ? "yes" : "NO", a.max_abs, b.max_abs,
+                    ok_case ? "ok" : "FAIL");
+        pass = pass && ok_case;
+        for (AudioUnitParameterID id = 0; id < mapvs::kNumParams; ++id)
+            CHECK(AudioUnitSetParameter(au, id, kAudioUnitScope_Global, 0, before[id], 0));
+        return 0;
+    };
+    {
+        // 2e. a cycle DoRender refuses before Render (4097 frames > MaximumFramesPerSlice; AUBase then clears its
+        //     list): its deferred Output @ 64 is kept, and runs from the start of the next valid render, both with no
+        //     event scheduled in between and with a lone 6AS6 Bias @ 128 scheduled before that render; unless the host
+        //     sets Output itself in between, which then wins (in both cases)
+        const float out = get_param(au, mapvs::kOutput) > 1.0f ? 0.6f : 1.7f;
+        const float b6 = get_param(au, mapvs::kBias6) > 0.4f ? 0.3f : 0.5f;
+        if (null_case("2e. Output @ 64, a refused render, then a render", {immediate(mapvs::kOutput, 64, out)}, {}, true,
+                      {{0, mapvs::kOutput, out}}, ok)) return 1;
+        if (null_case("2e. Output @ 64, a refused render, then Bias6 @ 128 and a render",
+                      {immediate(mapvs::kOutput, 64, out)}, {immediate(mapvs::kBias6, 128, b6)}, true,
+                      {{0, mapvs::kOutput, out}, {128, mapvs::kBias6, b6}}, ok)) return 1;
+        // ... and the host setting Output itself after the refused render (review round 2): the newer write wins
+        const float direct = out > 1.0f ? 0.8f : 1.4f;
+        if (null_case("2e. Output @ 64, a refused render, then the host sets Output and renders",
+                      {immediate(mapvs::kOutput, 64, out)}, {}, true, {{0, mapvs::kOutput, direct}}, ok,
+                      {{0, mapvs::kOutput, direct}})) return 1;
+        if (null_case("2e. Output @ 64, a refused render, then the host sets Output, Bias6 @ 128 and a render",
+                      {immediate(mapvs::kOutput, 64, out)}, {immediate(mapvs::kBias6, 128, b6)}, true,
+                      {{0, mapvs::kOutput, direct}, {128, mapvs::kBias6, b6}}, ok, {{0, mapvs::kOutput, direct}}))
+            return 1;
+        // 2f. 32 Output events at offset 96 with distinct values, each after a Drive event at 0 that repeats the
+        //     current Drive: 64 events, enough for AUBase's unstable sort to reorder equal offsets with this libc++.
+        //     The last Output wins from 96, in the render and in the store.
+        std::vector<AudioUnitParameterEvent> evs;
+        const float drive = get_param(au, mapvs::kDrive);
+        float last = 0.0f;
+        for (int k = 0; k < 32; ++k) {
+            evs.push_back(immediate(mapvs::kDrive, 0, drive));
+            last = 0.5f + 0.03f * float(k);
+            evs.push_back(immediate(mapvs::kOutput, 96, last));
+        }
+        if (null_case("2f. 32 Output events @ 96 (and 32 Drive @ 0)", evs, {}, false,
+                      {{0, mapvs::kDrive, drive}, {96, mapvs::kOutput, last}}, ok)) return 1;
+    }
+    AudioUnitUninitialize(au);
+    CHECK(AudioUnitInitialize(au));
 
     // 3. saved state (#114)
     {

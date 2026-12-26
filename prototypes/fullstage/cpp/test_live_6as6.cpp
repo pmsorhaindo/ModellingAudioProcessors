@@ -641,6 +641,92 @@ static void test_live_stereo(const Bench& b) {
     }
 }
 
+/* #194: re-pairing after a mono stretch (Gyre's mono -> stereo fallback, #183). Stereo, then mono (the right channel
+ * paused), then a change while mono (a: P1 -> T and a bias ramp 0.45 -> 0.3 mA; b: the ramp alone), then stereo again
+ * with reset_right() while the left is still in its switch and ramp. While the channels run apart, the output must be
+ * bit for bit two mono LiveStages (the right one paused and reset at the same targets), and the two-lane kernel must not
+ * run; once the left's switch and ramp have settled, paired() must be true again within one block and the kernel must
+ * run (a try_pair() that silently stopped succeeding would cost the scalar voices' 1.6-2x CPU with no audio test
+ * failing). From the block in which they pair again (the switch-over included) the right voice runs the left's pack
+ * (mirror_line_from), so it is compared to the line's rounding only (TOL_BUILT_ABS). Every output sample must be finite. */
+static void test_live_stereo_repair(const Bench& b) {
+    constexpr std::size_t n = 4200, block = 113;
+    // block starts; the ramp alone starts later, so that it is still running for several blocks after stereo_at
+    constexpr std::size_t mono_at = 904, stereo_at = 2034;
+    const Vec x[2] = {sine(4.0, 220.0, n), sine(0.7, 330.0, n)};
+    for (bool mode_change : {true, false})
+        for (LawMath math : {LawMath::libm, LawMath::fast}) {
+            const std::string what = std::string("live stereo re-pairing after mono, ") +
+                                     (mode_change ? "P1 -> T and a bias ramp" : "a bias ramp") + ", " + to_string(math);
+            Settings set;
+            set.math = math;
+            auto lines = std::make_unique<Lines>();
+            Pack p;
+            auto pair = std::make_unique<LiveStereoStage>();
+            auto mono = std::make_unique<LiveStage[]>(2);
+            bool ok = build_lines(*lines, FS * b.q.os, set, RANGES) == Status::ok &&
+                      build_pack(p, FS * b.q.os, set) == Status::ok && pair->prepare(FS, b.q.os, *lines, p) == Status::ok;
+            for (int c = 0; c < 2; ++c) ok = ok && mono[c].prepare(FS, b.q.os, *lines, p) == Status::ok;
+            if (!ok) { check(false, what + ": prepare"); return; }
+            Vec y[2] = {Vec(n), Vec(n)}, ref[2] = {Vec(n), Vec(n)};
+            const Mode m1 = mode_change ? Mode::T : Mode::P1;
+            const std::size_t change_at = mode_change ? 1130 : 1921;
+            const double b1 = 0.3;
+            bool apart = true, resumed_mid = false;      // unpaired from the mono stretch until the left settles
+            std::size_t paired_at = n, settled_at = n;   // the first block start after which paired() / the left settled
+            std::uint64_t k_apart = 0;                   // kernel iterations when the channels went apart
+            for (std::size_t i = 0; i < n; i += block) {
+                const std::size_t len = std::min(n - i, block);
+                const bool stereo = i < mono_at || i >= stereo_at;
+                const Mode m = i < change_at ? Mode::P1 : m1;
+                const double bias = i < change_at ? BIAS_MA : b1;
+                for (int c = 0; c < 2; ++c) { mono[c].set_mode(m); mono[c].set_bias(bias); }
+                pair->set_targets(m, bias, Lpf::off, math);
+                if (i == stereo_at) {
+                    const LiveStage& l = pair->channel(0);
+                    resumed_mid = l.bias_moving() && (!mode_change || l.switching());
+                    pair->reset_right();
+                    mono[1].reset();                         // the reference: paused, then reset at the same targets
+                }
+                CountAllocs count;
+                if (stereo) pair->process(&x[0][i], &x[1][i], &y[0][i], &y[1][i], len);
+                else pair->process(&x[0][i], nullptr, &y[0][i], nullptr, len);
+                g_process_allocs += count.n();
+                mono[0].process(&x[0][i], &ref[0][i], len);
+                if (stereo) mono[1].process(&x[1][i], &ref[1][i], len);
+                if (i < mono_at) ok = ok && pair->paired();
+                if (i + len == mono_at) k_apart = pair->kernel_iterations();
+                if (i >= mono_at && apart) {
+                    if (pair->paired()) { apart = false; paired_at = i; }
+                    else ok = ok && pair->kernel_iterations() == k_apart;
+                }
+                const LiveStage& l = pair->channel(0);
+                if (i >= stereo_at && settled_at == n && !l.switching() && !l.bias_moving()) settled_at = i;
+            }
+            // Bit for bit while apart: every sample before the block in which the channels paired again. From that
+            // block on (the switch-over itself included) to the line's rounding. Every sample of both channels and both
+            // references finite (a NaN would pass the comparisons: std::max drops it), the right one only where run.
+            bool finite = true;
+            double err = 0.0, after = 0.0;
+            for (std::size_t i = 0; i < n; ++i)
+                for (int c = 0; c < 2; ++c) {
+                    if (c == 1 && i >= mono_at && i < stereo_at) continue;     // the right channel paused
+                    finite = finite && std::isfinite(y[c][i]) && std::isfinite(ref[c][i]);
+                    double& e = i < paired_at ? err : after;
+                    e = std::max(e, std::fabs(y[c][i] - ref[c][i]));
+                }
+            const bool repaired = paired_at < n && paired_at >= settled_at && paired_at <= settled_at + block &&
+                                  pair->paired() && pair->kernel_iterations() > k_apart;
+            const std::string mid = std::string(resumed_mid ? "" : "NOT ") + (mode_change ? "mid-switch and mid-ramp" : "mid-ramp");
+            check(ok && finite && resumed_mid && repaired && err == 0.0 && after <= TOL_BUILT_ABS,
+                  what + fmt(", %.0fx: apart from sample %.0f, reset_right() at %.0f ", b.q.os, double(mono_at),
+                             double(stereo_at)) + mid +
+                  fmt(", paired again in the block at %.0f (left settled in the block at %.0f); worst error apart "
+                      "%.3g V, from that block on %.3g V", double(paired_at), double(settled_at), err, after) +
+                  (finite ? "" : "; NON-FINITE output"));
+        }
+}
+
 // ---- 8. timings (informal) ------------------------------------------------------------------------------------
 static void timings(const Bench& b) {
     using clk = std::chrono::steady_clock;
@@ -697,7 +783,7 @@ int main(int argc, char** argv) {
     if (hq || stereo) qs.push_back(HQ);
     for (const Quality& q : qs) {
         Bench b(q);
-        if (stereo) { test_live_stereo(b); continue; }
+        if (stereo) { test_live_stereo(b); test_live_stereo_repair(b); continue; }
         test_line(b);
         test_rest(b);
         test_bias_moves(b, hq);

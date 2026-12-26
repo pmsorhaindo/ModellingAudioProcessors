@@ -106,6 +106,7 @@ Summary:
   6AS6 Bias    6AS6   0.100 - 0.600 mA (T capped at 0.500 mA)   0.450 mA
   Mode         6AS6   P1 / T / P2 (experimental)                P1
   Filter       6AS6   Off / 4k / 7k                             Off
+  6AS6 Maths   6AS6   Fast / Exact (host parameter ID 9)        Fast
   12AX7 Bias   12AX7  0.50 - 2.00 x Rk                          1.00 x Rk
 
   (Editor labels such as POWER, Engine, and Character apply to builds that
@@ -224,6 +225,14 @@ Shared controls (both paths):
       distortion.
     (In the #105 editor's User view the selector is ordered by brightness:
     OFF -> 7k -> 4k.)
+
+  6AS6 Maths (Fast / Exact, default Fast; host parameter ID 9)
+    How the valve equations are computed. Fast uses fast vector maths and is
+    the default. Exact uses the standard maths library, as the reference
+    model does, and costs noticeably more CPU, especially at HQ. The two
+    sound the same: their difference measured about -205 dB below the
+    signal. Switching is instant and click-free, with no latency change.
+    Sessions and presets saved before this parameter existed load with Fast.
 
 12AX7 controls (active when Valve = 12AX7 DK):
 
