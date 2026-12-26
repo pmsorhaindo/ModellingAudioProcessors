@@ -18,18 +18,22 @@
  *                          never takes parameter values from a restore in progress (restore_seq_, a seqlock), and a
  *                          restore that fails or throws puts the previous values back and ends the seqlock (RAII).
  *   scheduled parameters   AUBase's own slicing: immediate events take effect at their buffer offsets (the render is
- *                          split there and the store updated per slice). AUBase also writes each immediate event to the
- *                          store when it is queued, which would apply a lone event at a later offset from frame 0, so
- *                          ours at an offset above 0 are queued without that write (#194). Its event list is a
- *                          std::vector: Initialize reserves kMaxScheduledEvents, and an immediate event beyond that
- *                          capacity in one render cycle is not appended, so the render thread never grows it. Such an
- *                          event is applied at once (as AUBase applies every immediate event when it is scheduled).
- *                          After the render, each parameter scheduled in the cycle is set to its last requested value
- *                          (the largest offset; at an equal offset the later call): the last value requested for each
- *                          parameter is always the one kept, also for an event at or past the render's length or in a
- *                          render that failed, which the slices never reach. Only the timing of those is lost (an
- *                          overflowed event takes effect from the slice after it is applied, one the slices did not
- *                          reach from the next render). Ramped events are dropped: the pinned SDK sets nothing for them anyway
+ *                          split there and the store updated per slice). Ours are queued directly (#194), not through
+ *                          AUBase::ScheduleParameter, which also writes each event to the store when it is queued and
+ *                          so would apply a lone event at a later offset from frame 0. One queued event per parameter
+ *                          and offset: a later event at the same offset replaces the queued one's value, because
+ *                          AUBase's sort of the list is not stable and would apply equal-offset events in any order.
+ *                          The list is a std::vector: Initialize reserves kMaxScheduledEvents, and an event beyond
+ *                          that capacity in one render cycle is not appended, so the render thread never grows it.
+ *                          Such an event is applied at once (as AUBase applies every immediate event when it is
+ *                          scheduled). The last value requested for each parameter is always the one kept (the
+ *                          largest offset; at an equal offset the later call): after the render, each parameter
+ *                          scheduled in the cycle is set to it, which also covers an event at or past the render's
+ *                          length (the slices never reach it). A cycle that never reaches Render (AUBase::DoRender
+ *                          refuses it, e.g. too many frames, and clears its list) has its values applied at the next
+ *                          ScheduleParameter that starts a cycle or, failing that, at the start of the next Render.
+ *                          Only the timing of those is lost (an overflowed event takes effect from the slice after it
+ *                          is applied, the others from the next render). Ramped events are dropped: the pinned SDK sets nothing for them anyway
  *                          (AUElement::SetScheduledEvent ignores ramps), but it would still split slices at them and
  *                          log a warning through os_log on the render thread for every slice a ramp covers.
  */
@@ -143,36 +147,39 @@ public:
     OSStatus ScheduleParameter(const AudioUnitParameterEvent* events, UInt32 count) AUSDK_RTSAFE override {
         if (!events && count > 0) return kAudio_ParamError;
         auto& list = GetParamEventList();
-        if (list.empty()) sched_.clear();               // AUBase ended the last cycle (also one whose render failed)
+        // An empty list starts a cycle (AUBase empties it after every DoRender). If the last cycle never reached Render
+        // (DoRender refused it), its values are still in the book: applied now, before this cycle's events.
+        if (list.empty()) settle();
         for (UInt32 i = 0; i < count; ++i) {
             const AudioUnitParameterEvent& e = events[i];   // NOLINT subscript
             if (e.eventType != kParameterEvent_Immediate) continue;   // a ramp: see the header comment
             const UInt32 off = e.eventValues.immediate.bufferOffset;   // NOLINT union
+            const AudioUnitParameterValue v = e.eventValues.immediate.value;   // NOLINT union
             const bool ours = e.scope == kAudioUnitScope_Global && e.element == 0 && e.parameter < kNumParams;
-            if (list.size() < list.capacity()) {
-                // AUBase also writes an immediate event to the store as soon as it is queued, so a lone event of
-                // any parameter at a later offset would take effect from frame zero (#194; #192 fixed only Maths).
-                // Queue ours at a later offset directly, within the reserve: AUBase's slicing applies it at its
-                // offset. At offset 0 the early write is the slice's own value, so AUBase's path is kept.
-                if (ours && off > 0) list.push_back(e);
-                else Base::ScheduleParameter(&e, 1);
+            if (!ours) {                                // not a Gyre parameter: AUBase's handling, within the reserve
+                if (list.size() < list.capacity()) Base::ScheduleParameter(&e, 1);
+                continue;
+            }
+            if (AudioUnitParameterEvent* q = sched_.find(list, e.parameter, off)) {
+                q->eventValues.immediate.value = v;     // NOLINT union: the same parameter and offset, the later value
+            } else if (list.size() < list.capacity()) {
+                list.push_back(e);                      // AUBase's slicing applies it at its offset
+                sched_.queued(e.parameter, off, list.size() - 1);
             } else {
                 // past the reserve: applied at once (as AUBase does for every immediate event when it is scheduled)
-                SetParameter(e.parameter, e.scope, e.element, e.eventValues.immediate.value, 0);   // NOLINT union
+                SetParameter(e.parameter, e.scope, e.element, v, 0);
             }
-            if (ours) sched_.requested(e.parameter, off, e.eventValues.immediate.value);   // NOLINT union
+            sched_.requested(e.parameter, off, v);
         }
         return noErr;
     }
     // AUBase's render (its slices set the queued events per slice), then each scheduled parameter's last requested
-    // value (the header comment): a no-op for one the slices applied
+    // value (the header comment): a no-op for one the slices applied. An empty list on entry means any values left in
+    // the book are from a cycle DoRender refused, with no event scheduled since: applied before this render.
     OSStatus Render(AudioUnitRenderActionFlags& flags, const AudioTimeStamp& ts, UInt32 frames) AUSDK_RTSAFE override {
+        if (GetParamEventList().empty()) settle();
         const OSStatus r = Base::Render(flags, ts, frames);
-        for (AudioUnitParameterID id = 0; id < kNumParams; ++id) {
-            AudioUnitParameterValue v;
-            if (sched_.last(id, v)) Globals()->SetParameter(id, v);
-        }
-        sched_.clear();                                 // AUBase clears its event list after this render too
+        settle();                                       // AUBase clears its event list after this render too
         return r;
     }
 
@@ -309,19 +316,53 @@ private:
     };
     std::atomic<unsigned> restore_seq_{0};             // odd while RestoreState runs (main thread)
 
+    // each parameter scheduled since the last settle() to its last requested value, and a new cycle's book
+    void settle() AUSDK_RTSAFE {
+        for (AudioUnitParameterID id = 0; id < kNumParams; ++id) {
+            AudioUnitParameterValue v;
+            if (sched_.last(id, v)) Globals()->SetParameter(id, v);
+        }
+        sched_.clear();
+    }
+
     // Render-thread bookkeeping of one render cycle's scheduled events (ScheduleParameter and Render run on the render
-    // thread, as AUBase's own event list assumes): per parameter, its last requested event, queued or overflowed (the
-    // largest offset; at an equal offset the later call, so an overflowed event, scheduled after every queued one,
-    // wins a tie). Fixed size, no allocation.
+    // thread, as AUBase's own event list assumes). Per parameter: its last requested event, queued or overflowed (the
+    // largest offset; at an equal offset the later call), and where its events sit in AUBase's list (valid until the
+    // render sorts it; settle() clears the book after). Fixed size, no allocation.
     struct ScheduleBook {
-        bool any[kNumParams] = {};
+        using Event = AudioUnitParameterEvent;
+        bool any[kNumParams] = {}, in_list[kNumParams] = {};
         UInt32 off[kNumParams] = {};
         AudioUnitParameterValue val[kNumParams] = {};
+        UInt32 last_off[kNumParams] = {}, max_off[kNumParams] = {};   // the latest queued event's offset, the largest
+        std::size_t last_idx[kNumParams] = {};                         // ... and the latest's index in the list
         void requested(AudioUnitParameterID id, UInt32 o, AudioUnitParameterValue v) {
             if (any[id] && o < off[id]) return;         // an earlier offset than the one kept: superseded
             off[id] = o;
             val[id] = v;
             any[id] = true;
+        }
+        void queued(AudioUnitParameterID id, UInt32 o, std::size_t idx) {
+            if (!in_list[id] || o > max_off[id]) max_off[id] = o;
+            last_off[id] = o;
+            last_idx[id] = idx;
+            in_list[id] = true;
+        }
+        // the queued event of id at offset o, or null. The usual case (events in time order, or a repeat of the latest)
+        // is constant time; an out-of-order offset scans the list (bounded by its reserve).
+        template <class List> Event* find(List& list, AudioUnitParameterID id, UInt32 o) {
+            if (!in_list[id] || o > max_off[id]) return nullptr;
+            if (o == last_off[id]) return &list[last_idx[id]];
+            for (std::size_t k = 0; k < list.size(); ++k) {
+                Event& q = list[k];
+                if (q.eventType == kParameterEvent_Immediate && q.parameter == id && q.scope == kAudioUnitScope_Global &&
+                    q.element == 0 && q.eventValues.immediate.bufferOffset == o) {   // NOLINT union
+                    last_off[id] = o;
+                    last_idx[id] = k;
+                    return &q;
+                }
+            }
+            return nullptr;
         }
         bool last(AudioUnitParameterID id, AudioUnitParameterValue& v) const {
             if (!any[id]) return false;
@@ -329,7 +370,7 @@ private:
             return true;
         }
         void clear() {
-            for (AudioUnitParameterID id = 0; id < kNumParams; ++id) any[id] = false;
+            for (AudioUnitParameterID id = 0; id < kNumParams; ++id) any[id] = in_list[id] = false;
         }
     };
     ScheduleBook sched_;
