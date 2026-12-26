@@ -11,6 +11,9 @@
  *      take effect at their offsets: the output nulls exactly against an Engine given the same two slices; past the
  *      reserve the last value requested per parameter is kept (a final overflowed Valve wins over earlier queued
  *      ones; a later queued one wins over an earlier overflowed one)
+ *   2d. lone immediate events of Output, Bias, 6AS6 Mode, Bias and Filter at offsets above 0 take effect at their
+ *      offsets on each valve (exact null against an Engine given the same slices, #194), and one past the render's
+ *      length is kept
  *   3. saved state (#114): ClassInfo round-trips every value of both paths; a rejected ClassInfo, and one whose decoding
  *      throws inside AUBase (a bad scope in the data), change nothing and leave render publishing parameters; a
  *      ClassInfo without our key (pre-#114) loads on the 12AX7 path with the 6AS6 values at their defaults, and a
@@ -178,6 +181,28 @@ OSStatus render_once(AudioUnit au, Input& in, std::vector<float>& oL, std::vecto
     in.pos = pos;
     AudioUnitRenderActionFlags flags = 0;
     return AudioUnitRender(au, &flags, &ts, 0, frames, reinterpret_cast<AudioBufferList*>(&abl));
+}
+
+// one parameter of an Engine as the wrapper pushes it (sanitized)
+void set_param(mapvs::Engine& e, AudioUnitParameterID id, double raw) {
+    const double v = mapvs::sanitize_plain(id, raw);
+    switch (id) {
+    case mapvs::kDrive: e.set_drive(v); break;
+    case mapvs::kBias: e.set_bias(v); break;
+    case mapvs::kOutput: e.set_output(v); break;
+    case mapvs::kQuality: e.set_quality(int(v)); break;
+    case mapvs::kBypass: e.set_bypass(v >= 0.5); break;
+    case mapvs::kValve: e.set_valve(int(v)); break;
+    case mapvs::kBias6: e.set_bias6(v); break;
+    case mapvs::kMode6: e.set_mode6(int(v)); break;
+    case mapvs::kMath6: e.set_math6(int(v)); break;
+    case mapvs::kFilter6: e.set_filter6(int(v)); break;
+    default: break;
+    }
+}
+// an Engine with the AU's current parameter values
+void set_from_au(AudioUnit au, mapvs::Engine& e) {
+    for (AudioUnitParameterID id = 0; id < mapvs::kNumParams; ++id) set_param(e, id, double(get_param(au, id)));
 }
 
 }  // namespace
@@ -403,22 +428,7 @@ int main(int argc, char** argv) {
         AudioUnitUninitialize(au);
         CHECK(AudioUnitInitialize(au));                 // a fresh engine at the current parameters
         mapvs::Engine ref;                              // the same, by hand
-        for (AudioUnitParameterID id = 0; id < mapvs::kNumParams; ++id) {
-            const double v = mapvs::sanitize_plain(id, double(get_param(au, id)));
-            switch (id) {
-            case mapvs::kDrive: ref.set_drive(v); break;
-            case mapvs::kBias: ref.set_bias(v); break;
-            case mapvs::kOutput: ref.set_output(v); break;
-            case mapvs::kQuality: ref.set_quality(int(v)); break;
-            case mapvs::kBypass: ref.set_bypass(v >= 0.5); break;
-            case mapvs::kValve: ref.set_valve(int(v)); break;
-            case mapvs::kBias6: ref.set_bias6(v); break;
-            case mapvs::kMode6: ref.set_mode6(int(v)); break;
-            case mapvs::kMath6: ref.set_math6(int(v)); break;
-            case mapvs::kFilter6: ref.set_filter6(int(v)); break;
-            default: break;
-            }
-        }
+        set_from_au(au, ref);
         if (!ref.prepare(s.fs)) { std::fprintf(stderr, "FAIL: reference engine\n"); return 1; }
         AudioUnitParameterEvent events[3] = {};
         for (int k = 0; k < 2; ++k) {
@@ -456,6 +466,72 @@ int main(int argc, char** argv) {
         CHECK(AudioUnitSetParameter(au, mapvs::kDrive, kAudioUnitScope_Global, 0, float(s.drive), 0));
         t0 = 1024.0;
     }
+
+    // 2d. lone immediate events of the other parameters at offsets above 0 (#194): AUBase writes an immediate event to
+    //     the store when it is queued, which applied such an event from frame 0; #192 had fixed only Maths. Output
+    //     at 64, 12AX7 Bias at 128, 6AS6 Mode at 192, Bias at 256 and Filter at 320, each alone in its parameter, in a
+    //     512-frame render: each takes effect at its offset (exact null against an Engine given the same slices), on
+    //     each valve in turn, so each path's own parameters are heard. And a Drive event at 700, past the render's
+    //     length, which AUBase's slices never reach: the parameter keeps it and the next render runs it.
+    const float valve_before_2d = get_param(au, mapvs::kValve);
+    for (int valve : {mapvs::k6AS6, mapvs::k12AX7}) {
+        CHECK(AudioUnitSetParameter(au, mapvs::kValve, kAudioUnitScope_Global, 0, float(valve), 0));
+        AudioUnitUninitialize(au);
+        CHECK(AudioUnitInitialize(au));                 // a fresh engine at the current parameters
+        mapvs::Engine ref;
+        set_from_au(au, ref);
+        if (!ref.prepare(s.fs)) { std::fprintf(stderr, "FAIL: reference engine\n"); return 1; }
+        struct Ev { AudioUnitParameterID id; UInt32 off; float value; };
+        const float output = get_param(au, mapvs::kOutput), bias = get_param(au, mapvs::kBias),
+                    bias6 = get_param(au, mapvs::kBias6);
+        const Ev evs[] = {
+            {mapvs::kOutput, 64, 0.5f * output},
+            {mapvs::kBias, 128, bias > 1.0f ? 0.8f : 1.4f},
+            {mapvs::kMode6, 192, float((int(get_param(au, mapvs::kMode6)) + 1) % mapvs::kNumModes6)},
+            {mapvs::kBias6, 256, bias6 > 0.4f ? 0.3f : 0.5f},
+            {mapvs::kFilter6, 320, float((int(get_param(au, mapvs::kFilter6)) + 1) % mapvs::kNumFilters6)},
+            {mapvs::kDrive, 700, get_param(au, mapvs::kDrive) > 4.0f ? 1.0f : 2.0f * get_param(au, mapvs::kDrive)},
+        };
+        constexpr int ne = int(sizeof evs / sizeof evs[0]);
+        AudioUnitParameterEvent events[ne] = {};
+        float before[ne];
+        for (int k = 0; k < ne; ++k) {
+            before[k] = get_param(au, evs[k].id);
+            events[k].scope = kAudioUnitScope_Global;
+            events[k].parameter = evs[k].id;
+            events[k].eventType = kParameterEvent_Immediate;
+            events[k].eventValues.immediate.bufferOffset = evs[k].off;
+            events[k].eventValues.immediate.value = evs[k].value;
+        }
+        CHECK(AudioUnitScheduleParameters(au, events, UInt32(ne)));
+        std::vector<float> aL(1024), aR(1024), eL(1024), eR(1024);
+        CHECK(render_once(au, in, aL, aR, 0, 512, 0.0));
+        bool kept = true;
+        for (const Ev& v : evs) kept = kept && get_param(au, v.id) == v.value;
+        CHECK(render_once(au, in, aL, aR, 512, 512, 512.0));   // no events: the Drive from 700 runs here
+        std::size_t from = 0;
+        for (int k = 0; k <= ne; ++k) {                 // the same slices by hand; the last runs to the end
+            const std::size_t to = k < ne - 1 ? evs[k].off : (k == ne - 1 ? 512 : 1024);
+            const float* ri[2] = {L.data() + from, R.data() + from};
+            float* ro[2] = {eL.data() + from, eR.data() + from};
+            ref.process(ri, ro, 2, int(to - from));
+            if (k < ne) set_param(ref, evs[k].id, double(evs[k].value));
+            from = to;
+        }
+        ref.release();
+        const Diff a = compare(aL, eL), b = compare(aR, eR);
+        std::printf("scheduled lone Output @ 64, Bias @ 128, Mode @ 192, Bias6 @ 256, Filter @ 320 and Drive @ 700 (past "
+                    "the 512-frame render, kept: %s), on %s: AU vs Engine max abs diff L %.3g R %.3g\n",
+                    kept ? "yes" : "NO", valve_name(int(std::lround(get_param(au, mapvs::kValve)))), a.max_abs, b.max_abs);
+        ok = ok && kept && a.max_abs == 0.0 && b.max_abs == 0.0 && a.nonfinite == 0 && b.nonfinite == 0 &&
+             a.peak_ref > 0.0;
+        for (int k = 0; k < ne; ++k)                    // back to the values before 2d
+            CHECK(AudioUnitSetParameter(au, evs[k].id, kAudioUnitScope_Global, 0, before[k], 0));
+        t0 = 1024.0;
+    }
+    CHECK(AudioUnitSetParameter(au, mapvs::kValve, kAudioUnitScope_Global, 0, valve_before_2d, 0));
+    AudioUnitUninitialize(au);
+    CHECK(AudioUnitInitialize(au));                     // that valve running, settled, for the checks below
 
     // 3. saved state (#114)
     {

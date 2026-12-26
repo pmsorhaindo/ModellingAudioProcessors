@@ -18,14 +18,18 @@
  *                          never takes parameter values from a restore in progress (restore_seq_, a seqlock), and a
  *                          restore that fails or throws puts the previous values back and ends the seqlock (RAII).
  *   scheduled parameters   AUBase's own slicing: immediate events take effect at their buffer offsets (the render is
- *                          split there and the store updated per slice; ours at an offset above 0 are queued without
- *                          AUBase's write at queue time, which would apply them from frame 0, #194). Its event list is a std::vector: Initialize
- *                          reserves kMaxScheduledEvents, and an immediate event beyond that capacity in one render
- *                          cycle is not appended, so the render thread never grows it. Such an event is applied at
- *                          once (as AUBase applies every immediate event when it is scheduled) and, after the render's
- *                          slices, again if no queued event of the same parameter has a later offset: the last value
- *                          requested for each parameter is always the one kept. Only its timing is lost (it takes effect
- *                          from the slice after it is applied, at the latest from the next render). Ramped events are dropped: the pinned SDK sets nothing for them anyway
+ *                          split there and the store updated per slice). AUBase also writes each immediate event to the
+ *                          store when it is queued, which would apply a lone event at a later offset from frame 0, so
+ *                          ours at an offset above 0 are queued without that write (#194). Its event list is a
+ *                          std::vector: Initialize reserves kMaxScheduledEvents, and an immediate event beyond that
+ *                          capacity in one render cycle is not appended, so the render thread never grows it. Such an
+ *                          event is applied at once (as AUBase applies every immediate event when it is scheduled).
+ *                          After the render, each parameter scheduled in the cycle is set to its last requested value
+ *                          (the largest offset; at an equal offset the later call): the last value requested for each
+ *                          parameter is always the one kept, also for an event at or past the render's length or in a
+ *                          render that failed, which the slices never reach. Only the timing of those is lost (an
+ *                          overflowed event takes effect from the slice after it is applied, one the slices did not
+ *                          reach from the next render). Ramped events are dropped: the pinned SDK sets nothing for them anyway
  *                          (AUElement::SetScheduledEvent ignores ramps), but it would still split slices at them and
  *                          log a warning through os_log on the render thread for every slice a ramp covers.
  */
@@ -152,22 +156,21 @@ public:
                 // offset. At offset 0 the early write is the slice's own value, so AUBase's path is kept.
                 if (ours && off > 0) list.push_back(e);
                 else Base::ScheduleParameter(&e, 1);
-                if (ours) sched_.queued(e.parameter, off);
             } else {
-                // past the reserve: applied at once (as AUBase does for every immediate event when it is scheduled),
-                // and remembered, so that after the slices it wins over any earlier-offset queued event (end_render)
+                // past the reserve: applied at once (as AUBase does for every immediate event when it is scheduled)
                 SetParameter(e.parameter, e.scope, e.element, e.eventValues.immediate.value, 0);   // NOLINT union
-                if (ours) sched_.overflowed(e.parameter, off, e.eventValues.immediate.value);   // NOLINT union
             }
+            if (ours) sched_.requested(e.parameter, off, e.eventValues.immediate.value);   // NOLINT union
         }
         return noErr;
     }
-    // AUBase's render (its slices set the queued events per slice), then the overflow rule of the header comment
+    // AUBase's render (its slices set the queued events per slice), then each scheduled parameter's last requested
+    // value (the header comment): a no-op for one the slices applied
     OSStatus Render(AudioUnitRenderActionFlags& flags, const AudioTimeStamp& ts, UInt32 frames) AUSDK_RTSAFE override {
         const OSStatus r = Base::Render(flags, ts, frames);
         for (AudioUnitParameterID id = 0; id < kNumParams; ++id) {
             AudioUnitParameterValue v;
-            if (sched_.final_overflow(id, v)) Globals()->SetParameter(id, v);
+            if (sched_.last(id, v)) Globals()->SetParameter(id, v);
         }
         sched_.clear();                                 // AUBase clears its event list after this render too
         return r;
@@ -307,31 +310,26 @@ private:
     std::atomic<unsigned> restore_seq_{0};             // odd while RestoreState runs (main thread)
 
     // Render-thread bookkeeping of one render cycle's scheduled events (ScheduleParameter and Render run on the render
-    // thread, as AUBase's own event list assumes): per parameter, the latest queued offset, and the latest overflowed
-    // event (largest offset; at an equal offset the later call). Fixed size, no allocation.
+    // thread, as AUBase's own event list assumes): per parameter, its last requested event, queued or overflowed (the
+    // largest offset; at an equal offset the later call, so an overflowed event, scheduled after every queued one,
+    // wins a tie). Fixed size, no allocation.
     struct ScheduleBook {
-        bool any_queued[kNumParams] = {}, any_over[kNumParams] = {};
-        UInt32 queued_max[kNumParams] = {}, over_off[kNumParams] = {};
-        AudioUnitParameterValue over_val[kNumParams] = {};
-        void queued(AudioUnitParameterID id, UInt32 off) {
-            if (!any_queued[id] || off > queued_max[id]) queued_max[id] = off;
-            any_queued[id] = true;
+        bool any[kNumParams] = {};
+        UInt32 off[kNumParams] = {};
+        AudioUnitParameterValue val[kNumParams] = {};
+        void requested(AudioUnitParameterID id, UInt32 o, AudioUnitParameterValue v) {
+            if (any[id] && o < off[id]) return;         // an earlier offset than the one kept: superseded
+            off[id] = o;
+            val[id] = v;
+            any[id] = true;
         }
-        void overflowed(AudioUnitParameterID id, UInt32 off, AudioUnitParameterValue v) {
-            if (any_over[id] && off < over_off[id]) return;    // an earlier offset than the one kept: superseded
-            over_off[id] = off;
-            over_val[id] = v;
-            any_over[id] = true;
-        }
-        // the overflowed value is the parameter's last one in this cycle: no queued event of it comes later (an
-        // overflowed event was scheduled after every queued one, so at an equal offset it is the later)
-        bool final_overflow(AudioUnitParameterID id, AudioUnitParameterValue& v) const {
-            if (!any_over[id] || (any_queued[id] && queued_max[id] > over_off[id])) return false;
-            v = over_val[id];
+        bool last(AudioUnitParameterID id, AudioUnitParameterValue& v) const {
+            if (!any[id]) return false;
+            v = val[id];
             return true;
         }
         void clear() {
-            for (AudioUnitParameterID id = 0; id < kNumParams; ++id) any_queued[id] = any_over[id] = false;
+            for (AudioUnitParameterID id = 0; id < kNumParams; ++id) any[id] = false;
         }
     };
     ScheduleBook sched_;
