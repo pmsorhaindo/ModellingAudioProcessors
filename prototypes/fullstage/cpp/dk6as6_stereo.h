@@ -592,7 +592,27 @@ inline Solution2 solve_grid_restarts2(const dkcore::simd::V2 (&p)[4], const doub
 struct StereoKernel {
     using V2 = dkcore::simd::V2;
     V2 x_[NX]{}, i_[NI_MAX]{}, q_[NI_MAX]{};
+    // Newton iterations the kernel ran (Solution2::kernel, summed): StereoStage::kernel_iterations() and
+    // LiveStereoStage::kernel_iterations() report it
     std::uint64_t kernel_iterations_ = 0;
+
+    // two voices' histories into the lanes (lane 0 = l), and back (#194: LiveStereoStageT)
+    void load(const VoiceState& l, const VoiceState& r) noexcept {
+        using dkcore::simd::make;
+        for (int j = 0; j < NX; ++j) x_[j] = make(l.x[j], r.x[j]);
+        for (int k = 0; k < NI_MAX; ++k) {
+            i_[k] = make(l.i[k], r.i[k]);
+            q_[k] = make(l.q[k], r.q[k]);
+        }
+    }
+    void store(int lane_index, VoiceState& s) const noexcept {
+        using dkcore::simd::lane;
+        for (int j = 0; j < NX; ++j) s.x[j] = lane(x_[j], lane_index);
+        for (int k = 0; k < NI_MAX; ++k) {
+            s.i[k] = lane(i_[k], lane_index);
+            s.q[k] = lane(q_[k], lane_index);
+        }
+    }
 
     // StageT::tick on both lanes: the same expressions with V2 for double
     template <bool GRID, class L> V2 tick(const Pack& c, V2 s, const Record* const (&rec)[2],
@@ -840,7 +860,9 @@ using StereoStage = StereoStageT<dkcore::MAX_OS>;
  * run StereoStage's Newton kernel and advance one pack per internal sample. The scalar states at sub-block
  * boundaries also let mono run just the left voice. No history conversion or replay on a channel-count change.
  * Like LiveStage, prepare off the audio thread. All other calls belong to the audio thread. Unity gains (the
- * engine ramps them outside the stage). Maths only changes the next solve, never the DC point or histories. */
+ * engine ramps them outside the stage). Maths only changes the next solve, never the DC point or histories.
+ * The channels are reached through LiveStageT's sub-block driver and StageT's shared-kernel hooks, export_state /
+ * import_state and mirror_line_from (#194), never through their fields. */
 template <int MaxOs> class LiveStereoStageT {
     using Live = LiveStageT<MaxOs>;
     using Voice = StageT<MaxOs>;
@@ -858,6 +880,7 @@ public:
             if (st != Status::ok) return st;
         }
         math_ = start.math;
+        kernel_.kernel_iterations_ = 0;
         prepared_ = paired_ = true;
         return Status::ok;
     }
@@ -871,12 +894,17 @@ public:
     }
     void reset() noexcept {
         for (auto& ch : ch_) ch.reset();
+        kernel_.kernel_iterations_ = 0;
         paired_ = false;
         if (prepared_) try_pair();
     }
     void reset_right() noexcept { ch_[1].reset(); paired_ = false; }
     const Live& channel(int c) const { return ch_[c]; }
     bool paired() const { return paired_; }
+    // Newton iterations the two-lane kernel ran since prepare() / reset(), as StereoStage::kernel_iterations(): per
+    // internal sample, the larger count of the lanes, summed. Only paired samples count (unpaired, each channel's
+    // voice counts its own, channel(c).voice().stats()), so it stops growing while the channels run apart.
+    std::uint64_t kernel_iterations() const { return kernel_.kernel_iterations_; }
 
     // Null right input and output for mono. After mono call reset_right() before resuming stereo.
     void process(const double* inL, const double* inR, double* outL, double* outR, std::size_t n) noexcept {
@@ -895,18 +923,18 @@ public:
             const std::size_t nr = inR ? r.sub_length(n - off) : nl;
             const std::size_t len = nl < nr ? nl : nr;
             if (inR && !paired_) try_pair();
-            const double bl = l.b_, br = r.b_;
+            const double bl = l.bias_ramp(), br = r.bias_ramp();   // the ramps' positions before this sub-block
             const double* pl = l.begin_sub(inL + off, len);
             const double* pr = inR ? r.begin_sub(inR + off, len) : nullptr;
             if (paired_) {
                 if (math_ == LawMath::fast) run<VecFastLaw>(inL + off, inR + off, len, pl, bl);
                 else run<PerLaneLaw<LibmLaw>>(inL + off, inR + off, len, pl, bl);
             } else {
-                l.voice_.pack_.math = math_;
-                l.voice_.process_line(inL + off, l.y_, len, pl, bl);
+                l.voice_rt().set_math(math_);
+                l.voice_rt().process_line(inL + off, l.sub_out(), len, pl, bl);
                 if (inR) {
-                    r.voice_.pack_.math = math_;
-                    r.voice_.process_line(inR + off, r.y_, len, pr, br);
+                    r.voice_rt().set_math(math_);
+                    r.voice_rt().process_line(inR + off, r.sub_out(), len, pr, br);
                 }
             }
             l.end_sub(outL + off, len);
@@ -919,78 +947,66 @@ private:
     void try_pair() noexcept {
         const Live& l = ch_[0];
         const Live& r = ch_[1];
-        if (l.switching() || r.switching() || l.bias_moving() || r.bias_moving() || l.failed_ || r.failed_ ||
-            l.mode() != r.mode() || l.bias() != r.bias() || l.b_ != r.b_ ||
-            !l.voice_.line_exact() || !r.voice_.line_exact()) return;
-        // A prepared pack and a line endpoint can differ by DC solve rounding. Rebase the right history
-        // to the left's reference before sharing its matrices, keeping x + x_dc unchanged.
-        const Voice& a = l.voice_;
-        Voice& b = ch_[1].voice_;
-        for (int j = 0; j < NX; ++j) b.x_[j] += b.pack_.x_dc[j] - a.pack_.x_dc[j];
-        b.pack_ = a.pack_;
+        if (l.switching() || r.switching() || l.bias_moving() || r.bias_moving() || l.switch_failed() ||
+            r.switch_failed() || l.mode() != r.mode() || l.bias() != r.bias() || l.bias_ramp() != r.bias_ramp() ||
+            !l.voice().line_exact() || !r.voice().line_exact()) return;
+        // A prepared pack and a line endpoint can differ by DC solve rounding. The right voice takes the left's pack
+        // (the same bias, exact on both), its history rebased to the left's reference: x + x_dc unchanged.
+        ch_[1].voice_rt().mirror_line_from(l.voice());
         paired_ = true;
     }
 
     template <class Law>
     void run(const double* inL, const double* inR, std::size_t len, const double* bias, double start) noexcept {
         using namespace simd2;
-        Voice& a = ch_[0].voice_;
-        Voice& b = ch_[1].voice_;
+        Voice& a = ch_[0].voice_rt();
+        Voice& b = ch_[1].voice_rt();
         StereoKernel& k = kernel_;
         a.begin_block();
         b.begin_block();
-        for (int j = 0; j < NX; ++j) k.x_[j] = make(a.x_[j], b.x_[j]);
-        for (int j = 0; j < NI_MAX; ++j) {
-            k.i_[j] = make(a.i_[j], b.i_[j]);
-            k.q_[j] = make(a.q_[j], b.q_[j]);
-        }
-        const auto updates = a.stats_.line_updates;
+        VoiceState s[2];
+        a.export_state(s[0]);
+        b.export_state(s[1]);
+        k.load(s[0], s[1]);
+        Stats& sa = a.lane_stats();
+        Stats& sb = b.lane_stats();
+        const auto updates = sa.line_updates;
         const int os = a.oversampling();
+        const Pack& pack = a.pack();                    // a's: line_follow moves it in place
         const Record* const rec[2] = {};
         const double* in[2] = {inL, inR};
         double u[2][MaxOs], y[2][MaxOs];
         for (std::size_t i = 0; i < len; ++i) {
-            for (int c = 0; c < 2; ++c) {
-                auto& v = ch_[c].voice_;
-                double x = in[c][i];
-                if (!std::isfinite(x)) { x = 0.0; ++v.stats_.nonfinite_inputs; }
-                v.rs_.up(x, u[c]);
-            }
+            a.lane_up(in[0][i], u[0]);
+            b.lane_up(in[1][i], u[1]);
             const double b0 = bias && i ? bias[i - 1] : start;
             for (int j = 0; j < os; ++j) {
-                if (bias && a.planned_)
-                    a.line_follow(j == os - 1 ? bias[i] : b0 + (bias[i] - b0) * double(j + 1) / double(os), k.x_);
+                if (bias) a.lane_follow(j == os - 1 ? bias[i] : b0 + (bias[i] - b0) * double(j + 1) / double(os), k.x_);
                 const V2 x = make(u[0][j], u[1][j]);
-                const V2 t = a.pack_.grid ? k.tick<true, Law>(a.pack_, x, rec, 0, a.stats_, b.stats_)
-                                         : k.tick<false, Law>(a.pack_, x, rec, 0, a.stats_, b.stats_);
-                y[0][j] = a.lpf_.tick(lane(t, 0));
-                y[1][j] = b.lpf_.tick(lane(t, 1));
+                const V2 t = pack.grid ? k.tick<true, Law>(pack, x, rec, 0, sa, sb)
+                                       : k.tick<false, Law>(pack, x, rec, 0, sa, sb);
+                y[0][j] = a.lane_filter(lane(t, 0));
+                y[1][j] = b.lane_filter(lane(t, 1));
             }
-            const V2 yd = make(a.rs_.down(y[0]), b.rs_.down(y[1]));
+            const V2 yd = make(a.lane_down(y[0]), b.lane_down(y[1]));
             const int bad = k.nonfinite_lanes(yd) | k.nonfinite_state_lanes();
-            if (bad) k.reset_state_lanes(bad, a.pack_);
+            if (bad) k.reset_state_lanes(bad, pack);
             for (int c = 0; c < 2; ++c) {
-                if (bad >> c & 1) ch_[c].voice_.recover();
-                ch_[c].y_[i] = (bad >> c & 1) ? 0.0 : lane(yd, c);
+                if (bad >> c & 1) ch_[c].voice_rt().recover();
+                ch_[c].sub_out()[i] = (bad >> c & 1) ? 0.0 : lane(yd, c);
             }
         }
         if (bias) {
             // Both controllers planned the same move. Mirror the shared pack and its progress so either
-            // channel can continue alone at the next boundary (including a re-plan during this ramp).
-            b.pack_ = a.pack_;
-            b.b_line_ = a.b_line_;
-            b.at_exact_ = a.at_exact_;
-            b.planned_ = a.planned_;
-            b.stats_.line_updates += a.stats_.line_updates - updates;
+            // channel can continue alone at the next boundary (including a re-plan during this ramp). The
+            // rebase mirror_line_from makes is overwritten below: the lanes already run on a's reference.
+            b.mirror_line_from(a);
+            sb.line_updates += sa.line_updates - updates;
         }
-        for (int c = 0; c < 2; ++c) {
-            auto& v = ch_[c].voice_;
-            for (int j = 0; j < NX; ++j) v.x_[j] = lane(k.x_[j], c);
-            for (int j = 0; j < NI_MAX; ++j) {
-                v.i_[j] = lane(k.i_[j], c);
-                v.q_[j] = lane(k.q_[j], c);
-            }
-        }
+        k.store(0, s[0]);
+        k.store(1, s[1]);
+        a.import_state(s[0]);
+        b.import_state(s[1]);
     }
 };
 using LiveStereoStage = LiveStereoStageT<dkcore::MAX_OS>;

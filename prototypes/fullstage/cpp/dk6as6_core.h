@@ -1846,6 +1846,10 @@ struct Stats {                            // audio-thread side; since reset()
 struct Record { double* vgk = nullptr; double* vg2k = nullptr; double* vak = nullptr; double* ig1 = nullptr;
                 double* ipk = nullptr; std::uint16_t* it = nullptr; };
 
+/* A stage's per-sample histories (StageT::export_state / import_state, #194): the capacitor states as the deviation
+ * from the pack's x_dc (#70), the nonlinear currents, and the previous sample's currents (the warm start's). */
+struct VoiceState { double x[NX], i[NI_MAX], q[NI_MAX]; };
+
 template <int MaxOs> class StageT {
 public:
     using Resampler = dkcore::ResamplerT<double, dkcore::K140_FIRST_MAX_TAPS, dkcore::K140_LATER_TAPS, MaxOs>;
@@ -2011,9 +2015,48 @@ public:
     Lpf lpf_position() const { return lpf_.position(); }
     const PostFilter& post_filter() const { return lpf_; }
 
+    // ---- a voice whose Newton solves run elsewhere (#194: LiveStereoStageT's two-lane kernel) ----------------------
+    // Audio thread. The histories (VoiceState), relative to pack(): a state exported here and imported into a voice
+    // running the same pack continues exactly where this one is.
+    void export_state(VoiceState& s) const noexcept {
+        for (int j = 0; j < NX; ++j) s.x[j] = x_[j];
+        for (int k = 0; k < NI_MAX; ++k) { s.i[k] = i_[k]; s.q[k] = q_[k]; }
+    }
+    void import_state(const VoiceState& s) noexcept {
+        for (int j = 0; j < NX; ++j) x_[j] = s.x[j];
+        for (int k = 0; k < NI_MAX; ++k) { i_[k] = s.i[k]; q_[k] = s.q[k]; }
+    }
+    /* Run a's pack from the next sample, at a's place on the line (its bias, whether the pack is exact there, whether a
+     * move is planned), keeping this voice's absolute capacitor histories x_dc + x. a must be prepared at this voice's
+     * internal rate on the same line. The plan's own end points are not copied: this is for a voice whose controller
+     * planned the same move from the same pack as a's (LiveStereoStageT's channels). Bounded: a pack copy. */
+    void mirror_line_from(const StageT& a) noexcept {
+        for (int j = 0; j < NX; ++j) x_[j] += pack_.x_dc[j] - a.pack_.x_dc[j];
+        pack_ = a.pack_;
+        b_line_ = a.b_line_;
+        at_exact_ = a.at_exact_;
+        planned_ = a.planned_;
+    }
+    // the valve law of the next solves (#164: Fast / Exact); the DC point, the matrices and the histories are kept
+    void set_math(LawMath m) noexcept { pack_.math = m; }
+    bool line_planned() const { return planned_; }       // a move along line() is planned and not yet at its end
+
 private:
-    template <int> friend class LiveStereoStageT;
+    template <int> friend class LiveStereoStageT;   // the hooks below only (#194): no field of this class
     friend struct AdaptiveOsProbe;  // #148 research access to prepared packs and histories, separate from #115.
+
+    // ---- the shared kernel's hooks (LiveStereoStageT): one internal-rate step of this voice around a solve that runs
+    // elsewhere, as run() does it with unity drive. Audio thread.
+    // a base-rate input sample into the upsampler (non-finite: 0, counted)
+    void lane_up(double x, double (&u)[MaxOs]) noexcept {
+        if (!std::isfinite(x)) { x = 0.0; ++stats_.nonfinite_inputs; }
+        rs_.up(x, u);
+    }
+    // the bias line at internal-rate bias b, with the solver's histories x (line_follow), while a move is planned
+    template <class T> void lane_follow(double b, T (&x)[NX]) noexcept { if (planned_) line_follow(b, x); }
+    double lane_filter(double y) noexcept { return lpf_.tick(y); }
+    double lane_down(const double (&y)[MaxOs]) noexcept { return rs_.down(y); }
+    Stats& lane_stats() noexcept { return stats_; }
 
     Status install(double fs_base, int os, const Pack& p, Lpf lpf, const FirDesign& fir) {
         line_ = nullptr;
@@ -2380,9 +2423,13 @@ public:
     std::uint64_t bridge_nonfinite_outputs() const { return nonfinite_; }
     // non-converged samples since reset() (the voice's count is kept when it is re-installed at a new mode)
     std::uint64_t nonconverged() const { return retired_nonconv_ + voice_.stats().nonconverged; }
+    // the last install of the mode target failed (the old mode runs on); not retried until the target changes
+    bool switch_failed() const { return failed_; }
 
 private:
-    template <int> friend class LiveStereoStageT;
+    template <int> friend class LiveStereoStageT;   // the sub-block driver below only (#194): no field of this class
+    Voice& voice_rt() noexcept { return voice_; }   // the driver's: the voice that runs this channel
+    double* sub_out() noexcept { return y_; }       // the driver's: the voice's output for the current sub-block
     static constexpr std::uint32_t mask = RING - 1;
     static_assert((RING & (RING - 1)) == 0, "the bridge's ring is a power of two");
 
