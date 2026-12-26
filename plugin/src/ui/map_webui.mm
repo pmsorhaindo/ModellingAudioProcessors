@@ -17,6 +17,7 @@
  * and on blur hands first responder back to whatever had it before (or to the window).
  */
 #import <Cocoa/Cocoa.h>
+#include <CoreGraphics/CoreGraphics.h>
 
 #include "map_webui.h"
 #include "map_ui_params.h"
@@ -76,6 +77,20 @@ struct WebEditor::Impl {
     void native_release(const char* how);
     void on_app_mouse(NSEvent* e);
     void js(const char* code) { if (web) web->evaluateJavascript(code); }
+
+    /* Drag trace (#105 Live 12 P3, 24 Dec: a drag's release was lost and the move to Power still dragged Drive, with no
+     * guard firing). While a press is open, the log gets what reached the editor and what the hardware said then:
+     * every press, the dragged events at the web view, the plain moves over it (a tracking area of ours: WebKit takes
+     * moves through its own, which no method of ours sees), a fallback held off by a button the hardware says is down,
+     * and the timer not being serviced. Rate-limited per press; nothing when no press is open. Main thread. */
+    struct Trace { int n = 0; double t = 0.0; unsigned hw = ~0u; };
+    Trace trace_dragged, trace_moved;
+    bool hold_logged = false;               // the fallback's "held off" line, once per press
+    double last_tick = 0.0;
+    id move_logger = nil;                   // the tracking area's owner (retained; logs only, forwards nothing)
+    NSTrackingArea* move_area = nil;        // retained
+    bool trace_due(Trace& t, unsigned hw);
+    void trace_event(const char* what, NSEvent* e, Trace& t);
 
     // key-focus state (main thread)
     FocusMode mode = kDefaultFocusMode;
@@ -186,6 +201,7 @@ void wv_mouseDown(id self, SEL sel, NSEvent* e) {
     if (s) {
         s->last_mouse = [NSDate timeIntervalSinceReferenceDate];
         s->native_press();                  // ends a press WebKit still thinks is down (webkit_up) first
+        s->trace_event("press at the web view", e, s->trace_dragged);
     }
     call_super<void>(self, sel, e);
     if (s) {
@@ -201,6 +217,7 @@ void wv_mouseDown(id self, SEL sel, NSEvent* e) {
  * confirmed when it began (press_hw), so a source with no hardware state behind it is not cut short. */
 void wv_mouseDragged(id self, SEL sel, NSEvent* e) {
     if (auto* s = state_of(self)) {
+        s->trace_event("dragged event at the web view", e, s->trace_dragged);
         if (s->native_down && s->press_hw && (s->hw_buttons() & 1u) == 0) {
             s->native_release("drag event with the button up (hardware)");   // WebKit gets its mouse-up here
             return;
@@ -223,6 +240,32 @@ BOOL wv_resignFirstResponder(id self, SEL sel) {
     if (r)
         if (auto* s = state_of(self)) s->lost_first_responder();
     return r;
+}
+
+// the owner of the trace's tracking area: plain moves over the web view, logged while a press is open
+void move_logger_moved(id self, SEL, NSEvent* e) {
+    if (auto* s = state_of(self)) s->trace_event("plain mouse move over the web view", e, s->trace_moved);
+}
+Class move_logger_class() {                 // one per binary: the name carries an address inside this image
+    static Class cls = [] {
+        char name[64];
+        std::snprintf(name, sizeof name, "GyreMoveTrace_%p", (const void*)&kStateKey);
+        Class c = objc_allocateClassPair([NSObject class], name, 0);
+        class_addMethod(c, @selector(mouseMoved:), (IMP)move_logger_moved, "v@:@");
+        objc_registerClassPair(c);
+        return c;
+    }();
+    return cls;
+}
+
+const char* event_name(NSEventType t) {
+    switch (t) {
+        case NSEventTypeLeftMouseDown: return "LeftMouseDown";
+        case NSEventTypeLeftMouseUp: return "LeftMouseUp";
+        case NSEventTypeLeftMouseDragged: return "LeftMouseDragged";
+        case NSEventTypeMouseMoved: return "MouseMoved";
+        default: return "other";
+    }
 }
 
 void install_methods(Class cls) {
@@ -283,6 +326,11 @@ std::optional<choc::ui::WebView::Options::Resource> fetch(const std::string& pat
 // ---- Impl ---------------------------------------------------------------------------------------------------
 
 void WebEditor::Impl::tick() {
+    const double now = [NSDate timeIntervalSinceReferenceDate];
+    if ((native_down || page_drag) && last_tick > 0.0 && now - last_tick > 0.3)
+        GYRE_LOG("trace native: the editor's timer was not serviced for %.0f ms during press %llu",
+                 (now - last_tick) * 1000.0, (unsigned long long)press_id);
+    last_tick = now;
     check_hardware_release();
     poll_params();
     std::string js;
@@ -315,6 +363,31 @@ unsigned WebEditor::Impl::hw_buttons() const {
     return unsigned([NSEvent pressedMouseButtons]);    // the window server's state, not the event stream's
 }
 
+bool WebEditor::Impl::trace_due(Trace& t, unsigned hw) {
+    const double now = [NSDate timeIntervalSinceReferenceDate];
+    if (t.n >= 4 && hw == t.hw && now - t.t < 0.1) return false;   // the first 4, then on a change or every 100 ms
+    ++t.n;
+    t.t = now;
+    t.hw = hw;
+    return true;
+}
+
+void WebEditor::Impl::trace_event(const char* what, NSEvent* e, Trace& t) {
+    if (!native_down && !page_drag) return;
+    const unsigned hw = hw_buttons();
+    if (!trace_due(t, hw)) return;
+    const NSPoint p = [e locationInWindow];
+    GYRE_LOG("trace native: %{public}s: %{public}s (%lu) at %.0f,%.0f, %ld clicks | press %llu %{public}s, hardware down "
+             "at the press %d, page drag %d, %.0f ms after the last web-view mouse event | hardware now: "
+             "pressedMouseButtons %lu, CG HID-state left %d, CG session-state left %d",
+             what, event_name([e type]), (unsigned long)[e type], p.x, p.y,
+             (long)([e type] == NSEventTypeMouseMoved ? 0 : [e clickCount]), (unsigned long long)press_id,
+             native_down ? "open" : "ended", press_hw ? 1 : 0, page_drag ? 1 : 0,
+             ([NSDate timeIntervalSinceReferenceDate] - last_mouse) * 1000.0, (unsigned long)hw,
+             int(CGEventSourceButtonState(kCGEventSourceStateHIDSystemState, kCGMouseButtonLeft)),
+             int(CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft)));
+}
+
 /* A press the editor ended without WebKit seeing its release (the release went elsewhere, or nowhere): WebKit still
  * thinks the button is down, and would keep the pointer on the dragged control and drop the next press. Give it the
  * mouse-up at the last place it saw the mouse, as AppKit would have. (WebKit's own method, not our override.) */
@@ -332,6 +405,9 @@ void WebEditor::Impl::webkit_up() {
 void WebEditor::Impl::native_press() {
     webkit_up();                            // a press while WebKit thinks one is still down: its release was lost
     press_hw = (hw_buttons() & 1u) != 0;    // the page trusts PointerEvent.buttons only for such a press
+    trace_dragged = Trace{};
+    trace_moved = Trace{};
+    hold_logged = false;
     if (native_down || page_drag) GYRE_LOG("press while %{public}s: the last release was lost; drag ended",
                                            native_down ? "pressed" : "dragging");
     native_down = true;
@@ -376,6 +452,16 @@ void WebEditor::Impl::check_hardware_release() {
     if (!native_down && !page_drag) return;
     if ([NSDate timeIntervalSinceReferenceDate] - last_mouse < 0.25) return;
     if ((hw_buttons() & 1u) == 0) native_release("button up (hardware)");
+    else if (!hold_logged) {
+        hold_logged = true;
+        GYRE_LOG("trace native: fallback held off: no web-view mouse event for %.0f ms during press %llu, but the "
+                 "hardware says the left button is down (pressedMouseButtons %lu, CG HID-state left %d, CG "
+                 "session-state left %d)",
+                 ([NSDate timeIntervalSinceReferenceDate] - last_mouse) * 1000.0, (unsigned long long)press_id,
+                 (unsigned long)hw_buttons(),
+                 int(CGEventSourceButtonState(kCGEventSourceStateHIDSystemState, kCGMouseButtonLeft)),
+                 int(CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft)));
+    }
 }
 
 void WebEditor::Impl::poll_params() {
@@ -533,6 +619,20 @@ WebEditor::WebEditor(Callbacks cb, int w, int h, const char* format) : impl_(std
         }
         return {};
     });
+    s.web->bind("gyre_trace", [sp](const choc::value::ValueView& a) -> choc::value::Value {   // the page's drag trace
+        if (a.isArray() && a.size() > 0 && a[0].isString() && (sp->native_down || sp->page_drag)) {
+            const std::string m(a[0].getString());
+            GYRE_LOG("trace page: %{public}s | native now: press %llu %{public}s, hardware down at the press %d, "
+                     "%.0f ms after the last web-view mouse event, pressedMouseButtons %lu, CG HID-state left %d, CG "
+                     "session-state left %d",
+                     m.substr(0, 240).c_str(), (unsigned long long)sp->press_id, sp->native_down ? "open" : "ended",
+                     sp->press_hw ? 1 : 0, ([NSDate timeIntervalSinceReferenceDate] - sp->last_mouse) * 1000.0,
+                     (unsigned long)sp->hw_buttons(),
+                     int(CGEventSourceButtonState(kCGEventSourceStateHIDSystemState, kCGMouseButtonLeft)),
+                     int(CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft)));
+        }
+        return {};
+    });
     s.web->bind("gyre_uiState", [sp](const choc::value::ValueView&) -> choc::value::Value {
         return choc::value::Value(sp->cb.get_ui_state ? sp->cb.get_ui_state() : std::string());
     });
@@ -564,6 +664,15 @@ WebEditor::WebEditor(Callbacks cb, int w, int h, const char* format) : impl_(std
         return choc::value::Value(sp->cb.request_resize ? sp->cb.request_resize(rw, rh) : false);
     });
 
+    // the trace's tracking area: every plain move over the web view, whatever window state (logs only; WebKit keeps
+    // its own areas)
+    s.move_logger = [[move_logger_class() alloc] init];
+    objc_setAssociatedObject(s.move_logger, &kStateKey, (id)sp, OBJC_ASSOCIATION_ASSIGN);
+    s.move_area = [[NSTrackingArea alloc] initWithRect:NSZeroRect
+                                               options:NSTrackingMouseMoved | NSTrackingActiveAlways | NSTrackingInVisibleRect
+                                                 owner:s.move_logger userInfo:nil];
+    [s.wk addTrackingArea:s.move_area];
+
     s.mouse_monitor = [[NSEvent addLocalMonitorForEventsMatchingMask:(NSEventMaskLeftMouseDown | NSEventMaskLeftMouseUp)
                                                              handler:^NSEvent*(NSEvent* e) {
                                                                  sp->on_app_mouse(e);
@@ -584,6 +693,16 @@ WebEditor::~WebEditor() {
         [NSEvent removeMonitor:s.mouse_monitor];    // before anything it points at goes
         [s.mouse_monitor release];
         s.mouse_monitor = nil;
+    }
+    if (s.move_area) {
+        if (s.wk) [s.wk removeTrackingArea:s.move_area];
+        [s.move_area release];
+        s.move_area = nil;
+    }
+    if (s.move_logger) {
+        objc_setAssociatedObject(s.move_logger, &kStateKey, nil, OBJC_ASSOCIATION_ASSIGN);
+        [s.move_logger release];
+        s.move_logger = nil;
     }
     if (s.open_id >= 0) s.g_end(s.open_id);         // the host never keeps a gesture from a closed editor
     if (s.timer) {

@@ -16,12 +16,14 @@
  *   3. resize (page request -> host), and 20 open / close cycles: every WKWebView and editor view is deallocated
  *      (weak references), resident memory growth reported
  *
- *   map_ui_test [path.vst3] [--au] [--cycles 20] [--snap dir] [--quick]
+ *   map_ui_test [path.vst3] [--au | --au-bundle path.component] [--cycles 20] [--snap dir] [--quick]
+ *     --au: the installed AU; --au-bundle: that AU bundle, registered in this process only (nothing is installed)
  *     --snap: PNGs of each view, from the WKWebView; --quick: key-focus checks in mode 3 only
  */
 #import <AudioToolbox/AUCocoaUIView.h>
 #import <AudioToolbox/AudioToolbox.h>
 #import <Cocoa/Cocoa.h>
+#import <OSLog/OSLog.h>
 #import <WebKit/WebKit.h>
 
 #include "map_identity.h"
@@ -308,22 +310,41 @@ void mouse_moved(NSWindow* w, NSPoint p) {
                                 windowNumber:[w windowNumber] context:nil eventNumber:g_evn++ clickCount:0 pressure:0];
     [w sendEvent:e];
 }
-/* A plain mouse move, handed to WebKit the way AppKit hands it one: through WebKit's own tracking area (its owner is a
- * WebKit object, not the web view, so none of the editor's web-view methods sees the move), else WebKit's own
- * -[WKWebView mouseMoved:]. Returns which. */
+/* A plain mouse move, handed over the way AppKit hands it out: to the owner of every mouse-moved tracking area on the
+ * web view other than the view itself (WebKit's own, whose owner is a WebKit object, so none of the editor's web-view
+ * methods sees the move; and the editor's trace), else WebKit's own -[WKWebView mouseMoved:]. Returns which. */
 const char* webkit_mouse_moved(NSWindow* w, WKWebView* wk, NSPoint p) {
     NSEvent* e = [NSEvent mouseEventWithType:NSEventTypeMouseMoved location:p modifierFlags:0 timestamp:(g_t += 0.02)
                                 windowNumber:[w windowNumber] context:nil eventNumber:g_evn++ clickCount:0 pressure:0];
+    bool any = false;
     for (NSTrackingArea* a in [wk trackingAreas]) {
         id owner = [a owner];
         if (owner != wk && ([a options] & NSTrackingMouseMoved) && [owner respondsToSelector:@selector(mouseMoved:)]) {
             [owner mouseMoved:e];
-            return "tracking area";
+            any = true;
         }
     }
+    if (any) return "tracking areas";
     ((void (*)(id, SEL, NSEvent*))class_getMethodImplementation([WKWebView class], @selector(mouseMoved:)))(
         wk, @selector(mouseMoved:), e);
     return "WKWebView";
+}
+
+/* The editor's log lines (subsystem local.map.gyre) since `since`, read back from the unified log, as a Live 12 run's
+ * capture would read them. Empty if the store cannot be opened (or before macOS 12). */
+std::vector<std::string> gyre_log_since(NSDate* since) {
+    std::vector<std::string> out;
+    if (@available(macOS 12.0, *)) @autoreleasepool {
+        NSError* err = nil;
+        OSLogStore* store = [OSLogStore storeWithScope:OSLogStoreCurrentProcessIdentifier error:&err];
+        if (!store) return out;
+        OSLogPosition* pos = [store positionWithDate:since];
+        NSPredicate* pred = [NSPredicate predicateWithFormat:@"subsystem == %@", @"local.map.gyre"];
+        OSLogEnumerator* en = [store entriesEnumeratorWithOptions:0 position:pos predicate:pred error:&err];
+        for (OSLogEntry* entry in en)
+            if ([entry.date compare:since] != NSOrderedAscending) out.push_back([[entry composedMessage] UTF8String] ?: "");
+    }
+    return out;
 }
 
 /* The #105 Bypass -> Drive bug (Live 12, VST 3: a Bypass click after a knob drag set Drive to 0, and undo did not
@@ -667,6 +688,7 @@ void smoke_p3_p4_checks(Window& w, WKWebView* wk, Probe& probe) {
         const bool as_drag = std::string(variant).rfind("dragged", 0) == 0;
         const bool steps = std::string(variant).find("moves") != std::string::npos;
         set_as_key(w.win, !as_drag);                    // WebKit passes plain moves to the page only in a key window
+        NSDate* variant_start = [NSDate date];
         probe.set_norm(kDrive, 0.5);
         probe.set_norm(kBypass, 0.0);
         spin(0.3);
@@ -722,6 +744,34 @@ void smoke_p3_p4_checks(Window& w, WKWebView* wk, Probe& probe) {
                                        "the Power click, 5 cycles: Drive keeps its dragged value (%d bad)", variant,
                       as_drag ? "" : ", via ", as_drag ? "" : moved_path, bad3);
         check(bad3 == 0, buf, why);
+        if (!as_drag && steps) {
+            // the drag trace (for the next Live 12 run) reads back from the unified log: per drag, the press with its
+            // hardware flag, the plain moves with the event type and the hardware state, and the page's pointermove
+            // with its buttons and the press state it was judged by
+            spin(0.5);
+            const std::vector<std::string> lines = gyre_log_since(variant_start);
+            auto count = [&](std::initializer_list<const char*> parts) {
+                int n = 0;
+                for (const std::string& l : lines) {
+                    bool all = true;
+                    for (const char* p : parts) all = all && l.find(p) != std::string::npos;
+                    n += all;
+                }
+                return n;
+            };
+            const int presses = count({"trace native: press at the web view: LeftMouseDown", "hardware down at the press 1",
+                                       "pressedMouseButtons 1"});
+            const int moves = count({"trace native: plain mouse move over the web view: MouseMoved", "press ", " open",
+                                     "pressedMouseButtons 0"});
+            const int page = count({"trace page: pointermove buttons 0 button -1", "hw true", "-> held false",
+                                    "pressedMouseButtons 0"});
+            const int ended = count({"page: drag ended: move with the button up (its release was lost)"});
+            std::snprintf(buf, sizeof buf, "drag trace in the unified log (%s): %zu lines; presses with the hardware flag %d, "
+                                           "plain moves during the press %d, page pointermoves judged with buttons 0 %d, "
+                                           "drags ended on them %d (5 cycles)", variant, lines.size(), presses, moves,
+                          page, ended);
+            check(presses >= 5 && moves >= 5 && page >= 5 && ended == 5, buf);
+        }
         set_as_key(w.win, false);
         probe.set_norm(kBypass, 0.0);
         spin(0.2);
@@ -1399,11 +1449,31 @@ NSView* au_view_impl(AudioUnit au) {
     return v;   // +1
 }
 
-int run_au() {
-    std::printf("== AU editor (installed %s %s %s)\n", MAP_AU_TYPE, MAP_AU_SUBTYPE, MAP_AU_MANUFACTURER);
+/* The AU from a .component bundle, registered in this process only (its factory function, as the bundle's Info.plist
+ * names it): tests a build without installing it, so nothing another checkout installed is replaced. */
+AudioComponent register_au_bundle(const std::string& path, const AudioComponentDescription& d) {
+    NSBundle* b = [NSBundle bundleWithPath:[NSString stringWithUTF8String:path.c_str()]];
+    if (![b load]) return nullptr;
+    NSString* fn = nil;
+    for (NSDictionary* c in [b objectForInfoDictionaryKey:@"AudioComponents"])
+        if ([c[@"subtype"] isEqualToString:@MAP_AU_SUBTYPE]) fn = c[@"factoryFunction"];
+    if (!fn) return nullptr;
+    auto factory = (AudioComponentFactoryFunction)CFBundleGetFunctionPointerForName(
+        CFBundleGetBundleWithIdentifier((CFStringRef)[b bundleIdentifier]), (CFStringRef)fn);
+    if (!factory) return nullptr;
+    return AudioComponentRegister(&d, CFSTR("MAP project: Gyre (map_ui_test)"), 0x7fffffff, factory);
+}
+
+int run_au(const std::string& bundle) {
+    std::printf("== AU editor (%s %s %s %s)\n", bundle.empty() ? "installed" : bundle.c_str(), MAP_AU_TYPE, MAP_AU_SUBTYPE,
+                MAP_AU_MANUFACTURER);
     AudioComponentDescription d{fourcc(MAP_AU_TYPE), fourcc(MAP_AU_SUBTYPE), fourcc(MAP_AU_MANUFACTURER), 0, 0};
-    AudioComponent comp = AudioComponentFindNext(nullptr, &d);
-    if (!comp) { std::printf("  FAIL: component not found (install it first: run_checks.sh --au)\n"); return 1; }
+    AudioComponent comp = bundle.empty() ? AudioComponentFindNext(nullptr, &d) : register_au_bundle(bundle, d);
+    if (!comp) {
+        std::printf("  FAIL: component not found (%s)\n", bundle.empty() ? "install it first: run_checks.sh --au"
+                                                                         : "the bundle did not load or register");
+        return 1;
+    }
     AudioUnit au = nullptr;
     if (AudioComponentInstanceNew(comp, &au) != noErr) { std::printf("  FAIL: instance\n"); return 1; }
     AudioUnitCocoaViewInfo info{};
@@ -1592,8 +1662,10 @@ int main(int argc, char** argv) {
     @autoreleasepool {
         std::string vst3 = MAP_TEST_VST3_PATH;
         bool au = false;
+        std::string au_bundle;
         for (int i = 1; i < argc; ++i) {
             if (std::string(argv[i]) == "--au") au = true;
+            else if (std::string(argv[i]) == "--au-bundle" && i + 1 < argc) { au = true; au_bundle = argv[++i]; }
             else if (std::string(argv[i]) == "--cycles" && i + 1 < argc) g_cycles = std::atoi(argv[++i]);
             else if (std::string(argv[i]) == "--snap" && i + 1 < argc) g_snap_dir = argv[++i];
             else if (std::string(argv[i]) == "--quick") g_quick = true;
@@ -1605,7 +1677,7 @@ int main(int argc, char** argv) {
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         [NSApp finishLaunching];
         int r = run_vst3(vst3);
-        if (au) r |= run_au();
+        if (au) r |= run_au(au_bundle);
         std::printf("%s (%d failed checks)\n", (r == 0 && g_fail == 0) ? "PASS" : "FAIL", g_fail);
         return (r == 0 && g_fail == 0) ? 0 : 1;
     }

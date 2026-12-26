@@ -99,7 +99,7 @@
       begin() {}, end() {},
       set(id, n) { norm[id] = n; send({ p: [[id, n]] }); },
       ready() { send({ p: norm.map((n, i) => [i, n]), keys: { forwarded: 0, mode: 3, text: false } }); },
-      textFocus() {}, drag() {}, log() {}, focusMode(m) { send({ keys: { forwarded: 0, mode: m, text: false } }); },
+      textFocus() {}, drag() {}, log() {}, trace() {}, focusMode(m) { send({ keys: { forwarded: 0, mode: m, text: false } }); },
       resize: async () => false,
       uiState: async () => ui, setUiState(s) { ui = s; },
     };
@@ -107,7 +107,7 @@
   const host = native ? {
     begin: id => gyre_begin(id), set: (id, n) => gyre_set(id, n), end: id => gyre_end(id),
     ready: () => gyre_ready(), textFocus: f => gyre_textFocus(f ? 1 : 0), focusMode: m => gyre_focusMode(m),
-    drag: on => gyre_drag(on ? 1 : 0), log: m => gyre_log(String(m)),
+    drag: on => gyre_drag(on ? 1 : 0), log: m => gyre_log(String(m)), trace: m => gyre_trace(String(m)),
     resize: (w, h) => gyre_resize(w, h), uiState: () => gyre_uiState(), setUiState: s => gyre_setUiState(s),
   } : mock;
 
@@ -162,6 +162,19 @@
     if (activeDrag && !activeDrag.el.contains(under)) activeDrag.finish("press elsewhere");
   }, true);
   window.addEventListener("blur", () => endActiveDrag("window blur"));
+  /* Drag trace (#105 Live 12 P3, map_webui.mm): while a drag is open, the moves the page gets, with the button state
+     WebKit gave them and the press state they were judged by; the native side adds what the hardware says. The first
+     4 of each kind per drag, then on a change of buttons or every 100 ms. */
+  function traceMove(t, e, extra) {
+    const now = performance.now();
+    if (t.n >= 4 && e.buttons === t.b && now - t.t < 100) return;
+    t.n++; t.t = now; t.b = e.buttons;
+    host.trace(`${e.type} buttons ${e.buttons} button ${e.button} which ${e.which}` +
+               (e.pointerType ? ` ${e.pointerType} id ${e.pointerId} pressure ${e.pressure}` : "") +
+               ` at ${Math.round(e.clientX)},${Math.round(e.clientY)} | page press ${press.id} down ${press.down} ` +
+               `hw ${press.hw}${extra}`);
+  }
+  window.addEventListener("mousemove", e => { if (native && activeDrag) traceMove(activeDrag.trm, e, ""); }, true);
   document.addEventListener("visibilitychange", () => endActiveDrag("page hidden"));
   function makeDrag(el, h) {
     let a = null;
@@ -184,15 +197,20 @@
       if (a) finish("new press");
       endActiveDrag("new press");
       if (native && !press.down) return;              // no native press behind it: nothing to drag
-      a = { pointerId: e.pointerId, x: e.clientX, y: e.clientY, press: press.id };
-      activeDrag = { el, finish, id: h.id || (() => -1) };
+      a = { pointerId: e.pointerId, x: e.clientX, y: e.clientY, press: press.id, trp: { n: 0, t: 0, b: -1 } };
+      activeDrag = { el, finish, id: h.id || (() => -1), trm: { n: 0, t: 0, b: -1 } };
+      if (native) traceMove({ n: 0, t: 0, b: -1 }, e, " (drag starts)");
       host.drag(true);
       try { el.setPointerCapture(e.pointerId); } catch (_) { /* not capturable */ }
       h.start(e);
     });
     el.addEventListener("pointermove", e => {
-      if (!a || e.pointerId !== a.pointerId) return;
-      if (!held(e)) {                                                    // never move a control after its press
+      if (!a) return;
+      const same = e.pointerId === a.pointerId, ok = same && held(e);
+      if (native) traceMove(a.trp, e, same ? ` | drag's press ${a.press} -> held ${ok}, dy ${Math.round(e.clientY - a.y)}`
+                                           : ` | not the drag's pointer (${a.pointerId}): ignored`);
+      if (!same) return;
+      if (!ok) {                                                         // never move a control after its press
         finish(native && press.down && press.id === a.press ? "move with the button up (its release was lost)"
                                                             : "move after the press ended");
         return;

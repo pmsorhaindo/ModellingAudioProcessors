@@ -169,6 +169,14 @@ one page (`ui/index.html`, `gyre.css`, `gyre.js`, three small textures), from Oh
   and plain moves after a lost release), ten P3 rounds, and an AU set with no notification, in both formats.
 - **Diagnostics:** the editor logs gesture begins and ends, and any drag it had to end abnormally, to os_log
   (subsystem `local.map.gyre`): `/usr/bin/log stream --predicate 'subsystem == "local.map.gyre"' --style compact`.
+  While a press is open it also logs a rate-limited drag trace (`trace native:` / `trace page:` lines):
+  - the events that reached the editor, with their type;
+  - the page's `pointermove` / `mousemove` with `buttons`;
+  - the press state and its hardware flag;
+  - the hardware button state (`pressedMouseButtons`, `CGEventSourceButtonState`);
+  - a fallback held off, or the timer not serviced.
+
+  `ui/FOCUS_SPIKE.md` says how to read it.
 - **Objective-C names.** The AU's view classes carry a per-build suffix (`MAP_OBJC_SUFFIX`: version + a token drawn at
   configure time), so two builds in one host process cannot collide. choc names its own runtime classes uniquely.
 - **Size.** The page scales to the window (CSS transform, so HiDPI stays vector-sharp) and asks for its view's size at

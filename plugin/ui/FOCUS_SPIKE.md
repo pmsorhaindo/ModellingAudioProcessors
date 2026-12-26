@@ -293,6 +293,63 @@ app-wide monitor.
 
 **Needed:** VST 3 P3 in Live 12 on the new build.
 
+## P3 in Live 12: re-test on `8fd6663` (observed by Nina, not by the agent)
+
+The installed VST 3 and AU bundles were the `8fd6663` build. AU P4, VST 3 P4 and the clipping check passed. P3 jumped
+once in each format:
+
+- VST 3 run 1, cycle 1: Drive went from 4.96× to 8.00× at the move to Power.
+- VST 3 run 1, cycle 2: the release was lost again, but Drive was already at 8.00×.
+- VST 3 run 2: 5 of 5 clean.
+- AU cycle 5: Drive went from 0.00× to 7.32× at the move. Its Power click did not toggle Power.
+
+The script was the same as for `0e81f1e` (one plain pointer move to Power). In every cycle, again, no release reached
+the editor.
+
+- **Passing cycles (12 of the 15 P3 drags, and both P4 drags).** The native guard ended the drag about 1.3 s after
+  the press, at the move.
+- **The 3 failing drags.** The log has nothing between the press and the next press about 4 s later. That press
+  ended the drag ("press while pressed"). Neither the native guard, nor the page's button-up check, nor the 250 ms
+  fallback fired.
+
+**What the evidence settles (the agent's reading of the code and the log; not observed inside Live):**
+
+- Drive moved, so the knob's `pointermove` handler ran and `held()` returned true for that move. The pointer capture
+  was not lost: no `lostpointercapture` end is logged.
+- So either the press's hardware flag (`gyre.nativePress(id, hw)`) was false, or WebKit's `PointerEvent.buttons` still
+  had the left bit set. Both come from `+[NSEvent pressedMouseButtons]`: the first at the press, the second at the
+  move.
+- The fallback also needs that state to say the button is up.
+- One reading explains all three silences: `pressedMouseButtons` kept reporting the button down after the release in
+  those cycles. The other is a press whose hardware flag was false, together with an editor timer that was not
+  serviced. The log cannot tell them apart.
+- Why most cycles passed: there, Live delivered the move as a dragged event to the web view, and the hardware read up
+  at that moment.
+
+**Diagnostics added for the next run (this build changes no behaviour).** Lines start with `trace`, only while a press
+is open, rate-limited to the first 4 of each kind per press, then on a change or every 100 ms:
+
+- `trace native: press at the web view`: the event type, the press number, the hardware flag taken for it, and the
+  hardware state, which is in every native line: `pressedMouseButtons` and `CGEventSourceButtonState` for the HID and
+  the session state.
+- `trace native: dragged event at the web view`: each dragged event Live delivers.
+- `trace native: plain mouse move over the web view`: a tracking area of the editor's own. It only logs and forwards
+  nothing. WebKit takes plain moves through its own tracking area.
+- `trace native: fallback held off`: no mouse event for 250 ms, but the hardware said the button was down.
+- `trace native: the editor's timer was not serviced for N ms`: during an open press.
+- `trace page: pointermove` / `mousemove`: `buttons`, `button`, the pointer, the page's press state, its hardware flag,
+  and the `held()` result. The native side appends the hardware state at the moment the line arrives.
+
+For a failing cycle, the lines show:
+- which event types reached the editor, and whether the move came as a plain move or a dragged event;
+- whether the hardware flag was false at the press, or `pressedMouseButtons` / `buttons` still said down at the move;
+- whether the timer ran.
+
+`map_ui_test` reads the trace back from the unified log (OSLogStore), both formats. Capture as before:
+`/usr/bin/log show --predicate 'subsystem == "local.map.gyre"' --style compact --start '…'`.
+
+**Needed:** P3 in Live 12 (both formats) on this build, with the log captured. Then the fix follows from the trace.
+
 ## Phase 2 smoke in Live 12 (the checklist)
 
 The checklist for the v0.1 editor (Phase 2), run in Live 12 on the target Mac, AU and VST 3; install as in the

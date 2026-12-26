@@ -231,7 +231,7 @@ set_source_files_properties("${vst3sdk_SOURCE_DIR}/public.sdk/source/vst/hosting
     PROPERTIES COMPILE_FLAGS "-fobjc-arc")
 target_include_directories(map_ui_test PRIVATE src)
 target_link_libraries(map_ui_test PRIVATE sdk_hosting "-framework Cocoa" "-framework WebKit" "-framework AudioToolbox"
-    "-framework CoreFoundation" "-framework Foundation")
+    "-framework CoreFoundation" "-framework Foundation" "-framework OSLog")
 target_compile_features(map_ui_test PRIVATE cxx_std_17)
 target_compile_definitions(map_ui_test PRIVATE MAP_TEST_VST3_PATH="${MAP_VST3_PACKAGE}")
 add_dependencies(map_ui_test map_vst3 map_au)
