@@ -7,8 +7,8 @@
  * A configuration is quality (standard / hq) x input peak (0.5 / 2 / 8 V) x block (64 / 512) x instances (x1 one mono
  * Stage; x2 two independent mono Stages on one thread, left then right per block: the stereo cost, as #20's x2) at the
  * default setting (P1, 0.45 mA, the default grid current, filter off, the core's DEFAULT_FIR: k140), plus x1 / block-64
- * rows that change one thing from the default: T 0.5 mA (the top of T's envelope), P1 0.1 and 0.6 mA (the ends of the
- * range), no grid current, the 7k post-filter, and the shipped resampler. #135 adds, at the default setting and every
+ * rows that change one thing from the default: T 0.5 mA (the top of T's envelope before #113; experimental since), P1
+ * 0.1 and 0.6 mA (the ends of the range), no grid current, the 7k post-filter, and the shipped resampler. #135 adds, at the default setting and every
  * quality / peak / block, the fast valve law (LawMath::fast) as x1 and x2 rows ("_fast"), and the two-lane kernel
  * (cpp/dk6as6_stereo.h, one StereoStage on the x2 signals): s2 (libm), s2_fast_per_lane (fast, scalar lane maths: the
  * bit-exact reference) and v2 (fast, vector lane maths); each stereo row says whether its output is bit-identical to
@@ -255,7 +255,9 @@ int main(int argc, char** argv) {
     // (name, settings): the default, and one change from it per variant
     std::vector<std::pair<std::string, Settings>> variants;
     variants.push_back({"P1_0.45mA", Settings{}});
-    { Settings s; s.mode = Mode::T; s.bias_ma = 0.5; variants.push_back({"T_0.5mA", s}); }
+    // T 0.5 mA: the heaviest Newton case and the committed records' row; above T's envelope since #113 (0.35 mA), so
+    // built as experimental
+    { Settings s; s.mode = Mode::T; s.bias_ma = 0.5; s.experimental = true; variants.push_back({"T_0.5mA", s}); }
     { Settings s; s.bias_ma = 0.1; variants.push_back({"P1_0.1mA", s}); }
     { Settings s; s.bias_ma = 0.6; variants.push_back({"P1_0.6mA", s}); }
     { Settings s; s.grid_hardness = 0.0; variants.push_back({"P1_0.45mA_nogrid", s}); }
