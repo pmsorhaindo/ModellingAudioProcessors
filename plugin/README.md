@@ -181,7 +181,9 @@ envelope (P1 0.1–0.6 mA, T 0.1–0.35 mA, filter off / 4k / 7k, 2 and 8 V; `pr
 - **HQ, 32×**: meets it by at least 18.5 dB. A render tier: about twice Standard's CPU.
 - Inputs between 20 kHz and Nyquist are #147, tracked separately.
 Before #113 the default ran 8× (now Eco's factor), so the default's CPU has about doubled: in the CPU records below,
-"Standard" is 8× (today's Eco) and "HQ" 16× (today's Standard).
+"Standard" is 8× (today's Eco) and "HQ" 16× (today's Standard). **Per tier (26 Dec 2026, M1, 48 kHz, stereo Fast,
+block 64, unpaced, load 4.0–4.4):** Eco 27%, Standard 55%, HQ 109% of the callback in steady state; HQ overran every
+call, so it is for renders ([record](../prototypes/fullstage/cpp/RESULTS-cpu-6as6.md#the-113-quality-tiers-26-dec-2026)).
 
 **M1 live stereo (#164, 22 Dec 2026).** Fast used 33–35% of the 64-frame callback at Standard and 70% at HQ
 in steady state (median, 48 kHz). With simultaneous mode and bias changes the medians rose to 43% and 86–87%.

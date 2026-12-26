@@ -16,7 +16,8 @@ exposes the two is #114 (`plugin/README.md`, "Valve paths": one Valve parameter)
 | `tests/test_cpp_core_6as6.py` | pytest: vectors, bit-exact checks, freshness, k140 derivation, the ngspice validation reproduced, benchmark smoke, aliasing records |
 | `validate_cpp_6as6.py` → `results_6as6.json` | `dk6as6.validate` (the ngspice criteria) on the C++ core |
 | `matrix_rounding_6as6.py` | why the C++-built stage differs from Python where it does: matrix rounding (both builds), not the per-sample code |
-| `aliasing_6as6.py` → `aliasing_6as6.json`, `aliasing_6as6_baseline[_44100].json` | the aliasing sweep, the antialiasing decision and the per-tone guard |
+| `aliasing_6as6.py` → `aliasing_6as6.json`, `aliasing_6as6_baseline[_44100].json` | the aliasing sweep, the antialiasing decision and the per-tone dBc guard (CI before #113) |
+| `inaudible_6as6.py` → `inaudible_6as6.json`, `inaudible_6as6_baseline[_44100].json`, `tests/test_cpp_inaudible_6as6.py` | #113: the offered quality tiers under the inaudibility criterion, and the CI aliasing guard |
 | `bench_6as6.cpp` (with `bench_common.h`, `bench.py --core 6as6`) → `bench_6as6_*.json` | the CPU benchmark, the #20 method (records: x86-64 CI runners, the loaded M1) |
 | `test_live_6as6.cpp`, `live_ref_6as6.h`, `tests/test_cpp_live_6as6.py`, [`RESULTS-smoothing-6as6.md`](RESULTS-smoothing-6as6.md) | #115: live bias (the bias line) and mode switching (`LiveStage`) measured against continuous references, and the results |
 
@@ -48,8 +49,12 @@ Every value keeps the source label it has in Python (copied into the header's co
 - **Post-filter (#103, PR #119).** `lpf.PostFilter`: both TPT SVFs (Q 0.4277, f0 9535 × 4/7 and 9535 Hz, pre-warped
   at 15.7 kHz) run inside the oversampled block after the nonlinearity and before decimation; Off / 4k / 7k with the
   15 ms linear crossfade on a change (`set_lpf()`, any thread). "off" is the unfiltered output bit for bit.
-- **Quality.** Standard 8× and hq 16×, no pre-warp (`stage.QUALITY`). There is no eco: eco is not a 6AS6 setting,
-  and `prepare()` refuses a pre-warped quality. The 12AX7's `PREWARP_HZ` is not used.
+- **Quality.** Plain oversampling, no pre-warp: `prepare()` refuses a pre-warped quality and the 12AX7's `PREWARP_HZ`
+  is not used. `OS8` / `OS16` / `OS32` are fixed factors (`OS8` and `OS16` are the factors of the pre-#113 standard and
+  hq, `stage.QUALITY`, at which every record, vector and benchmark here was made). The **offered tiers** (#113,
+  Michael, 25 Dec 2026) are target internal rates: `tier_quality(Tier::eco / standard / hq, fs)` gives 8× / 16× / 32×
+  at 44.1 / 48 kHz, halved per doubling of the host rate (`tier_os`, mirrored by `stage.tier_os`), and `MAX_OS` is 32.
+  Their aliasing bars and guard: "Quality tiers (#113)" below.
 - **Solver.** `solver.py`'s method and tolerances (dk/solver.py's TOL_V = TOL_F = 1e-6 V, MAX_IT 50, LS_MAX 10):
   Newton on the currents, R(i) = i − i(p − K i), dR/di = I + J K, converged when ‖K Δi‖∞ < TOL_V and ‖K R‖∞ < TOL_F,
   backtracking line search, no step limiter. Warm start: linear extrapolation of the currents, 2 i[n−1] − i[n−2].
@@ -82,7 +87,7 @@ The Python stage has no such path (NaN would propagate).
 dk6as6::Stage s;                                   // one per channel (two lanes: StereoStage, "CPU" below)
 dk6as6::Settings set;                              // P1, 0.45 mA, grid current on, filter off
 set.bias_ma = 0.3;
-if (s.prepare(48000.0, dk6as6::STANDARD, set) != dk6as6::Status::ok) { /* unsupported, out of range, ... */ }
+if (s.prepare(48000.0, dk6as6::tier_quality(dk6as6::Tier::standard, 48000.0), set) != dk6as6::Status::ok) { /* ... */ }
 s.set_drive(1.0); s.set_output(1.0);               // any thread
 s.set_lpf(dk6as6::Lpf::k7);                        // any thread: 15 ms crossfade
 s.process(in, out, n);                             // audio thread; latency_samples() of delay
@@ -310,7 +315,11 @@ nor ADAA changes it; k140 puts the same points 44.6–57.3 dB inside the gate. T
   validated small-signal and harmonic accuracy are not known. Building and measuring one (a stateful formulation, also
   as a way to run a lower oversampling factor for CPU) is #136.
 
-**Guard (CI, `aliasing (6as6 C++ core, 48000 / 44100 Hz)`).** Per rate, every supported setting × standard / hq ×
+**The #113 tier guard replaced this guard in CI** (below, "Quality tiers (#113)"); this module's sweep, tables and
+baselines are kept as the record of the 8× / 16× dBc decision, and its settings include T 0.5 mA, which since #113 runs
+only as experimental.
+
+**Guard (CI before #113, `aliasing (6as6 C++ core, 48000 / 44100 Hz)`).** Per rate, every supported setting × standard / hq ×
 2 / 8 V at its full sweep's worst tone, 19037 Hz and the four band-edge tones (19937–19997 Hz), on the stage's own
 default design: the CLI runs `DEFAULT_FIR` ("default") and reports its name, which is part of every key, so changing
 the default fails the guard until the baselines are updated on purpose. Full 1 s windows after the 1.25 s settle (140
@@ -329,6 +338,23 @@ core's CI-window readings at the same points to ≤ 0.01 dB (`test_committed_bas
 One change to the rule: with k140 at 2 V the 0.1 s window's analysis floor (−149.6 dBc) lies above the 1 s worst
 (−162.9 dBc), so each limit also counts its tones' CI-window readings. The P1 0.6 mA 2 V keys' limit is therefore
 −146.5 dBc, 28 dB inside the −118.3 dBc gate. The real −162.9 dBc is resolved by this core's guard, with 1 s windows.
+
+## Quality tiers (#113): the inaudibility criterion, and the guard
+
+`cpp/inaudible_6as6.py` measures the offered tiers on this core (`test_core_6as6 cli`, libm, mono) under
+`dk6as6/inaudible.py` (every alias product in 20 Hz–20 kHz below −100 dBFS and ≥ 10 dB under Terhardt's threshold of
+hearing; 0 dBFS = the output peak, a 0 dBFS sine = 105 dB SPL, an assumption): Eco 8×, Standard 16×, HQ 32× (k140) ×
+P1 0.1 / 0.25 / 0.45 / 0.6 mA and T 0.1 / 0.25 / 0.35 mA × 2 / 8 V × post-filter off / 4k / 7k × 29 tones below
+20 kHz × 44.1 / 48 kHz (`inaudible_6as6.json`, 7,308 points), plus a spot check at 88.2–192 kHz. The results, the
+bars and what they mean are in `dk6as6/RESULTS.md`, "Quality tiers (#113)".
+
+**Guard (CI, `aliasing (6as6 C++ core, 48000 / 44100 Hz)`).** Per rate, for every tier × setting × drive × post-filter
+position, the sweep's worst tone (126 points per rate), re-measured with full 1 s windows after the 1.25 s settle:
+Standard must pass the criterion (margin ≥ 0), HQ by ≥ 18.5 dB (`HQ_MARGIN_DB`), Eco only its ratchet; every point
+within 1.5 dB of its committed margin (`inaudible_6as6_baseline[_44100].json`). A second step runs the same keys on the
+fast law and the two-lane kernel (what the plugin runs) against the same bars and baselines. To update a baseline
+intentionally: `python -m cpp.inaudible_6as6 guard --fs N --update-baseline --reason "..."` (refused while any
+Standard or HQ point is under its bar).
 
 ## CPU
 
