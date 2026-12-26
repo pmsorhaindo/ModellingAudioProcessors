@@ -9,8 +9,112 @@ On this M1, **Fast met the 1.333 ms period in every measured callback** at both 
 used 33–35% of the period at Standard and 70% at HQ. Switching P1 ↔ T alone took 35% and 70% respectively.
 Starting a bias ramp with each switch raised those medians to 43% and 86–87%. Exact met the period at
 Standard. At HQ its median already exceeded the period in steady state, before any mode switch.
+Those figures come from a heavily loaded run (22 Dec, below). The idle rerun of 26 Dec (#194, next) puts the engine's
+own cost at full clock at **26% (Fast) and 40% (Exact) of the period at Standard, and 52% and 81–82% at HQ**.
 
-### Method
+### Idle rerun, 26 Dec 2026 (#194)
+
+**Conditions.** Same MacBook Air (MacBookAir10,1, Apple M1, 8 cores, 16 GiB), macOS 15.6.1, Apple clang 17.0.0
+(clang-1700.6.3.2), CMake Release as below, AC power, Low Power Mode off, no thermal or performance warning recorded
+(`pmset -g therm`). No foreground work: background apps and system daemons, plus light work from other sessions (one of
+them installed a plugin build during the window). The one-minute load average, sampled before each command:
+
+| run | code | UTC | load (1 min) |
+|---|---|---|---|
+| `map_switch_cpu`, 2 runs × paced / unpaced × 4 rows | main `a523617` (only the harness's counters added) | 08:45–08:47 | 1.52–1.81 |
+| the same | this branch, `2c6694f` | 09:06–09:08 | 1.58–2.70 |
+| #20 harness, `python3 -m cpp.bench --core 6as6 --flags=-O3 --seconds 2 --reps 11` | `2c6694f`, `dirty` false | 09:08–09:32 | 2.56 before, 1.80 after |
+
+**The paced (`--rt`) method of 22 Dec measures the clock on an idle M1, not the engine.** Paced, every row's median
+fell at 75–86% of the period in steady state, whatever the work: Standard Fast took 1.05 ms, more than Standard Exact
+(1.00 ms), against 0.446 ms on the loaded machine. `map_switch_cpu` now also reads the process's cycle, instruction
+and P-core cycle counters (`proc_pid_rusage` `RUSAGE_INFO_V6`, as `cpp/bench`; read outside each timed call). Under
+`--rt` the clock was 1.06–1.10 GHz at Standard Fast, 1.64–1.81 GHz at Standard Exact, 2.09–2.16 GHz at HQ Fast and
+3.04–3.07 GHz at HQ Exact. Instructions per call were within 0.15% of the unpaced run's, and steady-state cycles
+within 1.5% (1.11 Mcycles and 3.62 Minstr per Standard Fast call either way). Switching cycles were up to 6% higher,
+with up to 11% of them on E-cores. The policy's computation budget is 0.75 of the period
+(`switch_cpu.cpp`). Our reading, inferred and not measured: with nothing else keeping the P-cluster busy, the
+performance controller clocks the thread down until a call nearly fills that budget. On 22 Dec, other work held the
+clock up. So the paced CPU times are not comparable between an idle and a loaded Mac. The cycle counts and the
+unpaced times are.
+
+**The engine's cost: unpaced, at full clock** (main `a523617`; `map_switch_cpu --quality q [--exact]`, default thread,
+calls back to back). Ranges cover Drive 1 and 8 and both runs. Times are thread CPU, median / p95 / max in ms, with
+the median in % of the 1.333 ms period. Counters are the mean per call. The clock was 3.15–3.22 GHz in every row,
+and the P-core share of the cycles 0.996–1.000.
+
+| Quality | Maths | Bias ramp | Steady (ms) | Switching (ms) | Overruns (of 150 / 630) | Mcycles / call, steady / switching | Minstr / call |
+|---|---|---|---|---|---|---|---|
+| Standard | Fast | off | 0.343–0.344 (26%) / 0.350–0.351 / 0.356–0.375 | 0.343–0.346 (26%) / 0.356–0.410 / 0.384–0.756 | 0 / 0 | 1.11 / 1.11–1.12 | 3.62 / 3.62–3.64 |
+| Standard | Fast | on | 0.343–0.344 (26%) / 0.347–0.352 / 0.363–0.385 | 0.429 (32%) / 0.447–0.460 / 0.468–0.527 | 0 / 0 | 1.11 / 1.31 | 3.62 / 4.18–4.20 |
+| Standard | Exact | off | 0.531–0.536 (40%) / 0.538–0.562 / 0.552–0.580 | 0.531–0.535 (40%) / 0.545–0.583 / 0.590–0.732 | 0 / 0 | 1.71–1.72 / 1.69–1.73 | 6.03 / 5.95–6.06 |
+| Standard | Exact | on | 0.534–0.535 (40%) / 0.541–0.545 / 0.554–0.580 | 0.599–0.615 (45–46%) / 0.642–0.661 / 0.711–0.760 | 0 / 0 | 1.72 / 1.89–1.91 | 6.03 / 6.53–6.58 |
+| HQ | Fast | off | 0.693–0.694 (52%) / 0.698–0.718 / 0.724–0.757 | 0.693–0.694 (52%) / 0.710–0.732 / 0.755–0.850 | 0 / 0 | 2.23 / 2.22–2.24 | 7.18–7.20 / 7.16–7.20 |
+| HQ | Fast | on | 0.694 (52%) / 0.699–0.743 / 0.720–0.786 | 0.863–0.864 (65%) / 0.895–0.908 / 0.922–1.341 | 0 / 0–1 | 2.23 / 2.62–2.63 | 7.18–7.20 / 8.28–8.32 |
+| HQ | Exact | off | 1.077–1.093 (81–82%) / 1.087–1.135 / 1.121–1.197 | 1.063–1.075 (80–81%) / 1.100–1.136 / 1.174–1.249 | 0 / 0 | 3.46–3.47 / 3.37–3.45 | 12.00–12.02 / 11.81–11.99 |
+| HQ | Exact | on | 1.077–1.079 (81%) / 1.087–1.155 / 1.108–1.283 | 1.200–1.226 (90–92%) / 1.254–1.293 / 1.359–1.431 | 0 / 1–10 | 3.45–3.46 / 3.76–3.80 | 12.00–12.02 / 12.94–13.05 |
+
+- **Fast meets the period with margin at both qualities**, also through a mode switch with a bias ramp (32% Standard,
+  65% HQ). HQ Fast overran once, a single 1.341 ms switching call over all its rows.
+- **Exact meets it at Standard.** At HQ it now meets it in steady state (81–82%), but a switch with a bias ramp
+  overran in 1–10 of 630 calls. On 22 Dec, under load, its steady median already exceeded the period.
+- **Against 22 Dec (loaded, paced)**, every steady median there was 1.30–1.37× this unpaced idle one: Standard Fast
+  0.446–0.464 ms against 0.343–0.344 ms, HQ Exact 1.449–1.451 ms against 1.077–1.093 ms. That run had no counters, so
+  how much of the factor was a lower clock and how much preemption is not measured.
+- **Against 1 Dec (#143 window, #161's record of this harness, the same unpaced default thread)**: the two mono libm
+  `LiveStage`s then took 0.689–0.697 ms (52%) at Standard and 1.385–1.437 ms (104–108%, every steady call over the
+  period) at HQ ([`switch_cpu_pr161_1331c05.txt`](m1_timing/quiet_20261201/switch_cpu_pr161_1331c05.txt)). Live
+  stereo Exact, the same libm law on two lanes, takes 0.75–0.79× of that. Fast takes 0.48–0.50×. On 1 Dec the P-cores
+  ran at 3.06–3.09 GHz, against 3.15–3.22 GHz here, so about 2–5% of the difference is the clock (inferred from the two
+  clocks).
+- **Paced, idle** (the 22 Dec method; full rows in the record): steady medians 75–86% of the period and switching 75–93%,
+  at the clocks above. Overruns: Standard Fast 0–3 of 150 steady, 2–13 of 630 switching; Standard Exact 0 / 0–4;
+  HQ Fast 0 / 0–17; HQ Exact 0–1 / 0–20.
+  Both qualities' Fast switching rows overran more paced, at 1.15–2.55 GHz, than unpaced at 3.2 GHz (0 overruns
+  apart from the one HQ call above). That is the harness's computation budget meeting the controller's clocking, not
+  the engine's cost. A host's audio thread is clocked by the same controller, but it runs with the host's own audio
+  workgroup and deadlines, which this harness does not model.
+- **This branch's refactor (#194) costs nothing**: on `2c6694f`, instructions per call were 0.9986–1.0039× main's
+  in every row of both modes. Its times and cycles moved by up to +7% unpaced as the load rose to 2.70 in its second
+  run (clock 3.00–3.17 GHz, P-core share down to 0.93), which instructions do not see.
+
+**The #20 harness, as on 1 Dec** (`StageT` / `StereoStageT`, which this branch does not change on the timed paths;
+default setting P1 0.45 mA, 48 kHz, block 64; % of one core, median pass, at 0.5 / 2 / 8 V peak). By
+`cpp/m1_spread.py`'s clean test, **119 of the 120 configurations are clean**. The exception is Standard Fast x1 at
+0.5 V, block 512, whose worst pass ran 0.93 of its cycles on P-cores. The test's thresholds were not changed. On 1 Dec
+0 of 60 passed. This is one run, so the test's run-to-run spread is 1.00 by construction. On-CPU fraction was 1.00,
+and the clock 3.13–3.19 GHz, in every row.
+
+| quality | path | 1 Dec r1 / r2 | 26 Dec, idle | 26 Dec / 1 Dec |
+|---|---|---|---|---|
+| Standard 8× | two mono, libm (x2) | 55.7 / 55.4, 60.2 / 60.9, 67.5 / 68.3 | 53.1, 57.1, 64.3 | 0.94–0.96 |
+| HQ 16× | two mono, libm (x2) | 108.8 / 108.7, 111.0 / 111.2, 119.2 / 118.7 | 102.5, 105.4, 111.7 | 0.94–0.95 |
+| Standard 8× | mono, libm (x1) | 27.9 / 28.2, 30.2 / 29.9, 33.7 / 33.3 | 26.4, 28.7, 31.9 | 0.94–0.96 |
+| HQ 16× | mono, libm (x1) | 54.2 / 54.9, 55.6 / 55.5, 59.4 / 60.0 | 51.4, 52.5, 56.0 | 0.94–0.95 |
+| Standard 8× | two-lane, libm (s2) | not run | 42.7, 46.2, 51.4 | |
+| Standard 8× | two-lane, fast vector (v2) | not run | 27.1, 29.8, 32.6 | |
+| HQ 16× | two-lane, libm (s2) | not run | 82.6, 83.8, 90.3 | |
+| HQ 16× | two-lane, fast vector (v2) | not run | 52.0, 53.7, 57.4 | |
+
+- v2 is the kernel live stereo Fast runs between switches. Its block p99 is 35.5–40.9% of the period at Standard and
+  63.0–71.2% at HQ. Its slowest block was 76–172% and 109–144%: at user priority, unpaced, preemption is not
+  separated out.
+- The two-lane libm kernel s2 is the shipped Exact path. At 0.5 V, v2 (27.1%) and s2 (42.7%) are close to
+  `map_switch_cpu`'s steady Fast (26%) and Exact (40%) medians. That harness drives a 0.9 FS sine, about 0.9 V at
+  Drive 1, and this one a guitar phrase scaled to the peak, so the levels are not the same.
+
+Records: [`m1_timing/idle_20261226/`](m1_timing/idle_20261226/): `bench_6as6_r1.json` (the #20 harness) and
+`switch_cpu_a523617.txt` / `switch_cpu_2c6694f.txt` (every `map_switch_cpu` line, with the load before each
+command). `python -m cpp.m1_spread cpp/m1_timing/idle_20261226/bench_6as6_r1.json` prints every row.
+
+```sh
+for r in 1 2; do for mode in --rt ""; do for q in 1 2; do for ex in "" --exact; do
+    plugin/build/bin/Release/map_switch_cpu $mode --quality $q $ex
+done; done; done; done
+(cd prototypes/fullstage && python3 -m cpp.bench --core 6as6 --flags=-O3 --seconds 2 --reps 11 --out bench_6as6_r1.json)
+```
+
+### Loaded run, 22 Dec 2026: method
 
 22 Dec 2026, MacBook Air (MacBookAir10,1, Apple M1, 8 cores, 16 GiB), macOS 15.6.1. Apple clang 17.0.0
 (1700.6.3.2), CMake Release, native arm64 slice of the universal plugin engine, `-O3 -DNDEBUG -std=gnu++17

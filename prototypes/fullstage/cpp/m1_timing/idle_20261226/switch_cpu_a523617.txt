@@ -1,0 +1,161 @@
+=== run1 mode=--rt q=1 fast 08:45:26 load averages: 1.73 1.93 1.52
+map_switch_cpu: 48 kHz, block 64 (period 1.333 ms), quality 1, stereo Fast, time-constraint thread
+Drive 1, bias ramp off: CPU ms median / p95 / max: before 1.051 / 1.057 / 1.104 (79 % of the period; over 0/150), switching 1.048 / 1.086 / 1.352 (79 %; over 2/630); wall over: before 0/150, switching 2/630
+  counters per call (mean): before 1.116 Mcycles, 3.620 Minstr, 1.09 GHz, P-core 1.000; switching 1.134 Mcycles, 3.622 Minstr, 1.17 GHz, P-core 0.964
+Drive 1, bias ramp on: CPU ms median / p95 / max: before 1.049 / 1.059 / 1.346 (79 % of the period; over 3/150), switching 1.076 / 1.176 / 1.362 (81 %; over 10/630); wall over: before 3/150, switching 9/630
+  counters per call (mean): before 1.114 Mcycles, 3.619 Minstr, 1.09 GHz, P-core 1.000; switching 1.334 Mcycles, 4.188 Minstr, 1.33 GHz, P-core 0.965
+Drive 8, bias ramp off: CPU ms median / p95 / max: before 1.049 / 1.057 / 1.077 (79 % of the period; over 0/150), switching 1.047 / 1.070 / 1.347 (79 %; over 2/630); wall over: before 0/150, switching 2/630
+  counters per call (mean): before 1.114 Mcycles, 3.620 Minstr, 1.07 GHz, P-core 1.000; switching 1.151 Mcycles, 3.646 Minstr, 1.17 GHz, P-core 0.945
+Drive 8, bias ramp on: CPU ms median / p95 / max: before 1.049 / 1.058 / 1.338 (79 % of the period; over 1/150), switching 1.076 / 1.255 / 1.793 (81 %; over 13/630); wall over: before 1/150, switching 14/630
+  counters per call (mean): before 1.114 Mcycles, 3.620 Minstr, 1.07 GHz, P-core 1.000; switching 1.327 Mcycles, 4.204 Minstr, 1.32 GHz, P-core 0.989
+=== run1 mode=--rt q=1 --exact 08:45:34 load averages: 1.69 1.92 1.52
+map_switch_cpu: 48 kHz, block 64 (period 1.333 ms), quality 1, stereo Exact, time-constraint thread
+Drive 1, bias ramp off: CPU ms median / p95 / max: before 1.005 / 1.156 / 1.164 (75 % of the period; over 0/150), switching 1.004 / 1.156 / 1.238 (75 %; over 0/630); wall over: before 0/150, switching 0/630
+  counters per call (mean): before 1.743 Mcycles, 6.036 Minstr, 1.71 GHz, P-core 1.000; switching 1.705 Mcycles, 5.957 Minstr, 1.69 GHz, P-core 1.000
+Drive 1, bias ramp on: CPU ms median / p95 / max: before 1.005 / 1.155 / 1.183 (75 % of the period; over 0/150), switching 1.002 / 1.173 / 1.241 (75 %; over 0/630); wall over: before 0/150, switching 0/630
+  counters per call (mean): before 1.743 Mcycles, 6.036 Minstr, 1.70 GHz, P-core 1.000; switching 1.906 Mcycles, 6.535 Minstr, 1.89 GHz, P-core 1.000
+Drive 8, bias ramp off: CPU ms median / p95 / max: before 1.009 / 1.151 / 1.172 (76 % of the period; over 0/150), switching 1.005 / 1.160 / 1.371 (75 %; over 4/630); wall over: before 0/150, switching 4/630
+  counters per call (mean): before 1.743 Mcycles, 6.031 Minstr, 1.68 GHz, P-core 1.000; switching 1.753 Mcycles, 6.062 Minstr, 1.73 GHz, P-core 1.000
+Drive 8, bias ramp on: CPU ms median / p95 / max: before 1.002 / 1.155 / 1.185 (75 % of the period; over 0/150), switching 1.019 / 1.178 / 1.373 (76 %; over 2/630); wall over: before 0/150, switching 2/630
+  counters per call (mean): before 1.736 Mcycles, 6.031 Minstr, 1.70 GHz, P-core 1.000; switching 1.928 Mcycles, 6.581 Minstr, 1.92 GHz, P-core 1.000
+=== run1 mode=--rt q=2 fast 08:45:42 load averages: 1.80 1.94 1.53
+map_switch_cpu: 48 kHz, block 64 (period 1.333 ms), quality 2, stereo Fast, time-constraint thread
+Drive 1, bias ramp off: CPU ms median / p95 / max: before 1.024 / 1.142 / 1.176 (77 % of the period; over 0/150), switching 1.012 / 1.142 / 2.414 (76 %; over 17/630); wall over: before 0/150, switching 17/630
+  counters per call (mean): before 2.236 Mcycles, 7.185 Minstr, 2.12 GHz, P-core 1.000; switching 2.245 Mcycles, 7.170 Minstr, 2.35 GHz, P-core 0.998
+Drive 1, bias ramp on: CPU ms median / p95 / max: before 1.024 / 1.143 / 1.162 (77 % of the period; over 0/150), switching 1.071 / 1.168 / 1.295 (80 %; over 0/630); wall over: before 0/150, switching 0/630
+  counters per call (mean): before 2.237 Mcycles, 7.185 Minstr, 2.11 GHz, P-core 1.000; switching 2.622 Mcycles, 8.284 Minstr, 2.54 GHz, P-core 1.000
+Drive 8, bias ramp off: CPU ms median / p95 / max: before 1.024 / 1.143 / 1.167 (77 % of the period; over 0/150), switching 1.022 / 1.142 / 1.261 (77 %; over 0/630); wall over: before 0/150, switching 0/630
+  counters per call (mean): before 2.241 Mcycles, 7.199 Minstr, 2.14 GHz, P-core 1.000; switching 2.244 Mcycles, 7.207 Minstr, 2.17 GHz, P-core 1.000
+Drive 8, bias ramp on: CPU ms median / p95 / max: before 1.102 / 1.143 / 1.160 (83 % of the period; over 0/150), switching 1.073 / 1.169 / 1.327 (80 %; over 0/630); wall over: before 0/150, switching 0/630
+  counters per call (mean): before 2.242 Mcycles, 7.199 Minstr, 2.09 GHz, P-core 1.000; switching 2.637 Mcycles, 8.328 Minstr, 2.53 GHz, P-core 1.000
+=== run1 mode=--rt q=2 --exact 08:45:50 load averages: 1.68 1.91 1.53
+map_switch_cpu: 48 kHz, block 64 (period 1.333 ms), quality 2, stereo Exact, time-constraint thread
+Drive 1, bias ramp off: CPU ms median / p95 / max: before 1.121 / 1.165 / 1.345 (84 % of the period; over 1/150), switching 1.111 / 1.161 / 1.213 (83 %; over 0/630); wall over: before 1/150, switching 0/630
+  counters per call (mean): before 3.474 Mcycles, 12.004 Minstr, 3.07 GHz, P-core 1.000; switching 3.377 Mcycles, 11.809 Minstr, 3.00 GHz, P-core 1.000
+Drive 1, bias ramp on: CPU ms median / p95 / max: before 1.146 / 1.160 / 1.177 (86 % of the period; over 0/150), switching 1.225 / 1.293 / 1.344 (92 %; over 2/630); wall over: before 0/150, switching 2/630
+  counters per call (mean): before 3.458 Mcycles, 12.002 Minstr, 3.04 GHz, P-core 1.000; switching 3.767 Mcycles, 12.938 Minstr, 3.16 GHz, P-core 1.000
+Drive 8, bias ramp off: CPU ms median / p95 / max: before 1.137 / 1.168 / 1.253 (85 % of the period; over 0/150), switching 1.139 / 1.186 / 1.283 (85 %; over 0/630); wall over: before 0/150, switching 0/630
+  counters per call (mean): before 3.472 Mcycles, 12.024 Minstr, 3.05 GHz, P-core 1.000; switching 3.459 Mcycles, 11.997 Minstr, 3.04 GHz, P-core 1.000
+Drive 8, bias ramp on: CPU ms median / p95 / max: before 1.139 / 1.170 / 1.257 (85 % of the period; over 0/150), switching 1.243 / 1.309 / 1.394 (93 %; over 20/630); wall over: before 0/150, switching 20/630
+  counters per call (mean): before 3.473 Mcycles, 12.023 Minstr, 3.05 GHz, P-core 1.000; switching 3.817 Mcycles, 13.054 Minstr, 3.17 GHz, P-core 1.000
+=== run1 mode=unpaced q=1 fast 08:45:58 load averages: 1.81 1.92 1.54
+map_switch_cpu: 48 kHz, block 64 (period 1.333 ms), quality 1, stereo Fast, default thread
+Drive 1, bias ramp off: CPU ms median / p95 / max: before 0.344 / 0.350 / 0.375 (26 % of the period; over 0/150), switching 0.343 / 0.356 / 0.398 (26 %; over 0/630); wall over: before 0/150, switching 0/630
+  counters per call (mean): before 1.107 Mcycles, 3.615 Minstr, 3.21 GHz, P-core 1.000; switching 1.109 Mcycles, 3.617 Minstr, 3.22 GHz, P-core 1.000
+Drive 1, bias ramp on: CPU ms median / p95 / max: before 0.344 / 0.350 / 0.385 (26 % of the period; over 0/150), switching 0.429 / 0.452 / 0.472 (32 %; over 0/630); wall over: before 0/150, switching 0/630
+  counters per call (mean): before 1.110 Mcycles, 3.615 Minstr, 3.22 GHz, P-core 1.000; switching 1.309 Mcycles, 4.185 Minstr, 3.21 GHz, P-core 1.000
+Drive 8, bias ramp off: CPU ms median / p95 / max: before 0.344 / 0.350 / 0.364 (26 % of the period; over 0/150), switching 0.346 / 0.410 / 0.756 (26 %; over 0/630); wall over: before 0/150, switching 2/630
+  counters per call (mean): before 1.108 Mcycles, 3.615 Minstr, 3.22 GHz, P-core 1.000; switching 1.122 Mcycles, 3.644 Minstr, 3.15 GHz, P-core 0.996
+Drive 8, bias ramp on: CPU ms median / p95 / max: before 0.343 / 0.347 / 0.363 (26 % of the period; over 0/150), switching 0.429 / 0.460 / 0.522 (32 %; over 0/630); wall over: before 0/150, switching 0/630
+  counters per call (mean): before 1.107 Mcycles, 3.615 Minstr, 3.22 GHz, P-core 1.000; switching 1.313 Mcycles, 4.201 Minstr, 3.21 GHz, P-core 1.000
+=== run1 mode=unpaced q=1 --exact 08:46:00 load averages: 1.81 1.92 1.54
+map_switch_cpu: 48 kHz, block 64 (period 1.333 ms), quality 1, stereo Exact, default thread
+Drive 1, bias ramp off: CPU ms median / p95 / max: before 0.535 / 0.550 / 0.580 (40 % of the period; over 0/150), switching 0.532 / 0.555 / 0.590 (40 %; over 0/630); wall over: before 0/150, switching 0/630
+  counters per call (mean): before 1.723 Mcycles, 6.031 Minstr, 3.21 GHz, P-core 1.000; switching 1.687 Mcycles, 5.954 Minstr, 3.20 GHz, P-core 1.000
+Drive 1, bias ramp on: CPU ms median / p95 / max: before 0.535 / 0.541 / 0.554 (40 % of the period; over 0/150), switching 0.599 / 0.642 / 0.711 (45 %; over 0/630); wall over: before 0/150, switching 0/630
+  counters per call (mean): before 1.722 Mcycles, 6.031 Minstr, 3.21 GHz, P-core 1.000; switching 1.885 Mcycles, 6.532 Minstr, 3.20 GHz, P-core 1.000
+Drive 8, bias ramp off: CPU ms median / p95 / max: before 0.534 / 0.562 / 0.569 (40 % of the period; over 0/150), switching 0.535 / 0.578 / 0.732 (40 %; over 0/630); wall over: before 0/150, switching 0/630
+  counters per call (mean): before 1.718 Mcycles, 6.030 Minstr, 3.19 GHz, P-core 1.000; switching 1.730 Mcycles, 6.059 Minstr, 3.20 GHz, P-core 1.000
+Drive 8, bias ramp on: CPU ms median / p95 / max: before 0.534 / 0.545 / 0.580 (40 % of the period; over 0/150), switching 0.612 / 0.660 / 0.759 (46 %; over 0/630); wall over: before 0/150, switching 0/630
+  counters per call (mean): before 1.723 Mcycles, 6.027 Minstr, 3.22 GHz, P-core 1.000; switching 1.907 Mcycles, 6.579 Minstr, 3.21 GHz, P-core 1.000
+=== run1 mode=unpaced q=2 fast 08:46:04 load averages: 1.74 1.91 1.53
+map_switch_cpu: 48 kHz, block 64 (period 1.333 ms), quality 2, stereo Fast, default thread
+Drive 1, bias ramp off: CPU ms median / p95 / max: before 0.693 / 0.698 / 0.757 (52 % of the period; over 0/150), switching 0.693 / 0.710 / 0.755 (52 %; over 0/630); wall over: before 0/150, switching 0/630
+  counters per call (mean): before 2.227 Mcycles, 7.180 Minstr, 3.21 GHz, P-core 1.000; switching 2.221 Mcycles, 7.163 Minstr, 3.20 GHz, P-core 1.000
+Drive 1, bias ramp on: CPU ms median / p95 / max: before 0.694 / 0.721 / 0.786 (52 % of the period; over 0/150), switching 0.863 / 0.895 / 0.922 (65 %; over 0/630); wall over: before 0/150, switching 0/630
+  counters per call (mean): before 2.230 Mcycles, 7.181 Minstr, 3.20 GHz, P-core 1.000; switching 2.615 Mcycles, 8.281 Minstr, 3.20 GHz, P-core 1.000
+Drive 8, bias ramp off: CPU ms median / p95 / max: before 0.694 / 0.700 / 0.738 (52 % of the period; over 0/150), switching 0.694 / 0.732 / 0.784 (52 %; over 0/630); wall over: before 0/150, switching 0/630
+  counters per call (mean): before 2.234 Mcycles, 7.194 Minstr, 3.21 GHz, P-core 1.000; switching 2.237 Mcycles, 7.203 Minstr, 3.20 GHz, P-core 1.000
+Drive 8, bias ramp on: CPU ms median / p95 / max: before 0.694 / 0.743 / 0.756 (52 % of the period; over 0/150), switching 0.864 / 0.904 / 0.974 (65 %; over 0/630); wall over: before 0/150, switching 0/630
+  counters per call (mean): before 2.226 Mcycles, 7.195 Minstr, 3.19 GHz, P-core 1.000; switching 2.627 Mcycles, 8.325 Minstr, 3.19 GHz, P-core 1.000
+=== run1 mode=unpaced q=2 --exact 08:46:08 load averages: 1.68 1.89 1.53
+map_switch_cpu: 48 kHz, block 64 (period 1.333 ms), quality 2, stereo Exact, default thread
+Drive 1, bias ramp off: CPU ms median / p95 / max: before 1.077 / 1.087 / 1.121 (81 % of the period; over 0/150), switching 1.064 / 1.100 / 1.174 (80 %; over 0/630); wall over: before 0/150, switching 0/630
+  counters per call (mean): before 3.455 Mcycles, 12.000 Minstr, 3.21 GHz, P-core 1.000; switching 3.378 Mcycles, 11.807 Minstr, 3.20 GHz, P-core 1.000
+Drive 1, bias ramp on: CPU ms median / p95 / max: before 1.079 / 1.155 / 1.283 (81 % of the period; over 0/150), switching 1.200 / 1.273 / 1.431 (90 %; over 6/630); wall over: before 1/150, switching 8/630
+  counters per call (mean): before 3.461 Mcycles, 12.003 Minstr, 3.16 GHz, P-core 0.999; switching 3.759 Mcycles, 12.936 Minstr, 3.19 GHz, P-core 1.000
+Drive 8, bias ramp off: CPU ms median / p95 / max: before 1.083 / 1.132 / 1.180 (81 % of the period; over 0/150), switching 1.075 / 1.133 / 1.245 (81 %; over 0/630); wall over: before 0/150, switching 0/630
+  counters per call (mean): before 3.464 Mcycles, 12.022 Minstr, 3.17 GHz, P-core 1.000; switching 3.447 Mcycles, 11.995 Minstr, 3.20 GHz, P-core 1.000
+Drive 8, bias ramp on: CPU ms median / p95 / max: before 1.077 / 1.093 / 1.108 (81 % of the period; over 0/150), switching 1.226 / 1.290 / 1.378 (92 %; over 6/630); wall over: before 0/150, switching 8/630
+  counters per call (mean): before 3.454 Mcycles, 12.020 Minstr, 3.20 GHz, P-core 1.000; switching 3.803 Mcycles, 13.051 Minstr, 3.20 GHz, P-core 1.000
+=== run2 mode=--rt q=1 fast 08:46:15 load averages: 1.63 1.88 1.53
+map_switch_cpu: 48 kHz, block 64 (period 1.333 ms), quality 1, stereo Fast, time-constraint thread
+Drive 1, bias ramp off: CPU ms median / p95 / max: before 1.053 / 1.062 / 1.092 (79 % of the period; over 0/150), switching 1.051 / 1.100 / 1.394 (79 %; over 4/630); wall over: before 0/150, switching 4/630
+  counters per call (mean): before 1.118 Mcycles, 3.620 Minstr, 1.10 GHz, P-core 1.000; switching 1.156 Mcycles, 3.622 Minstr, 1.15 GHz, P-core 0.928
+Drive 1, bias ramp on: CPU ms median / p95 / max: before 1.053 / 1.062 / 1.087 (79 % of the period; over 0/150), switching 1.077 / 1.273 / 1.403 (81 %; over 6/630); wall over: before 0/150, switching 7/630
+  counters per call (mean): before 1.118 Mcycles, 3.620 Minstr, 1.07 GHz, P-core 1.000; switching 1.320 Mcycles, 4.189 Minstr, 1.32 GHz, P-core 0.997
+Drive 8, bias ramp off: CPU ms median / p95 / max: before 1.052 / 1.059 / 1.103 (79 % of the period; over 0/150), switching 1.051 / 1.148 / 1.349 (79 %; over 3/630); wall over: before 0/150, switching 3/630
+  counters per call (mean): before 1.118 Mcycles, 3.620 Minstr, 1.06 GHz, P-core 1.000; switching 1.184 Mcycles, 3.647 Minstr, 1.19 GHz, P-core 0.891
+Drive 8, bias ramp on: CPU ms median / p95 / max: before 1.053 / 1.062 / 1.089 (79 % of the period; over 0/150), switching 1.077 / 1.212 / 1.550 (81 %; over 7/630); wall over: before 0/150, switching 7/630
+  counters per call (mean): before 1.118 Mcycles, 3.620 Minstr, 1.06 GHz, P-core 1.000; switching 1.327 Mcycles, 4.204 Minstr, 1.33 GHz, P-core 0.993
+=== run2 mode=--rt q=1 --exact 08:46:23 load averages: 1.58 1.86 1.52
+map_switch_cpu: 48 kHz, block 64 (period 1.333 ms), quality 1, stereo Exact, time-constraint thread
+Drive 1, bias ramp off: CPU ms median / p95 / max: before 1.000 / 1.154 / 1.158 (75 % of the period; over 0/150), switching 0.994 / 1.152 / 1.292 (75 %; over 0/630); wall over: before 0/150, switching 0/630
+  counters per call (mean): before 1.732 Mcycles, 6.035 Minstr, 1.67 GHz, P-core 1.000; switching 1.697 Mcycles, 5.957 Minstr, 1.67 GHz, P-core 1.000
+Drive 1, bias ramp on: CPU ms median / p95 / max: before 1.000 / 1.151 / 1.159 (75 % of the period; over 0/150), switching 1.020 / 1.167 / 1.240 (76 %; over 0/630); wall over: before 0/150, switching 0/630
+  counters per call (mean): before 1.732 Mcycles, 6.035 Minstr, 1.68 GHz, P-core 1.000; switching 1.893 Mcycles, 6.535 Minstr, 1.87 GHz, P-core 1.000
+Drive 8, bias ramp off: CPU ms median / p95 / max: before 1.002 / 1.161 / 1.167 (75 % of the period; over 0/150), switching 1.000 / 1.156 / 1.524 (75 %; over 4/630); wall over: before 0/150, switching 4/630
+  counters per call (mean): before 1.732 Mcycles, 6.031 Minstr, 1.81 GHz, P-core 1.000; switching 1.743 Mcycles, 6.062 Minstr, 1.73 GHz, P-core 1.000
+Drive 8, bias ramp on: CPU ms median / p95 / max: before 1.002 / 1.152 / 1.158 (75 % of the period; over 0/150), switching 1.020 / 1.181 / 1.418 (76 %; over 1/630); wall over: before 0/150, switching 1/630
+  counters per call (mean): before 1.728 Mcycles, 6.031 Minstr, 1.64 GHz, P-core 1.000; switching 1.920 Mcycles, 6.581 Minstr, 1.91 GHz, P-core 1.000
+=== run2 mode=--rt q=2 fast 08:46:31 load averages: 1.56 1.85 1.52
+map_switch_cpu: 48 kHz, block 64 (period 1.333 ms), quality 2, stereo Fast, time-constraint thread
+Drive 1, bias ramp off: CPU ms median / p95 / max: before 1.023 / 1.142 / 1.150 (77 % of the period; over 0/150), switching 1.024 / 1.143 / 1.184 (77 %; over 0/630); wall over: before 0/150, switching 0/630
+  counters per call (mean): before 2.236 Mcycles, 7.185 Minstr, 2.15 GHz, P-core 1.000; switching 2.234 Mcycles, 7.168 Minstr, 2.14 GHz, P-core 1.000
+Drive 1, bias ramp on: CPU ms median / p95 / max: before 1.023 / 1.143 / 1.151 (77 % of the period; over 0/150), switching 1.071 / 1.167 / 1.285 (80 %; over 0/630); wall over: before 0/150, switching 0/630
+  counters per call (mean): before 2.238 Mcycles, 7.185 Minstr, 2.14 GHz, P-core 1.000; switching 2.624 Mcycles, 8.284 Minstr, 2.54 GHz, P-core 1.000
+Drive 8, bias ramp off: CPU ms median / p95 / max: before 1.024 / 1.143 / 1.174 (77 % of the period; over 0/150), switching 1.023 / 1.142 / 1.447 (77 %; over 1/630); wall over: before 0/150, switching 1/630
+  counters per call (mean): before 2.242 Mcycles, 7.199 Minstr, 2.15 GHz, P-core 1.000; switching 2.245 Mcycles, 7.207 Minstr, 2.16 GHz, P-core 1.000
+Drive 8, bias ramp on: CPU ms median / p95 / max: before 1.024 / 1.141 / 1.151 (77 % of the period; over 0/150), switching 1.072 / 1.171 / 1.345 (80 %; over 1/630); wall over: before 0/150, switching 1/630
+  counters per call (mean): before 2.242 Mcycles, 7.199 Minstr, 2.16 GHz, P-core 1.000; switching 2.637 Mcycles, 8.328 Minstr, 2.55 GHz, P-core 1.000
+=== run2 mode=--rt q=2 --exact 08:46:38 load averages: 1.55 1.84 1.52
+map_switch_cpu: 48 kHz, block 64 (period 1.333 ms), quality 2, stereo Exact, time-constraint thread
+Drive 1, bias ramp off: CPU ms median / p95 / max: before 1.146 / 1.161 / 1.178 (86 % of the period; over 0/150), switching 1.117 / 1.164 / 1.202 (84 %; over 0/630); wall over: before 0/150, switching 0/630
+  counters per call (mean): before 3.462 Mcycles, 12.003 Minstr, 3.04 GHz, P-core 1.000; switching 3.380 Mcycles, 11.810 Minstr, 3.00 GHz, P-core 1.000
+Drive 1, bias ramp on: CPU ms median / p95 / max: before 1.148 / 1.162 / 1.187 (86 % of the period; over 0/150), switching 1.224 / 1.296 / 1.366 (92 %; over 2/630); wall over: before 0/150, switching 2/630
+  counters per call (mean): before 3.464 Mcycles, 12.003 Minstr, 3.04 GHz, P-core 1.000; switching 3.768 Mcycles, 12.937 Minstr, 3.16 GHz, P-core 1.000
+Drive 8, bias ramp off: CPU ms median / p95 / max: before 1.127 / 1.162 / 1.188 (85 % of the period; over 0/150), switching 1.132 / 1.185 / 1.281 (85 %; over 0/630); wall over: before 0/150, switching 0/630
+  counters per call (mean): before 3.468 Mcycles, 12.023 Minstr, 3.06 GHz, P-core 1.000; switching 3.470 Mcycles, 11.997 Minstr, 3.06 GHz, P-core 1.000
+Drive 8, bias ramp on: CPU ms median / p95 / max: before 1.126 / 1.168 / 1.298 (84 % of the period; over 0/150), switching 1.245 / 1.308 / 1.402 (93 %; over 19/630); wall over: before 0/150, switching 19/630
+  counters per call (mean): before 3.484 Mcycles, 12.023 Minstr, 3.07 GHz, P-core 1.000; switching 3.820 Mcycles, 13.054 Minstr, 3.17 GHz, P-core 1.000
+=== run2 mode=unpaced q=1 fast 08:46:46 load averages: 1.66 1.86 1.53
+map_switch_cpu: 48 kHz, block 64 (period 1.333 ms), quality 1, stereo Fast, default thread
+Drive 1, bias ramp off: CPU ms median / p95 / max: before 0.344 / 0.351 / 0.356 (26 % of the period; over 0/150), switching 0.344 / 0.362 / 0.384 (26 %; over 0/630); wall over: before 0/150, switching 0/630
+  counters per call (mean): before 1.109 Mcycles, 3.615 Minstr, 3.22 GHz, P-core 1.000; switching 1.109 Mcycles, 3.617 Minstr, 3.19 GHz, P-core 1.000
+Drive 1, bias ramp on: CPU ms median / p95 / max: before 0.344 / 0.352 / 0.385 (26 % of the period; over 0/150), switching 0.429 / 0.447 / 0.468 (32 %; over 0/630); wall over: before 0/150, switching 0/630
+  counters per call (mean): before 1.109 Mcycles, 3.615 Minstr, 3.21 GHz, P-core 1.000; switching 1.308 Mcycles, 4.185 Minstr, 3.21 GHz, P-core 1.000
+Drive 8, bias ramp off: CPU ms median / p95 / max: before 0.344 / 0.351 / 0.375 (26 % of the period; over 0/150), switching 0.346 / 0.378 / 0.465 (26 %; over 0/630); wall over: before 0/150, switching 0/630
+  counters per call (mean): before 1.108 Mcycles, 3.615 Minstr, 3.22 GHz, P-core 1.000; switching 1.118 Mcycles, 3.643 Minstr, 3.19 GHz, P-core 1.000
+Drive 8, bias ramp on: CPU ms median / p95 / max: before 0.343 / 0.350 / 0.377 (26 % of the period; over 0/150), switching 0.429 / 0.456 / 0.527 (32 %; over 0/630); wall over: before 0/150, switching 0/630
+  counters per call (mean): before 1.109 Mcycles, 3.615 Minstr, 3.22 GHz, P-core 1.000; switching 1.313 Mcycles, 4.201 Minstr, 3.21 GHz, P-core 1.000
+=== run2 mode=unpaced q=1 --exact 08:46:49 load averages: 1.61 1.84 1.53
+map_switch_cpu: 48 kHz, block 64 (period 1.333 ms), quality 1, stereo Exact, default thread
+Drive 1, bias ramp off: CPU ms median / p95 / max: before 0.536 / 0.542 / 0.560 (40 % of the period; over 0/150), switching 0.531 / 0.545 / 0.635 (40 %; over 0/630); wall over: before 0/150, switching 0/630
+  counters per call (mean): before 1.723 Mcycles, 6.031 Minstr, 3.21 GHz, P-core 1.000; switching 1.689 Mcycles, 5.954 Minstr, 3.21 GHz, P-core 1.000
+Drive 1, bias ramp on: CPU ms median / p95 / max: before 0.535 / 0.543 / 0.574 (40 % of the period; over 0/150), switching 0.599 / 0.645 / 0.713 (45 %; over 0/630); wall over: before 0/150, switching 0/630
+  counters per call (mean): before 1.724 Mcycles, 6.031 Minstr, 3.21 GHz, P-core 1.000; switching 1.887 Mcycles, 6.532 Minstr, 3.20 GHz, P-core 1.000
+Drive 8, bias ramp off: CPU ms median / p95 / max: before 0.531 / 0.538 / 0.552 (40 % of the period; over 0/150), switching 0.535 / 0.583 / 0.729 (40 %; over 0/630); wall over: before 0/150, switching 0/630
+  counters per call (mean): before 1.710 Mcycles, 6.027 Minstr, 3.21 GHz, P-core 1.000; switching 1.731 Mcycles, 6.059 Minstr, 3.19 GHz, P-core 1.000
+Drive 8, bias ramp on: CPU ms median / p95 / max: before 0.534 / 0.542 / 0.573 (40 % of the period; over 0/150), switching 0.615 / 0.661 / 0.760 (46 %; over 0/630); wall over: before 0/150, switching 0/630
+  counters per call (mean): before 1.718 Mcycles, 6.027 Minstr, 3.21 GHz, P-core 1.000; switching 1.906 Mcycles, 6.579 Minstr, 3.19 GHz, P-core 1.000
+=== run2 mode=unpaced q=2 fast 08:46:52 load averages: 1.61 1.84 1.53
+map_switch_cpu: 48 kHz, block 64 (period 1.333 ms), quality 2, stereo Fast, default thread
+Drive 1, bias ramp off: CPU ms median / p95 / max: before 0.694 / 0.700 / 0.724 (52 % of the period; over 0/150), switching 0.694 / 0.724 / 0.756 (52 %; over 0/630); wall over: before 0/150, switching 0/630
+  counters per call (mean): before 2.231 Mcycles, 7.180 Minstr, 3.21 GHz, P-core 1.000; switching 2.226 Mcycles, 7.164 Minstr, 3.19 GHz, P-core 1.000
+Drive 1, bias ramp on: CPU ms median / p95 / max: before 0.694 / 0.700 / 0.720 (52 % of the period; over 0/150), switching 0.864 / 0.908 / 1.341 (65 %; over 1/630); wall over: before 0/150, switching 1/630
+  counters per call (mean): before 2.229 Mcycles, 7.180 Minstr, 3.21 GHz, P-core 1.000; switching 2.631 Mcycles, 8.282 Minstr, 3.19 GHz, P-core 0.999
+Drive 8, bias ramp off: CPU ms median / p95 / max: before 0.694 / 0.718 / 0.728 (52 % of the period; over 0/150), switching 0.694 / 0.732 / 0.850 (52 %; over 0/630); wall over: before 0/150, switching 0/630
+  counters per call (mean): before 2.234 Mcycles, 7.195 Minstr, 3.20 GHz, P-core 1.000; switching 2.237 Mcycles, 7.203 Minstr, 3.20 GHz, P-core 1.000
+Drive 8, bias ramp on: CPU ms median / p95 / max: before 0.694 / 0.699 / 0.731 (52 % of the period; over 0/150), switching 0.864 / 0.902 / 0.949 (65 %; over 0/630); wall over: before 0/150, switching 0/630
+  counters per call (mean): before 2.232 Mcycles, 7.194 Minstr, 3.21 GHz, P-core 1.000; switching 2.627 Mcycles, 8.325 Minstr, 3.19 GHz, P-core 1.000
+=== run2 mode=unpaced q=2 --exact 08:46:56 load averages: 1.56 1.83 1.52
+map_switch_cpu: 48 kHz, block 64 (period 1.333 ms), quality 2, stereo Exact, default thread
+Drive 1, bias ramp off: CPU ms median / p95 / max: before 1.093 / 1.135 / 1.196 (82 % of the period; over 0/150), switching 1.063 / 1.100 / 1.249 (80 %; over 0/630); wall over: before 0/150, switching 0/630
+  counters per call (mean): before 3.457 Mcycles, 12.003 Minstr, 3.15 GHz, P-core 1.000; switching 3.371 Mcycles, 11.807 Minstr, 3.20 GHz, P-core 1.000
+Drive 1, bias ramp on: CPU ms median / p95 / max: before 1.077 / 1.087 / 1.125 (81 % of the period; over 0/150), switching 1.200 / 1.254 / 1.359 (90 %; over 1/630); wall over: before 0/150, switching 1/630
+  counters per call (mean): before 3.456 Mcycles, 12.000 Minstr, 3.21 GHz, P-core 1.000; switching 3.756 Mcycles, 12.935 Minstr, 3.20 GHz, P-core 1.000
+Drive 8, bias ramp off: CPU ms median / p95 / max: before 1.079 / 1.112 / 1.197 (81 % of the period; over 0/150), switching 1.074 / 1.136 / 1.199 (81 %; over 0/630); wall over: before 0/150, switching 0/630
+  counters per call (mean): before 3.471 Mcycles, 12.020 Minstr, 3.21 GHz, P-core 1.000; switching 3.447 Mcycles, 11.995 Minstr, 3.20 GHz, P-core 1.000
+Drive 8, bias ramp on: CPU ms median / p95 / max: before 1.079 / 1.093 / 1.150 (81 % of the period; over 0/150), switching 1.224 / 1.293 / 1.375 (92 %; over 10/630); wall over: before 0/150, switching 11/630
+  counters per call (mean): before 3.464 Mcycles, 12.020 Minstr, 3.20 GHz, P-core 1.000; switching 3.800 Mcycles, 13.051 Minstr, 3.20 GHz, P-core 1.000
+=== end 08:47:03 load averages: 1.52 1.82 1.52
