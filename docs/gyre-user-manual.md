@@ -86,6 +86,7 @@ active path; per-path controls remain saved when inactive so switching paths and
 | **6AS6 Bias** | 6AS6 | `0.100`–`0.600 mA` (`T` capped at `0.500 mA`) | `0.450 mA` |
 | **Mode** (*Character* / *6AS6 Mode*) | 6AS6 | `P1` / `T` / `P2 (experimental)` | `P1` |
 | **Filter** (*6AS6 Filter*) | 6AS6 | `Off` / `4k` / `7k` | `Off` |
+| **6AS6 Maths** (host parameter ID 9) | 6AS6 | `Fast` / `Exact` | `Fast` |
 | **12AX7 Bias** | 12AX7 | `0.50`–`2.00 × Rk` | `1.00 × Rk` |
 
 *(Italicised labels in parentheses—such as `POWER`, `Engine`, and `Character`—apply to builds that include the #105
@@ -162,6 +163,11 @@ custom editor; builds without #105 display the host parameter names directly.)*
   - **`7k` (soft):** Gently smooths harsh upper harmonics while keeping air and presence.
   - **`4k` (dark):** Stronger high-frequency roll-off for warm, focused midrange distortion.
   - *(In the #105 editor's User view the selector is ordered by brightness: `OFF` → `7k` → `4k`.)*
+- **6AS6 Maths (`Fast` / `Exact`, default `Fast`; host parameter ID 9):** How the valve equations are computed.
+  **`Fast`** uses fast vector maths and is the default. **`Exact`** uses the standard maths library, as the reference
+  model does, and costs noticeably more CPU, especially at HQ. The two sound the same: their difference measured about
+  −205 dB below the signal. Switching is instant and click-free, with no latency change. Sessions and presets saved
+  before this parameter existed load with `Fast`.
 
 ### 12AX7 controls (active when Valve = `12AX7 DK`)
 
