@@ -323,7 +323,9 @@ int main(int argc, char** argv) {
             ev[k].element = 0;
             ev[k].parameter = mapvs::kValve;
             ev[k].eventType = kParameterEvent_Immediate;
-            ev[k].eventValues.immediate.bufferOffset = UInt32(k % 512);
+            // distinct offsets (one queued event per parameter and offset, #194), so that 1100 events overflow the
+            // reserve; those at 512 and later are past the render, kept by the last-value rule
+            ev[k].eventValues.immediate.bufferOffset = UInt32(k);
             ev[k].eventValues.immediate.value = float(k % 2 == 0 ? s.valve : other_valve);
         }
         AudioUnitParameterEvent& ramp = ev[nev];
@@ -366,11 +368,13 @@ int main(int argc, char** argv) {
         ok = ok && st == noErr && rr == noErr && total == 0 && last;
     }
 
-    // 2b'. past the reserve, the last value requested per parameter is the one kept:
-    //   (i)  1099 queued events select this valve (offsets < 511), the 1100th, past the reserve, the other at frame 511:
-    //        the other valve is kept and adopted (the reviewer's case, round 2);
-    //   (ii) 1024 queued events, the last the other valve at frame 450, then an overflowed event of this valve at frame
-    //        100: the queued later one is kept.
+    // 2b'. past the reserve, the last value requested per parameter is the one kept. Offsets are distinct (one queued
+    // event per parameter and offset, #194), so the events past the 1024th overflow; those at 512 and later are past
+    // the render, kept by the last-value rule:
+    //   (i)  1099 events select this valve (offsets 0-1098; 1024 queued, the rest overflowed), the 1100th, overflowed,
+    //        the other at 1099: the other valve is kept and adopted (the reviewer's case, PR #160 round 2);
+    //   (ii) 1023 queued events of this valve (offsets 0-1022), the 1024th the other valve at 1100, then an overflowed
+    //        event of this valve at 1050: the queued later one is kept.
     for (int which = 0; which < 2; ++which) {
         // start from the engine running this valve, so that adopting the other one below means something
         CHECK(AudioUnitSetParameter(au, mapvs::kValve, kAudioUnitScope_Global, 0, float(s.valve), 0));
@@ -388,16 +392,15 @@ int main(int argc, char** argv) {
             ev[k].scope = kAudioUnitScope_Global;
             ev[k].parameter = mapvs::kValve;
             ev[k].eventType = kParameterEvent_Immediate;
-            ev[k].eventValues.immediate.bufferOffset = UInt32(k % 400);
+            ev[k].eventValues.immediate.bufferOffset = UInt32(k);
             ev[k].eventValues.immediate.value = float(s.valve);
         }
         if (which == 0) {
-            ev.back().eventValues.immediate.bufferOffset = 511;
-            ev.back().eventValues.immediate.value = float(other_valve);
+            ev.back().eventValues.immediate.value = float(other_valve);      // at 1099, overflowed
         } else {
-            ev[1023].eventValues.immediate.bufferOffset = 450;         // still queued (the 1024th)
+            ev[1023].eventValues.immediate.bufferOffset = 1100;        // still queued (the 1024th)
             ev[1023].eventValues.immediate.value = float(other_valve);
-            ev.back().eventValues.immediate.bufferOffset = 100;        // past the reserve, earlier than 450
+            ev.back().eventValues.immediate.bufferOffset = 1050;       // past the reserve, earlier than 1100
         }
         std::vector<float> zL(512), zR(512);
         map_rt_clear();
@@ -416,8 +419,8 @@ int main(int argc, char** argv) {
         const bool adopted = tail_property(au) == mapvs::tail_seconds(other_valve);
         std::printf("scheduled past the reserve, %s: status %d / render %d, hooked calls %ld, Valve after the render %s "
                     "(want %s), adopted: %s\n",
-                    which == 0 ? "1099 x this valve then the other at frame 511 (overflowed)"
-                               : "the other valve queued at frame 450, this one overflowed at frame 100",
+                    which == 0 ? "1099 x this valve then the other at offset 1099 (overflowed)"
+                               : "the other valve queued at offset 1100, this one overflowed at 1050",
                     int(st), int(rr), hooked, valve_name(int(std::lround(get_param(au, mapvs::kValve)))),
                     valve_name(other_valve), adopted ? "yes" : "NO");
         ok = ok && st == noErr && rr == noErr && hooked == 0 && kept && adopted;
@@ -549,7 +552,7 @@ int main(int argc, char** argv) {
     };
     auto null_case = [&](const char* what, const std::vector<AudioUnitParameterEvent>& first,
                          const std::vector<AudioUnitParameterEvent>& before_render, bool refuse,
-                         const std::vector<Set>& slices, bool& pass) -> int {
+                         const std::vector<Set>& slices, bool& pass, const std::vector<Set>& direct = {}) -> int {
         AudioUnitUninitialize(au);
         CHECK(AudioUnitInitialize(au));
         mapvs::Engine ref;
@@ -563,6 +566,8 @@ int main(int argc, char** argv) {
             std::vector<float> bL(4097), bR(4097);
             refused = render_once(au, in, bL, bR, 0, 4097, 0.0);
         }
+        for (const Set& d : direct)                     // the host's own writes (AudioUnitSetParameter) after it
+            CHECK(AudioUnitSetParameter(au, d.id, kAudioUnitScope_Global, 0, d.value, 0));
         if (!before_render.empty())
             CHECK(AudioUnitScheduleParameters(au, before_render.data(), UInt32(before_render.size())));
         std::vector<float> aL(512), aR(512), eL(512), eR(512);
@@ -597,7 +602,8 @@ int main(int argc, char** argv) {
     {
         // 2e. a cycle DoRender refuses before Render (4097 frames > MaximumFramesPerSlice; AUBase then clears its
         //     list): its deferred Output @ 64 is kept, and runs from the start of the next valid render, both with no
-        //     event scheduled in between and with a lone 6AS6 Bias @ 128 scheduled before that render
+        //     event scheduled in between and with a lone 6AS6 Bias @ 128 scheduled before that render; unless the host
+        //     sets Output itself in between, which then wins (in both cases)
         const float out = get_param(au, mapvs::kOutput) > 1.0f ? 0.6f : 1.7f;
         const float b6 = get_param(au, mapvs::kBias6) > 0.4f ? 0.3f : 0.5f;
         if (null_case("2e. Output @ 64, a refused render, then a render", {immediate(mapvs::kOutput, 64, out)}, {}, true,
@@ -605,6 +611,15 @@ int main(int argc, char** argv) {
         if (null_case("2e. Output @ 64, a refused render, then Bias6 @ 128 and a render",
                       {immediate(mapvs::kOutput, 64, out)}, {immediate(mapvs::kBias6, 128, b6)}, true,
                       {{0, mapvs::kOutput, out}, {128, mapvs::kBias6, b6}}, ok)) return 1;
+        // ... and the host setting Output itself after the refused render (review round 2): the newer write wins
+        const float direct = out > 1.0f ? 0.8f : 1.4f;
+        if (null_case("2e. Output @ 64, a refused render, then the host sets Output and renders",
+                      {immediate(mapvs::kOutput, 64, out)}, {}, true, {{0, mapvs::kOutput, direct}}, ok,
+                      {{0, mapvs::kOutput, direct}})) return 1;
+        if (null_case("2e. Output @ 64, a refused render, then the host sets Output, Bias6 @ 128 and a render",
+                      {immediate(mapvs::kOutput, 64, out)}, {immediate(mapvs::kBias6, 128, b6)}, true,
+                      {{0, mapvs::kOutput, direct}, {128, mapvs::kBias6, b6}}, ok, {{0, mapvs::kOutput, direct}}))
+            return 1;
         // 2f. 32 Output events at offset 96 with distinct values, each after a Drive event at 0 that repeats the
         //     current Drive: 64 events, enough for AUBase's unstable sort to reorder equal offsets with this libc++.
         //     The last Output wins from 96, in the render and in the store.

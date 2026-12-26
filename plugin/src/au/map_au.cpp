@@ -32,7 +32,9 @@
  *                          length (the slices never reach it). A cycle that never reaches Render (AUBase::DoRender
  *                          refuses it, e.g. too many frames, and clears its list) has its values applied at the next
  *                          ScheduleParameter that starts a cycle or, failing that, at the start of the next Render.
- *                          Only the timing of those is lost (an overflowed event takes effect from the slice after it
+ *                          A direct write by the host (SetParameter) or a restored preset after the request wins over
+ *                          such a value: it is applied only if the parameter has not been written since (a per-parameter
+ *                          atomic count, so a write from another thread is seen). Only the timing of those is lost (an overflowed event takes effect from the slice after it
  *                          is applied, the others from the next render). Ramped events are dropped: the pinned SDK sets nothing for them anyway
  *                          (AUElement::SetScheduledEvent ignores ramps), but it would still split slices at them and
  *                          log a warning through os_log on the render thread for every slice a ramp covers.
@@ -46,6 +48,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 
 namespace mapvs {
 
@@ -167,11 +170,20 @@ public:
                 sched_.queued(e.parameter, off, list.size() - 1);
             } else {
                 // past the reserve: applied at once (as AUBase does for every immediate event when it is scheduled)
-                SetParameter(e.parameter, e.scope, e.element, v, 0);
+                Globals()->SetParameter(e.parameter, v);
             }
-            sched_.requested(e.parameter, off, v);
+            sched_.requested(e.parameter, off, v, host_writes_[e.parameter].load(std::memory_order_acquire));
         }
         return noErr;
+    }
+    // A write by the host, from any thread: AUBase's, and counted, so that a scheduled value not yet applied does not
+    // overwrite it later (settle(), the header comment)
+    OSStatus SetParameter(AudioUnitParameterID id, AudioUnitScope scope, AudioUnitElement element,
+                          AudioUnitParameterValue value, UInt32 offset) AUSDK_RTSAFE override {
+        const OSStatus r = Base::SetParameter(id, scope, element, value, offset);
+        if (r == noErr && scope == kAudioUnitScope_Global && element == 0 && id < kNumParams)
+            host_writes_[id].fetch_add(1, std::memory_order_release);
+        return r;
     }
     // AUBase's render (its slices set the queued events per slice), then each scheduled parameter's last requested
     // value (the header comment): a no-op for one the slices applied. An empty list on entry means any values left in
@@ -216,8 +228,10 @@ public:
         if (!ours) Globals()->SetParameter(kValve, AudioUnitParameterValue(kValveLegacy));
         const OSStatus r = Base::RestoreState(plist);   // may throw: ~RestoreScope rolls back
         if (r != noErr) return r;                         // ~RestoreScope rolls back
-        for (AudioUnitParameterID id = 0; id < kNumParams; ++id)
+        for (AudioUnitParameterID id = 0; id < kNumParams; ++id) {
             Globals()->SetParameter(id, AudioUnitParameterValue(sanitize_plain(id, double(Globals()->GetParameter(id)))));
+            host_writes_[id].fetch_add(1, std::memory_order_release);   // the preset wins over a pending request
+        }
         scope.commit();
         return r;
     }
@@ -316,30 +330,37 @@ private:
     };
     std::atomic<unsigned> restore_seq_{0};             // odd while RestoreState runs (main thread)
 
-    // each parameter scheduled since the last settle() to its last requested value, and a new cycle's book
+    // each parameter scheduled since the last settle() to its last requested value, unless the host has written it since
+    // that request, and a new cycle's book
     void settle() AUSDK_RTSAFE {
         for (AudioUnitParameterID id = 0; id < kNumParams; ++id) {
             AudioUnitParameterValue v;
-            if (sched_.last(id, v)) Globals()->SetParameter(id, v);
+            if (sched_.last(id, host_writes_[id].load(std::memory_order_acquire), v)) Globals()->SetParameter(id, v);
         }
         sched_.clear();
     }
+    // host writes per parameter (SetParameter, RestoreState); any thread
+    std::atomic<std::uint32_t> host_writes_[kNumParams] = {};
+    static_assert(std::atomic<std::uint32_t>::is_always_lock_free, "lock-free host-write counts");
 
     // Render-thread bookkeeping of one render cycle's scheduled events (ScheduleParameter and Render run on the render
     // thread, as AUBase's own event list assumes). Per parameter: its last requested event, queued or overflowed (the
-    // largest offset; at an equal offset the later call), and where its events sit in AUBase's list (valid until the
-    // render sorts it; settle() clears the book after). Fixed size, no allocation.
+    // largest offset; at an equal offset the later call) with the host-write count when it was requested, and where its
+    // events sit in AUBase's list (valid until the render sorts it; settle() clears the book after). Fixed size, no
+    // allocation.
     struct ScheduleBook {
         using Event = AudioUnitParameterEvent;
         bool any[kNumParams] = {}, in_list[kNumParams] = {};
         UInt32 off[kNumParams] = {};
         AudioUnitParameterValue val[kNumParams] = {};
+        std::uint32_t writes[kNumParams] = {};          // host_writes_ at the kept request
         UInt32 last_off[kNumParams] = {}, max_off[kNumParams] = {};   // the latest queued event's offset, the largest
         std::size_t last_idx[kNumParams] = {};                         // ... and the latest's index in the list
-        void requested(AudioUnitParameterID id, UInt32 o, AudioUnitParameterValue v) {
+        void requested(AudioUnitParameterID id, UInt32 o, AudioUnitParameterValue v, std::uint32_t w) {
             if (any[id] && o < off[id]) return;         // an earlier offset than the one kept: superseded
             off[id] = o;
             val[id] = v;
+            writes[id] = w;
             any[id] = true;
         }
         void queued(AudioUnitParameterID id, UInt32 o, std::size_t idx) {
@@ -364,8 +385,9 @@ private:
             }
             return nullptr;
         }
-        bool last(AudioUnitParameterID id, AudioUnitParameterValue& v) const {
-            if (!any[id]) return false;
+        // the kept value, if no host write came after its request (w: host_writes_ now)
+        bool last(AudioUnitParameterID id, std::uint32_t w, AudioUnitParameterValue& v) const {
+            if (!any[id] || w != writes[id]) return false;
             v = val[id];
             return true;
         }
