@@ -38,10 +38,10 @@ def test_restart_rescues_a_failed_start(monkeypatch):
     (from the previous sample's currents, then the operating point) must do the work. Every sample converges; each
     rescued sample's accepted iterate is a root (its residual under TOL_F) that agrees with an independent long solve
     from zero current; the output matches the unpoisoned run."""
-    st0 = Stage(FS, bias=0.5, mode="T")
+    st0 = Stage(FS, bias=0.5, mode="T", experimental=True)
     x = 8.0 * np.sin(2 * np.pi * 19037.0 * np.arange(800) / st0.fs)
     ref = st0.process_internal(x, record=("out",))["out"]
-    st = Stage(FS, bias=0.5, mode="T")
+    st = Stage(FS, bias=0.5, mode="T", experimental=True)
     st.newton = (8,) + st.newton[1:]                    # after the DC solve
     calls, out = _captured(monkeypatch, st, x, poison=[1.0, 1.0, 1.0])
     rescued = [c for c in calls if c[4][5] > 1]
@@ -57,7 +57,7 @@ def test_failed_samples_keep_the_best_candidate_over_every_start(monkeypatch):
     """The non-convergence contract with restarts (PR #128 review's case): T 0.5 mA, the iteration cap lowered to one
     after the DC solve, three internal samples [8, 8, -8] V. Where no start converges, the stage keeps the candidate
     with the smallest finite residual over all three starts (re-solved here one by one) and counts the sample."""
-    st = Stage(FS, bias=0.5, mode="T")
+    st = Stage(FS, bias=0.5, mode="T", experimental=True)
     st.newton = (1,) + st.newton[1:]
     with pytest.warns(NonConvergenceWarning), warnings.catch_warnings():
         warnings.simplefilter("ignore", OutOfLawWarning)    # an unconverged candidate may be outside the law
@@ -76,7 +76,7 @@ def test_failed_samples_keep_the_best_candidate_over_every_start(monkeypatch):
 def test_singular_or_overflowing_steps_end_an_attempt_cleanly():
     """solve_grid never raises or returns NaN on a wild start: an overflowing or singular attempt reports
     converged=False with the best finite iterate (or an infinite residual), so the restarts can run."""
-    st = Stage(FS, bias=0.5, mode="T")
+    st = Stage(FS, bias=0.5, mode="T", experimental=True)
     p = (st.m["G"] @ st.x + st.p_dc).tolist()
     for start in ([1e30, -1e30, 1e30], [math.inf, 0.0, 0.0], [1.0, 1.0, 1.0]):
         v, i, it, ok, fv = S.solve_grid(p, st.K, start, st.par, st.grid, 5)
@@ -84,10 +84,10 @@ def test_singular_or_overflowing_steps_end_an_attempt_cleanly():
 
 
 def test_grid_guard_stays_quiet_on_a_positive_g1_inside_the_law():
-    """With grid current a positive g1 is modelled: T 0.5 mA (its top), the 8 V 20 Hz step onset (envelope.py) takes g1
-    to about +0.16 V with the plate above the cathode and Ip + Ig2 > 0, and the guard counts nothing and warns
-    nothing."""
-    st = Stage(FS, bias=0.5, mode="T")
+    """With grid current a positive g1 is modelled: T 0.5 mA (its top before #113), the 8 V 20 Hz step onset
+    (envelope.py) takes g1 to about +0.16 V with the plate above the cathode and Ip + Ig2 > 0, and the guard counts
+    nothing and warns nothing."""
+    st = Stage(FS, bias=0.5, mode="T", experimental=True)
     with warnings.catch_warnings(record=True) as w:
         warnings.simplefilter("always")
         r = st.process(E.stimulus(20, "cos", st.latency_samples), record=("vgk", "vak", "ipk"))["_internal"]

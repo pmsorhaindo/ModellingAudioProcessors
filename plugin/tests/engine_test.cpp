@@ -5,8 +5,9 @@
  *   1. null against the direct core, each path (exact, the existing convention, after the engine's integer pad from the
  *      stage's latency to the reported one):
  *      12AX7  3 qualities x 44.1 / 48 / 96 kHz, stereo and mono, varying blocks
- *      6AS6   3 qualities (Eco runs Standard) x 44.1 / 48 / 96 kHz, stereo and mono; and at 48 kHz T at 0.6 mA (built
- *             at the 0.5 mA cap), T with the 4k filter, P2 (experimental) with the 7k filter, P1 0.6 mA with 7k
+ *      6AS6   3 qualities (#113: 8x / 16x / 32x at 44.1 / 48 kHz, 4x / 8x / 16x at 96 kHz) x 44.1 / 48 / 96 kHz,
+ *             stereo and mono; and at 48 kHz T at 0.6 mA (built at the 0.35 mA cap), T with the 4k filter, P2
+ *             (experimental) with the 7k filter, P1 0.6 mA with 7k
  *   2. bypass, each path: fully bypassed output == input delayed by the reported latency (exact); crossfade finite
  *   3. live switches through the worker, realtime-paced: 12AX7 quality / bias, valve 12AX7 -> 6AS6, 6AS6 mode / bias /
  *      quality / filter, 6AS6 -> 12AX7. Each is adopted, the reported latency stays the rate's constant (the stage's
@@ -177,7 +178,7 @@ int main() {
     }
 
     // 0b. the shipping defaults (#143, Michael's decision of 27 Nov 2026): a new instance runs the 6AS6 path at
-    // Standard (8x), P1, 0.45 mA, filter off, Drive and Output 1, not bypassed (cpp/m1_timing/README.md has why).
+    // Standard (16x since #113), P1, 0.45 mA, filter off, Drive and Output 1, not bypassed (cpp/m1_timing/README.md has why).
     // The host-facing defaults, AU plain and VST 3 normalized, must say the same for every parameter.
     {
         using namespace mapvs;
@@ -218,7 +219,7 @@ int main() {
                   fresh->active_valve() == k6AS6 && fresh->active_quality() == kStandard &&
                   fresh->active_mode6() == kP1 && fresh->active_bias6() == 0.45 &&
                   fresh->active_latency_samples() == Engine::latency_for(k6AS6, kStandard, d.fs),
-              "a fresh engine, no parameter set, nulls against 6AS6 Standard (8x) P1 0.45 mA filter off",
+              "a fresh engine, no parameter set, nulls against 6AS6 Standard (16x) P1 0.45 mA filter off",
               fmt("max abs diff L %.3g R %.3g, quality %.0f", dl.max_abs, dr.max_abs, double(fresh->active_quality())));
         fresh->release();
     }
@@ -249,14 +250,18 @@ int main() {
             s.output = 0.75;
             s.bias6 = 0.3;
             null_case(e, s, describe(s));
-            check(e.active_quality() == (q == mapvs::kHQ ? mapvs::kHQ : mapvs::kStandard) && !e.active_experimental(),
-                  "  6AS6 runs " + std::string(quality_name(e.active_quality())) + " for " + quality_name(q) + ", supported");
+            const int want_os = quality_6as6(q, fs).os;     // null_common.h's table, written out per rate
+            check(e.active_quality() == q && !e.active_experimental() &&
+                      Engine::core_quality_6as6(q, fs).os == want_os &&
+                      e.active_latency_samples() == int(dkcore::fir_geometry(want_os, fs, dk6as6::DEFAULT_FIR).latency_samples),
+                  "  6AS6 runs " + std::string(quality_name(q)) + fmt(" at %.0fx, supported", double(want_os)));
         }
     }
     {
         struct Case { int mode; double bias; int filter; double want_bias; bool experimental; };
         const Case cases[] = {
-            {mapvs::kT, 0.6, mapvs::kFilterOff, 0.5, false},   // the T cap: 0.6 mA requested, 0.5 mA built
+            {mapvs::kT, 0.6, mapvs::kFilterOff, 0.35, false},  // the T cap (#113): 0.6 mA requested, 0.35 mA built
+            {mapvs::kT, 0.45, mapvs::kFilter4k, 0.35, false},  // 0.45 mA (supported before #113): 0.35 mA built
             {mapvs::kT, 0.25, mapvs::kFilter4k, 0.25, false},
             {mapvs::kP2, 0.45, mapvs::kFilter7k, 0.45, true},  // P2: experimental only
             {mapvs::kP1, 0.6, mapvs::kFilter7k, 0.6, false},
@@ -345,7 +350,7 @@ int main() {
         e.set_bias6(0.6);
         ok = run_until(e, L, R, pL, pR, finite, [&] { return e.active_mode6() == mapvs::kT; });
         check(ok && finite && e.active_bias6() == mapvs::kTBiasCapMa && !e.active_experimental(),
-              "live 6AS6 mode -> T, bias -> 0.6 mA: built at the 0.5 mA cap, supported, finite" + at,
+              "live 6AS6 mode -> T, bias -> 0.6 mA: built at the 0.35 mA cap, supported, finite" + at,
               fmt("active bias %.3g mA", e.active_bias6()));
 
         e.set_mode6(mapvs::kP2);
@@ -356,12 +361,12 @@ int main() {
                   e.active_latency_samples() == Engine::latency_for(mapvs::k6AS6, mapvs::kHQ, fs),
               "live 6AS6 mode -> P2 (experimental, 0.6 mA: the cap is T's), quality -> HQ, filter -> 4k, finite" + at);
 
-        // Eco on the 6AS6 path is Standard: a change between them builds nothing (same config)
+        // #113: Eco is a 6AS6 setting of its own (8x at 44.1 / 48 kHz), so the change builds and adopts it
         e.set_quality(mapvs::kEco);
-        ok = run_until(e, L, R, pL, pR, finite, [&] { return e.active_quality() == mapvs::kStandard; });
-        check(ok && finite && e.active_latency_samples() == Engine::latency_for(mapvs::k6AS6, mapvs::kStandard, fs) &&
+        ok = run_until(e, L, R, pL, pR, finite, [&] { return e.active_quality() == mapvs::kEco; });
+        check(ok && finite && e.active_latency_samples() == Engine::latency_for(mapvs::k6AS6, mapvs::kEco, fs) &&
                   e.latency_samples() == Engine::reported_latency_for(fs),
-              "live 6AS6 quality -> Eco runs Standard" + at);
+              "live 6AS6 quality -> Eco (its own factor) adopted, reported constant, finite" + at);
 
         e.set_valve(mapvs::k12AX7);
         e.set_bias(0.5);
@@ -422,7 +427,7 @@ int main() {
         auto ref = std::make_unique<dk6as6::Stage[]>(2);
         const dk6as6::Settings set = settings_6as6(s);
         for (int c = 0; c < 2; ++c) {
-            ref[c].prepare(s.fs, quality_6as6(s.quality), set);
+            ref[c].prepare(s.fs, quality_6as6(s.quality, s.fs), set);
             ref[c].set_drive(s.drive * mapvs::kVoltsPerFullScale);
             ref[c].set_output(s.output * mapvs::kFullScalePerVolt);
         }
@@ -708,9 +713,9 @@ int main() {
         e.set_mode6(99);                                // clamped to P2
         e.set_mode6(-1);                                // clamped to P1
         e.set_filter6(42);
-        e.set_quality(-5);
+        e.set_quality(-5);                              // clamped to Eco (a 6AS6 setting of its own since #113)
         const Engine::Config c = e.target_config();
-        check(c.valve == mapvs::k6AS6 && c.mode6 == mapvs::kP1 && c.bias6 == 0.3 && c.quality == mapvs::kStandard,
+        check(c.valve == mapvs::k6AS6 && c.mode6 == mapvs::kP1 && c.bias6 == 0.3 && c.quality == mapvs::kEco,
               "NaN / inf and out-of-range parameter values: the targets stay valid",
               fmt("valve %.0f, mode %.0f, bias %.3g mA", double(c.valve), double(c.mode6), c.bias6));
         bool finite = true;
@@ -718,11 +723,13 @@ int main() {
         check(finite, "  output finite");
     }
 
-    // 6b. a host rate the 6AS6 core refuses (the Steinberg validator's 1234.5678 Hz): the 12AX7 path runs instead
-    {
+    // 6b. a host rate the 6AS6 core refuses: the 12AX7 path runs instead. The core needs an internal rate above twice
+    // the post-filter's 15.7 kHz pre-warp; since #113 Standard runs up to 32x at low host rates, so the Steinberg
+    // validator's 1234.5678 Hz (39.5 kHz internal) builds the 6AS6 path, and 900 Hz (28.8 kHz) is refused.
+    for (double fs : {900.0, 1234.5678}) {
         Settings s;
         s.valve = mapvs::k6AS6;
-        s.fs = 1234.5678;
+        s.fs = fs;
         s.seconds = 0.5;
         std::vector<float> L, R, pL, pR;
         make_signal(s, L, R);
@@ -731,22 +738,31 @@ int main() {
         const bool ok = e.prepare(s.fs);
         bool finite = true;
         run_until(e, L, R, pL, pR, finite, [] { return true; });
-        check(ok && e.active_valve() == mapvs::k12AX7 && e.build_status() != 0 && e.build_status_valve() == mapvs::k6AS6 &&
-                  finite && e.active_latency_samples() == Engine::latency_for(mapvs::k12AX7, s.quality, s.fs),
-              "6AS6 at 1234.5678 Hz (the core refuses the rate): prepare succeeds on the 12AX7 path, finite",
-              fmt("6AS6 status %.0f", double(e.build_status())));
+        if (fs == 900.0)
+            check(ok && e.active_valve() == mapvs::k12AX7 && e.build_status() != 0 &&
+                      e.build_status_valve() == mapvs::k6AS6 && finite &&
+                      e.active_latency_samples() == Engine::latency_for(mapvs::k12AX7, s.quality, s.fs),
+                  "6AS6 at 900 Hz (the core refuses the rate): prepare succeeds on the 12AX7 path, finite",
+                  fmt("6AS6 status %.0f", double(e.build_status())));
+        else
+            check(ok && e.active_valve() == mapvs::k6AS6 && e.build_status() == 0 && finite &&
+                      Engine::core_quality_6as6(s.quality, fs).os == 32,
+                  "6AS6 at 1234.5678 Hz (Standard clamped to 32x, 39.5 kHz internal): the 6AS6 path builds, finite",
+                  fmt("6AS6 status %.0f, active valve %.0f", double(e.build_status()), double(e.active_valve())));
     }
 
     // 6c. the reported latency: one constant per rate, the largest stage latency there (6AS6 HQ), so every stage fits
     {
         bool fits = true;
-        for (double fs : {44100.0, 48000.0, 96000.0, 1234.5678})
+        for (double fs : {44100.0, 48000.0, 96000.0, 1234.5678, 900.0})
             for (int v = 0; v < mapvs::kNumValves; ++v)
                 for (int q = 0; q < mapvs::kNumQualities; ++q)
                     fits = fits && Engine::latency_for(v, q, fs) <= Engine::reported_latency_for(fs);
-        check(fits && Engine::reported_latency_for(48000.0) == 82 && Engine::reported_latency_for(44100.0) == 130 &&
+        // #113: 6AS6 HQ is 32x at 44.1 / 48 kHz (one more half-band stage than 16x: +1 sample) and 16x at 96 kHz
+        check(fits && Engine::reported_latency_for(48000.0) == 83 && Engine::reported_latency_for(44100.0) == 131 &&
+                  Engine::reported_latency_for(96000.0) == 82 &&
                   Engine::reported_latency_for(48000.0) == Engine::latency_for(mapvs::k6AS6, mapvs::kHQ, 48000.0),
-              "reported latency per rate: 82 at 48 kHz, 130 at 44.1 kHz (6AS6 HQ), every stage <= it",
+              "reported latency per rate: 83 at 48 kHz, 131 at 44.1 kHz, 82 at 96 kHz (6AS6 HQ), every stage <= it",
               fmt("12AX7 Eco pad at 48 kHz: %.0f samples", double(Engine::reported_latency_for(48000.0) -
                                                                    Engine::latency_for(mapvs::k12AX7, mapvs::kEco, 48000.0))));
     }
@@ -764,10 +780,13 @@ int main() {
         t.mode = dk6as6::Mode::T;
         t.bias_ma = 0.6;
         auto st = std::make_unique<dk6as6::Stage>();
-        const auto r = st->prepare(48000.0, dk6as6::STANDARD, t);
-        check(known && hi == mapvs::kTBiasCapMa && r == dk6as6::Status::unsupported_setting &&
-                  mapvs::bias6_effective(mapvs::kT, 0.6) == 0.5 && mapvs::bias6_effective(mapvs::kP1, 0.6) == 0.6,
-              "T cap 0.5 mA = the core's T envelope (the core refuses T 0.6 mA unless experimental)",
+        const auto r = st->prepare(48000.0, dk6as6::OS8, t);
+        t.bias_ma = 0.36;
+        const auto r36 = st->prepare(48000.0, dk6as6::OS8, t);
+        check(known && hi == mapvs::kTBiasCapMa && hi == 0.35 && r == dk6as6::Status::unsupported_setting &&
+                  r36 == dk6as6::Status::unsupported_setting && mapvs::bias6_effective(mapvs::kT, 0.6) == 0.35 &&
+                  mapvs::bias6_effective(mapvs::kT, 0.45) == 0.35 && mapvs::bias6_effective(mapvs::kP1, 0.6) == 0.6,
+              "T cap 0.35 mA (#113) = the core's T envelope (the core refuses T 0.36 / 0.6 mA unless experimental)",
               fmt("envelope %.2f-%.2f mA", lo, hi));
         check(!dk6as6::supported(dk6as6::Mode::P2, 0.45) && dk6as6::supported(dk6as6::Mode::P1, 0.6),
               "P2 is outside the supported envelope (experimental only); P1 covers the whole Bias range");

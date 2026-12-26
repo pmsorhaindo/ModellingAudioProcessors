@@ -261,15 +261,18 @@ jobs:
           name: aliasing-6as6-guard-results-${{ matrix.fs }}
           path: prototypes/fullstage/aliasing6as6_guard_${{ matrix.fs }}_results.json
 
-  # The C++ 6AS6 core's aliasing guard (#104, #98 per-tone convention): every supported setting (P1 0.1-0.6 mA, T
-  # 0.1-0.5 mA, grid current on) x standard / hq x 2 / 8 V at its full sweep's worst tone and 19037 Hz, full 1 s windows
-  # after the 1.25 s settle, against the shipped 12AX7 stage's budget for the same quality and drive and each tone's
-  # committed baseline (cpp/aliasing_6as6_baseline[_44100].json, 1.5 dB). One job per rate. To update intentionally:
-  # python -m cpp.aliasing_6as6 guard --fs N --update-baseline --reason "..."
+  # The C++ 6AS6 core's aliasing guard on the offered quality tiers (#113, Michael's decision of 25 Dec 2026; it
+  # replaces #104's dBc guard, cpp/aliasing_6as6.py, whose records stay): Eco 8x / Standard 16x / HQ 32x (k140) x every
+  # supported setting (P1 0.1-0.6 mA, T 0.1-0.35 mA, grid current on) x 2 / 8 V x post-filter off / 4k / 7k, each at
+  # the tone with the smallest margin in the committed sweep (cpp/inaudible_6as6.json), full 1 s windows after the
+  # 1.25 s settle. Bars (dk6as6/inaudible.py): Standard every product under the inaudibility criterion, HQ with
+  # >= 18.5 dB to spare, Eco only its baseline ratchet; every point within 1.5 dB of its committed margin
+  # (cpp/inaudible_6as6_baseline[_44100].json). The job name is unchanged (the ci gate and branch rules use it).
+  # To update intentionally: python -m cpp.inaudible_6as6 guard --fs N --update-baseline --reason "..."
   aliasing-6as6-cpp:
     name: aliasing (6as6 C++ core, ${{ matrix.fs }} Hz)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -286,20 +289,20 @@ jobs:
           cache-dependency-path: prototypes/fullstage/requirements.txt
       - name: Install requirements
         run: python -m pip install -r requirements.txt
-      - name: 6AS6 C++ aliasing guard (gate + per-tone baseline ratchet)
-        run: python -m cpp.aliasing_6as6 guard --fs ${{ matrix.fs }} --workers "$(nproc)" --json aliasing_6as6_cpp_${{ matrix.fs }}.json
-      # #135: the same gate and baselines on the fast valve law, run on the two-lane kernel (vector lane maths)
+      - name: 6AS6 C++ aliasing guard, quality tiers (criterion / HQ margin / Eco ratchet + baseline ratchet)
+        run: python -m cpp.inaudible_6as6 guard --fs ${{ matrix.fs }} --workers "$(nproc)" --json inaudible_6as6_cpp_${{ matrix.fs }}.json
+      # #135: the same bars and baselines on the fast valve law, run on the two-lane kernel (what the plugin runs)
       - name: 6AS6 C++ aliasing guard, fast maths on the two-lane kernel (#135)
         if: success() || failure()
-        run: python -m cpp.aliasing_6as6 guard --fs ${{ matrix.fs }} --workers "$(nproc)" --math fast --stereo --json aliasing_6as6_cpp_fast_stereo_${{ matrix.fs }}.json
+        run: python -m cpp.inaudible_6as6 guard --fs ${{ matrix.fs }} --workers "$(nproc)" --math fast --stereo --json inaudible_6as6_cpp_fast_stereo_${{ matrix.fs }}.json
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: aliasing-6as6-cpp-${{ matrix.fs }}
           path: |
-            prototypes/fullstage/aliasing_6as6_cpp_${{ matrix.fs }}.json
-            prototypes/fullstage/aliasing_6as6_cpp_fast_stereo_${{ matrix.fs }}.json
+            prototypes/fullstage/inaudible_6as6_cpp_${{ matrix.fs }}.json
+            prototypes/fullstage/inaudible_6as6_cpp_fast_stereo_${{ matrix.fs }}.json
           if-no-files-found: warn
 
   # Blocking lint (#87). Settings (line length 120, select E and F) are in ruff.toml at the repo root, shared with

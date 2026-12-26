@@ -41,7 +41,10 @@ from analysis import harmonics, thd, burst_shift, straddle_shift  # noqa: E402 -
 from dk.validate import aligned  # noqa: E402 -- after the sys.path setup
 from spice.run_refs import AMPS  # noqa: E402 -- after the sys.path setup
 from dk6as6 import pentode  # noqa: E402 -- after the sys.path setup
-from dk6as6.stage import Stage, supported, SUPPORTED_MA  # noqa: E402 -- after the sys.path setup
+from dk6as6.stage import Stage, SUPPORTED_MA_RECORDS  # noqa: E402 -- after the sys.path setup
+# grid.json is a #112 record: its envelope and tables keep the envelope it was made on (T to 0.5 mA,
+# stage.SUPPORTED_MA_RECORDS); the live envelope since #113 is stage.SUPPORTED_MA
+from dk6as6.stage import supported_record as supported  # noqa: E402 -- after the sys.path setup
 from dk6as6 import modes, validate as V  # noqa: E402 -- after the sys.path setup
 from spice6as6 import run_refs as R  # noqa: E402 -- after the sys.path setup
 
@@ -204,7 +207,7 @@ def envelope(workers=None):
         o = list(ex.map(_onset, onsets))
     for r in t + o:
         r["in_law"] = in_law(r)
-    return dict(tones=t, onsets=o, supported_ma=SUPPORTED_MA)
+    return dict(tones=t, onsets=o, supported_ma=SUPPORTED_MA_RECORDS)
 
 
 # --- burst and THD tables from the committed validation and references -------------------------------------------

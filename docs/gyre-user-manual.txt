@@ -47,7 +47,7 @@ QUICK START
 3. Starting configuration & presets
    Every new instance opens at the initial parameter configuration (code
    defaults, labelled "Init" in the #105 custom editor): 6AS6 DK, P1,
-   0.450 mA, Filter Off, Drive 1.00x, Output 1.00x, Quality Standard (8x),
+   0.450 mA, Filter Off, Drive 1.00x, Output 1.00x, Quality Standard,
    Bypass Off. There are currently no selectable factory presets in AU or
    VST 3 (a built-in preset bank is tracked in #144); start from these
    initial defaults, dial in one of the suggested starting points in the
@@ -99,11 +99,10 @@ Summary:
   -----------  -----  ----------------------------------------  -------------
   Drive        Both   0.00 - 8.00 x                             1.00x
   Output       Both   0.00 - 4.00 x                             1.00x
-  Quality      Both   Eco (4x; 6AS6 8x) / Standard (8x) /       Standard (8x)
-                      HQ (16x)
+  Quality      Both   Eco / Standard / HQ                       Standard
   Bypass       Both   Off (active) / On (bypassed)              Off
   Valve        Both   6AS6 DK / 12AX7 DK                        6AS6 DK
-  6AS6 Bias    6AS6   0.100 - 0.600 mA (T capped at 0.500 mA)   0.450 mA
+  6AS6 Bias    6AS6   0.100 - 0.600 mA (T capped at 0.350 mA)   0.450 mA
   Mode         6AS6   P1 / T / P2 (experimental)                P1
   Filter       6AS6   Off / 4k / 7k                             Off
   6AS6 Maths   6AS6   Fast / Exact (host parameter ID 9)        Fast
@@ -128,21 +127,39 @@ Shared controls (both paths):
     paths are not yet level-matched in v0.1: at small signals 6AS6 DK plays
     roughly 14-19 dB quieter than 12AX7 DK for the same Output setting.)
 
-  Quality (Eco / Standard 8x / HQ 16x, default Standard 8x)
-    Internal oversampling factor to reduce aliasing from nonlinear
-    distortion.
-    - On 6AS6 DK: Standard (8x) is the default. There is no 4x eco mode on
-      6AS6, so selecting Eco runs Standard (8x). HQ (16x) reduces aliasing
-      further on heavily driven high-frequency material at roughly twice the
-      CPU cost (in v0.1, stereo HQ can exceed a single Apple M1 core at
-      48 kHz in real time, so prefer Standard for realtime playback and HQ
-      for mono tracks or offline bounces).
+  Quality (Eco / Standard / HQ, default Standard)
+    Internal oversampling, to keep the aliasing from the valve's distortion
+    out of the audio band.
+    - On 6AS6 DK each setting is a target internal sample rate, so the
+      factor falls as your project's sample rate rises:
+
+        Quality    44.1/48 kHz  88.2/96 kHz  176.4/192 kHz
+        Eco        8x           4x           2x
+        Standard   16x          8x           4x
+        HQ         32x          16x          8x
+
+      Eco has the lowest CPU and is not held to the inaudibility target
+      (strongly driven high notes can leave audible aliasing). Standard (the
+      default) keeps every alias product inaudible for inputs below 20 kHz
+      across the supported P1 and T settings (as measured: see below). HQ
+      meets the same target with about 18.5 dB to spare (at least 18.46 dB
+      measured), at heavy CPU: a mixdown / render setting.
+      "Inaudible" is a stated, measured target, not a listening test: every
+      alias product below -100 dBFS and at least 10 dB under the threshold
+      of hearing, with a full-scale sine at 105 dB SPL (details in
+      prototypes/fullstage/dk6as6/RESULTS.md, "Quality tiers (#113)").
+      P2 (experimental) is not covered.
+      Where it was measured: at 44.1 and 48 kHz on every supported P1 / T
+      setting, at 2 and 8 V drive, in every Filter position, on 29 test tones
+      from 1 kHz up to 19.997 kHz. At 88.2, 96, 176.4 and 192 kHz only the two
+      hardest settings were spot-checked, on 7 tones. Other sample rates
+      carry no aliasing claim. In particular, an unusual rate below 48 kHz
+      other than 44.1 kHz (for example 44,101 Hz) can alias audibly even at
+      Standard (#214).
     - On 12AX7 DK: Eco runs 4x (with pre-warped valve capacitances), Standard
-      runs 8x, and HQ runs 16x.
-    Quality changes that alter the effective oversampling rate rebuild in the
-    background and transition with a brief 5 ms fade out / 5 ms fade in
-    without changing reported latency (switching between Eco and Standard on
-    6AS6 DK leaves the effective 8x rate unchanged and requires no rebuild).
+      runs 8x, and HQ runs 16x, at any sample rate.
+    Quality changes rebuild in the background and transition with a brief
+    5 ms fade out / 5 ms fade in without changing reported latency.
 
   Bypass (Off / On, default Off; shown as POWER in the #105 editor header)
     Click-free 10 ms crossfade between the processed signal and the dry input
@@ -183,9 +200,11 @@ Shared controls (both paths):
     ramp; rapid wide moves produce a natural low-frequency operating-point
     thump, as in a real valve stage.
     Triode (T) bias cap: in T mode, the effective cathode current is capped
-    at 0.500 mA (the top of T's validated envelope). Moving the host
-    parameter above 0.500 mA runs at 0.500 mA in T (marked "(T cap)" in the
-    #105 editor) and retains your setting if you switch back to P1.
+    at 0.350 mA (the top of T's supported envelope: above it, the
+    grid-current onset at heavy drive aliases audibly at Standard). Moving
+    the host parameter above 0.350 mA runs at 0.350 mA in T (marked
+    "(T cap)" in the #105 editor) and retains your setting if you switch back
+    to P1.
 
   Mode (P1 / T / P2 (experimental), default P1; "6AS6 Mode" in host lists,
         "Character" in the #105 editor's User view)
@@ -200,7 +219,7 @@ Shared controls (both paths):
       than P1 and predominantly even-order harmonics across low-to-moderate
       drive (at heavy drive near the top of its bias range, grid clipping
       brings odd harmonics up alongside even harmonics). Effective bias is
-      capped at 0.500 mA.
+      capped at 0.350 mA.
     - P2 (experimental): Experimental alternative pentode wiring producing
       much heavier distortion and strong second-harmonic / frequency-doubling
       overtones across the bias range once driven (not limited to low bias;
@@ -267,7 +286,7 @@ Switching between views:
 User view (default, 1000 x 600 at 100% zoom):
   Focused on fast musical dialing:
   - Main controls: Drive, Character (TRIODE / PENTODE for 6AS6 T / P1; P2 is
-    Dev-only), Bias (6AS6 Bias with the 0.500 mA T-cap zone marked, or
+    Dev-only), Bias (6AS6 Bias with the T-cap zone above 0.350 mA marked, or
     12AX7 Bias when Legacy 12AX7 is active), Filter (OFF / 7k / 4k), Output,
     and POWER (Bypass) in the top-right header.
   - Meters: An analog-style VU meter (display calibration 0 VU = -18 dBFS
@@ -324,7 +343,7 @@ Initial configuration (no factory presets yet):
 
   Init (initial parameter configuration) -- Every new instance of Gyre opens
   at these code defaults: Valve 6AS6 DK, Mode P1, 6AS6 Bias 0.450 mA, Filter
-  Off, Drive 1.00x, Output 1.00x, Quality Standard (8x), Bypass Off (inactive
+  Off, Drive 1.00x, Output 1.00x, Quality Standard, Bypass Off (inactive
   path: 12AX7 Bias 1.00 x Rk).
 
   In builds with the #105 custom editor, the top "< Init >" bar displays Init
@@ -334,7 +353,7 @@ Initial configuration (no factory presets yet):
   stores both valve paths), or dial in one of the suggested starting points
   below.
 
-Suggested starting points (all use Quality = Standard 8x):
+Suggested starting points (all use Quality = Standard):
   Dial any of these in from the initial defaults (and save them in your DAW's
   preset browser if you like):
 
@@ -344,9 +363,9 @@ Suggested starting points (all use Quality = Standard 8x):
      Initial pentode defaults; raise Drive to taste.
 
   2. Warm Triode Glue
-     Valve: 6AS6 DK | Mode: T | Bias: 0.450 mA | Filter: 7k
+     Valve: 6AS6 DK | Mode: T | Bias: 0.350 mA | Filter: 7k
      Drive: 2.00x | Output: 1.20x
-     Even-harmonic triode warmth with softened highs (T <= 0.500 mA).
+     Even-harmonic triode warmth with softened highs (T <= 0.350 mA).
 
   3. Pentode Crunch
      Valve: 6AS6 DK | Mode: P1 | Bias: 0.300 mA | Filter: Off
@@ -376,13 +395,14 @@ Suggested starting points (all use Quality = Standard 8x):
 GOOD TO KNOW (v0.1 LIMITS)
 --------------------------
 
-- Constant latency: Gyre reports 130 samples at 44.1 kHz (~2.95 ms) and 82
-  samples at 48 kHz (~1.71 ms) and other rates, regardless of active Valve or
-  Quality, so switching never invalidates host delay compensation.
-- CPU headroom: 6AS6 DK at Standard (8x) is tuned for realtime stereo use.
-  On an Apple M1 at 48 kHz, stereo HQ (16x) can exceed a 64-sample callback;
-  use Standard while tracking/mixing and HQ for mono tracks or offline
-  renders.
+- Constant latency: Gyre reports 131 samples at 44.1 kHz (~2.97 ms), 83
+  samples at 48 kHz (~1.73 ms) and 82 samples at 96 kHz, regardless of active
+  Valve or Quality, so switching never invalidates host delay compensation.
+- CPU headroom: on 6AS6 DK at 48 kHz on an Apple M1, stereo, 64-sample
+  buffer, Fast maths, one instance took about 27 % of the buffer's time at
+  Eco, 55 % at Standard and 109 % at HQ (measured 26 Dec 2026). HQ therefore
+  cannot keep up in real time on that machine: use it for offline renders /
+  bounces. A larger buffer does not change the per-second cost.
 - Sample rates: Model validation against circuit references is centred on
   48 kHz (plus 44.1 kHz aliasing and T-mode checks). Other host sample rates
   run cleanly but are not yet fully reference-validated.

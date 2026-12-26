@@ -12,6 +12,26 @@ Standard. At HQ its median already exceeded the period in steady state, before a
 Those figures come from a heavily loaded run (22 Dec, below). The idle rerun of 26 Dec (#194, next) puts the engine's
 own cost at full clock at **26% (Fast) and 40% (Exact) of the period at Standard, and 52% and 81–82% at HQ**.
 
+### The #113 quality tiers, 26 Dec 2026
+
+Since #113 the 6AS6 qualities are target internal rates: at 48 kHz Eco runs 8×, Standard 16× and HQ 32× (so the
+"Standard" and "HQ" of the two runs below are today's Eco and Standard). `plugin/build/bin/Release/map_switch_cpu
+--quality 0|1|2` (Fast, stereo, 48 kHz, block 64, unpaced: the method the #194 rerun found comparable), the #113 branch
+at `dbea38e`, the same MacBook Air (MacBookAir10,1, Apple M1), macOS 15.6.1, Apple clang 17.0.0 (clang-1700.6.3.2),
+CMake Release, no thermal or performance warning recorded (`pmset -g therm`). Not idle: one-minute load 4.0–4.4 on 8
+cores (other sessions' work), clock 3.03–3.11 GHz, every cycle on P-cores. Steady state ("before"), Drive 1 and 8:
+
+| tier (48 kHz) | factor | CPU per call, median | of the 1.333 ms period | over the period | Mcycles / Minstr per call |
+|---|---:|---:|---:|---:|---:|
+| Eco | 8× | 0.356–0.358 ms | 27% | 0 / 150 | 1.106–1.110 / 3.617–3.618 |
+| Standard | 16× | 0.728–0.729 ms | 55% | 0 / 150 | 2.259–2.264 / 7.196–7.209 |
+| HQ | 32× | 1.447–1.450 ms | 109% | 150 / 150 | 4.431–4.492 / 14.130–14.317 |
+
+With a P1 ↔ T switch and a bias ramp the medians are 33%, 66–67% and 123–131%. Eco and Standard reproduce the #194
+idle rerun's 8× and 16× (26% and 52%) to within 3 points. **HQ (32×) does not fit a 64-sample callback on this M1**:
+every steady-state call ran over the period. It is a render tier (Michael's decision 4 on #113), and its cost is
+2.0× Standard's in cycles per call.
+
 ### Idle rerun, 26 Dec 2026 (#194)
 
 **Conditions.** Same MacBook Air (MacBookAir10,1, Apple M1, 8 cores, 16 GiB), macOS 15.6.1, Apple clang 17.0.0

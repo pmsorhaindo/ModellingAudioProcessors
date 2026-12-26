@@ -45,12 +45,13 @@ Testing is in Ableton Live only; other hosts are out of scope for now (#182, clo
   blocking, recovery and THD checks also at 44.1 kHz (#131, `dk6as6/results_grid_bounds_T_44100.json`); and its C++
   tests prepare and process at the same six rates. What is still untested is under "Not done".
 - **Aliasing guards.** Blocking CI jobs with a per-tone baseline ratchet: the 12AX7 stage at 48 and 44.1 kHz,
-  against a pass criterion set from a 64× ground truth, and the 6AS6 stage, Python and C++, at 48 and 44.1 kHz.
+  against a pass criterion set from a 64× ground truth, and the 6AS6 stage, Python and C++, at 48 and 44.1 kHz. The
+  C++ 6AS6 guard checks the offered quality tiers against #113's inaudibility criterion (below).
 - **6AS6 model** (`prototypes/fullstage/dk6as6/RESULTS.md`). A datasheet fit that covers the low-current region
   (`prototypes/fit6as6/README.md`), and a Python DK stage with the circuit values inferred in #102 (HT 200 V, Ra 270k,
   unbypassed cathode set by a target current over 0.1–0.6 mA), the T / P1 / P2 Distortion-switch wirings of #111
   (inferred), the post-distortion low-pass (#103), a borrowed, unvalidated g1 grid-current law (#112) and the k140
-  resampler (#134). Its supported envelope, P1 at 0.1–0.6 mA and T at 0.1–0.5 mA with grid current, passes the 12AX7
+  resampler (#134). Its supported envelope, P1 at 0.1–0.6 mA and T at 0.1–0.35 mA with grid current (0.5 mA before #113), passes the 12AX7
   stage's criteria against same-model ngspice references at 48 kHz (T also at 44.1 kHz for burst, blocking,
   recovery and THD, nominal grid law and the #131 bounds). P2 is experimental only: a voiced mode, not
   sourced (#123, PR #179; #178).
@@ -61,12 +62,15 @@ Testing is in Ableton Live only; other hosts are out of scope for now (#182, clo
   (#164, PR #192). The channels share the bias update and keep separate signal histories.
 - **6AS6 CPU** ([live stereo measurements](prototypes/fullstage/cpp/RESULTS-cpu-6as6.md#live-stereo-in-gyre-164),
   Apple M1, 48 kHz, 64 frames). In the paced run, median steady-state CPU with Fast used 33–35% of the callback
-  at Standard 8× and 70% at HQ 16×. Exact used 54% and 109% respectively, exceeding the budget at HQ.
+  at 8× (Standard before #113, Eco since) and 70% at 16× (HQ before, Standard since). Exact used 54% and 109%
+  respectively, exceeding the budget at 16×.
   The [earlier quiet-window measurements](prototypes/fullstage/cpp/m1_timing/README.md) cover two mono stages (#143).
 - **Plugin** ([plugin guide](plugin/README.md), #22). The AU v2 and VST 3 builds of Gyre (#116) offer the
   6AS6 and stereo 12AX7 stages (#114). A new instance opens on 6AS6 at Standard, P1 0.45 mA, filter off
   (#143, PR #162), with Fast maths. Both paths share Drive, Output, Quality, Bypass and Valve. The 12AX7 has
-  its own Bias control. The 6AS6 has Bias (T capped at 0.5 mA), Mode (P2 experimental only), Filter and
+  its own Bias control. On the 6AS6, Quality is a target internal rate (#113): Eco 8×, Standard 16×, HQ 32× at
+  44.1 / 48 kHz, halved per doubling of the host rate. The 6AS6 has Bias (T capped at 0.35 mA), Mode (P2
+  experimental only), Filter and
   **6AS6 Maths** (ID 9). Hosts can automate and save Fast (vector maths) or Exact (per-lane libm) without
   resetting the running stage. Older presets without the parameter load Fast. 6AS6 Bias and Mode change live,
   sample-aligned (#115). A 6AS6 instance that a host changes from mono to stereo without re-activating resets the
@@ -92,13 +96,14 @@ Testing is in Ableton Live only; other hosts are out of scope for now (#182, clo
 **Not done** (see the issues)
 - **Open v0.1 issues:** the tag-triggered public pre-release ([#141][i141]), user-view presets ([#144][i144]), the
   12AX7-only fallback build ([#145][i145]), the graphics and design track ([#105][i105]) and the 6AS6 aliasing
-  decision ([#113][i113]).
-- **Open v0.1 pull requests** (drafts, not merged): the v0.1 WebView editor, [PR #149][p149] (#105); and the aliasing
-  rework, [PR #146][p146] (#113: standard 16×, hq 32×, a lower T cap proposed), which waits on Michael's decision.
-- **Aliasing at the default.** The default 6AS6 setting at Standard misses #113's inaudibility criterion at 8 V drive,
-  by 18.7 dB at 48 kHz and 12.7 dB at 44.1 kHz; HQ meets it for inputs below 20 kHz. Michael chose Standard for CPU
-  (27 Nov 2026, `plugin/README.md`, "Default Quality and CPU"). Inputs between 20 kHz and Nyquist image into the
-  audio band on both stages (#147).
+  decision ([#113][i113]; Michael settled it on 25 Dec 2026, and the quality tiers, the 0.35 mA T cap and the tier
+  guard implement it).
+- **Open v0.1 pull requests** (drafts, not merged): the v0.1 WebView editor, [PR #149][p149] (#105).
+- **Aliasing.** On the 6AS6 path, at 44.1 and 48 kHz (88.2–192 kHz spot-checked; no claim at other rates, #214),
+  Standard (the default) meets #113's inaudibility criterion over the supported envelope for inputs below 20 kHz, HQ
+  meets it with ≥ +18.46 dB to spare, and Eco does not (it is held to a measured-baseline
+  ratchet); `prototypes/fullstage/dk6as6/RESULTS.md`, "Quality tiers (#113)". Inputs between 20 kHz and Nyquist image
+  into the audio band on both stages (#147).
 - **Level.** The host full scale ↔ stage volts mapping is provisional, and at the same Output the 6AS6 path plays
   about 14–19 dB quieter than the 12AX7 path at small signals (#181; draft PR #188 is open, not merged).
 - **Sample rates still untested:** the 6AS6 stage against ngspice at any rate but 48 kHz, apart from the T-mode
@@ -128,7 +133,6 @@ only (`plugin/README.md`).
 [i141]: https://github.com/pmsorhaindo/ModellingAudioProcessors/issues/141
 [i144]: https://github.com/pmsorhaindo/ModellingAudioProcessors/issues/144
 [i145]: https://github.com/pmsorhaindo/ModellingAudioProcessors/issues/145
-[p146]: https://github.com/pmsorhaindo/ModellingAudioProcessors/pull/146
 [p149]: https://github.com/pmsorhaindo/ModellingAudioProcessors/pull/149
 
 ## Rules

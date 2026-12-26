@@ -8,9 +8,13 @@ latency, the resampler and iteration_stats()):
                   cathode_resistor() solves the Rk that gives this current at the DC operating point, and Rk is then
                   a fixed resistor for the run (Stage.rk; live bias changes are #115). The panel knob maps to it by
                   knob_bias() (#110); bias_point() reports Rk, Vk, Ip, Ig2 and Ik for a setting (a bias meter).
-  quality       : QUALITY key, or an (os, prewarp_hz) pair for experiments. Validated here: "standard" = 8x (the
-                  12AX7 stage's default) and "hq" = 16x. No eco setting yet: the 12AX7's PREWARP_HZ was derived for
-                  its circuit, and a 6AS6 one would need its own minimax derivation and validation.
+  quality       : QUALITY key, or an (os, prewarp_hz) pair (tier_quality() gives one for an offered tier).
+                  QUALITY's keys are the RECORD names of the pre-#113 qualities, "standard" = 8x and "hq" = 16x: every
+                  committed record and test made before #113 uses them, so they keep that meaning. The OFFERED
+                  qualities since #113 (Michael, 25 Dec 2026) are TIER_OS's target internal rates: Eco 8x, Standard
+                  16x, HQ 32x at 44.1 / 48 kHz, scaled down at higher host rates (tier_os; the C++ core's
+                  dk6as6::tier_os, which the plugin runs). No pre-warp: the 12AX7's PREWARP_HZ was derived for its
+                  circuit.
   filt          : resampler, "fir" (default) or "iir" (dk/resample.py)
   fir           : the FIR design (filt "fir"): "k140" (default; #134, Michael's decision on PR #133: #113's
                   k140, the C++ core's DEFAULT_FIR, K140 below) or "shipped" (dk/resample.py's FIR_FIRST / FIR_LATER,
@@ -43,7 +47,39 @@ from . import circuit
 from .solver import solve, solve_grid, solve_grid_restarts
 from .pentode import DUAL_CONTROL, HARDNESS, GRID_SHAPE, grid as grid_law
 
-QUALITY = {"hq": (16, None), "standard": (8, None)}   # (os, prewarp_hz)
+QUALITY = {"hq": (16, None), "standard": (8, None)}   # (os, prewarp_hz): the pre-#113 record names (module docstring)
+# The offered tiers (#113, Michael's decision of 25 Dec 2026): target internal rates TIER_OS[tier] x TIER_BASE_FS, so
+# the factor halves as the host rate doubles. Eco is held to a measured-baseline ratchet, Standard to the inaudibility
+# criterion (dk6as6/inaudible.py) for inputs below 20 kHz, HQ to the criterion with HQ_MARGIN_DB to spare
+# (cpp/inaudible_6as6.py, dk6as6/RESULTS.md "Quality tiers (#113)"). cpp/dk6as6_core.h TIER_OS_48K / tier_os mirror it.
+TIERS = ("eco", "standard", "hq")
+TIER_OS = {"eco": 8, "standard": 16, "hq": 32}       # at 44.1 / 48 kHz
+TIER_BASE_FS = 48000.0
+MAX_OS = 32                                         # cpp/dk_core.h MAX_OS (#113)
+HQ_MARGIN_DB = 18.5                                 # HQ's required criterion margin (#113, decision 4)
+# The decision states it to one decimal, from PR #146's record of HQ's tightest point, which reads +18.46 dB (44.1 kHz,
+# P1 0.1 mA, 8 V, filter 4k, 19997 Hz: the k140 resampler's floor at 4106 Hz, the same at 16x). The guard holds HQ to
+# that figure at its stated precision: margin >= HQ_BAR_DB (dk6as6/RESULTS.md, "Quality tiers (#113)").
+HQ_MARGIN_PRECISION_DB = 0.05
+HQ_BAR_DB = HQ_MARGIN_DB - HQ_MARGIN_PRECISION_DB
+
+
+def tier_os(tier, fs):
+    """The factor of an offered tier at host rate fs: the power of two nearest TIER_OS[tier] x 48 kHz / fs in log2
+    (fs * os within a factor sqrt 2 of the target), in [2, MAX_OS]; dk6as6::tier_os, the same arithmetic."""
+    if not (np.isfinite(fs) and fs > 0):
+        raise ValueError(f"fs must be finite and positive, got {fs!r}")
+    target, os_ = TIER_OS[tier] * TIER_BASE_FS, 2
+    while os_ < MAX_OS and fs * os_ * 1.4142135623730951 < target:
+        os_ *= 2
+    return os_
+
+
+def tier_quality(tier, fs):
+    """Stage's quality= for an offered tier at host rate fs: (tier_os(tier, fs), None)."""
+    return (tier_os(tier, fs), None)
+
+
 # #113's k140 half-band FIR design (dk6as6/resampler_study.py CANDIDATES["k140"], which derives it: Kaiser's beta for a
 # 140 dB stopband, 0.1102 (140 - 8.7) = 14.47, and per stage the shortest 4m + 3 length with >= 140 dB over its
 # folding band and <= 0.005 dB ripple): ((first-stage taps, beta), (later taps, beta)) per host rate. Derived for 48 and
@@ -79,22 +115,32 @@ NEWTON = dict(max_it=MAX_IT, tol_v=TOL_V, tol_f=TOL_F)
 #   aliasing     within the shipped 12AX7 stage's budget for the same setting (aliasing.QUALITY_GATE_DBC).
 # P1 holds all three over the whole documented 0.1-0.6 mA, with or without grid current. T without grid current only to
 # 0.3 mA (at 0.35 mA an 8 V step onset at 100 Hz takes g1 to +0.30 V; its top end lies between the passing 0.25 and
-# 0.35 mA references); with it to 0.5 mA (dk6as6/RESULTS.md, "Grid current (#112)"). P2 nowhere yet: Michael decided
+# 0.35 mA references); with it to 0.35 mA since #113 (Michael, 25 Dec 2026). With grid current T holds the law and the
+# references to 0.5 mA (dk6as6/RESULTS.md, "Grid current (#112)"), but above 0.35 mA the offered Standard (16x) fails
+# the inaudibility criterion at 8 V, the bar that replaced the dBc gate below for this path (dk6as6/RESULTS.md,
+# "Quality tiers (#113)"); 0.35-0.5 mA runs as experimental. Records made before #113 flag T to 0.5 mA as supported
+# (their own supported fields); the live envelope is this one. P2 nowhere yet: Michael decided
 # (#178) that P2 is a voiced mode on the #55 fit, a modelling choice, since the tested g3 refits do not settle it
 # (#123); its support waits on the aliasing gate (#113 / PR #146). On the default k140 resampler it meets the dBc gate,
 # not on the shipped FIR, and not #146's proposed audibility criterion at 8 V (dk6as6/RESULTS.md, #123).
 # Outside the derivation's stimulus class the runtime guard (Stage.out_of_law, OutOfLawWarning) still counts every
 # internal sample outside the law in force (Stage.process_internal).
 SUPPORTED_MA_NO_GRID = {"P1": (0.1, 0.6), "T": (0.1, 0.3)}
-SUPPORTED_MA = {"P1": (0.1, 0.6), "T": (0.1, 0.5)}
+SUPPORTED_MA = {"P1": (0.1, 0.6), "T": (0.1, 0.35)}
+# The envelope (with grid current) that every record made before #113 was assessed and flagged against: T to 0.5 mA.
+# Record-consistency checks of those records (their own `supported` fields, the dBc gate they were held to) use
+# supported_record(); everything live (Stage, the C++ core, the plugin) uses SUPPORTED_MA.
+SUPPORTED_MA_RECORDS = {"P1": (0.1, 0.6), "T": (0.1, 0.5)}
 WHY_UNSUPPORTED = {      # with grid current (the default); without it, WHY_UNSUPPORTED_NO_GRID
-    "T": "above 0.5 mA g1 rests within ~1.3 V of the cathode and a 2 V drive's grid-current onset aliases above the "
-         "quality gate (aliasing.QUALITY_GATE_DBC) at 8x",
+    "T": "above 0.35 mA an 8 V drive's grid-current onset folds alias products over the inaudibility criterion at "
+         "Standard 16x (#113, Michael's cap of 25 Dec 2026; above 0.5 mA it is also over the 8x dBc gate)",
     "P2": "P2 (g3 to ground) is a voiced mode, a modelling choice on the #55 fit (#178), and its support waits on "
           "the aliasing decision (#113 / #146)",
 }
-__all__ = ["Stage", "QUALITY", "K140", "FIRS", "FIR", "fir_design",
-           "BIAS_MA", "BIAS_RANGE_MA", "KNOB", "SUPPORTED_MA", "SUPPORTED_MA_NO_GRID", "envelope",
+__all__ = ["Stage", "QUALITY", "TIERS", "TIER_OS", "tier_os", "tier_quality", "HQ_MARGIN_DB", "HQ_BAR_DB", "K140",
+           "FIRS", "FIR", "fir_design",
+           "BIAS_MA", "BIAS_RANGE_MA", "KNOB", "SUPPORTED_MA", "SUPPORTED_MA_NO_GRID", "SUPPORTED_MA_RECORDS",
+           "supported_record", "envelope",
            "knob_bias", "bias_knob",
            "bias_point", "cathode_resistor", "operating_point", "supported", "OperatingPointError",
            "NonConvergenceWarning", "UnsupportedSettingError", "ExperimentalWarning", "OutOfLawWarning"]
@@ -128,6 +174,14 @@ def envelope(grid_hardness=HARDNESS, grid_shape=GRID_SHAPE):
 def supported(mode, bias_ma, grid_hardness=HARDNESS, grid_shape=GRID_SHAPE):
     """True if `bias_ma` mA in `mode` is inside envelope(grid_hardness, grid_shape) (to 1e-9 mA)."""
     lo, hi = envelope(grid_hardness, grid_shape).get(mode, (np.inf, -np.inf))
+    return lo - 1e-9 <= bias_ma <= hi + 1e-9
+
+
+def supported_record(mode, bias_ma, grid_hardness=HARDNESS):
+    """supported() as the records made before #113 flag it (SUPPORTED_MA_RECORDS with the default grid current; the
+    no-grid envelope is unchanged). For checking those records, never for building a stage."""
+    env = {HARDNESS: SUPPORTED_MA_RECORDS, 0.0: SUPPORTED_MA_NO_GRID}.get(grid_hardness, {})
+    lo, hi = env.get(mode, (np.inf, -np.inf))
     return lo - 1e-9 <= bias_ma <= hi + 1e-9
 
 

@@ -55,20 +55,27 @@ inline constexpr Range kDriveRange{0.0, 8.0, 1.0};
 inline constexpr Range kBiasRange{0.5, 2.0, 1.0};
 inline constexpr Range kOutputRange{0.0, 4.0, 1.0};
 inline constexpr Range kBias6Range{0.1, 0.6, 0.45};
-/* T mode's supported bias ends at 0.5 mA with the default grid current (dk6as6_core.h envelope(), PR #128), and
- * Michael's v0.1 slice (#114, 22 Nov 2026) caps it there: in T the plugin never builds a bias above this. */
-inline constexpr double kTBiasCapMa = 0.5;
+/* T mode's supported bias ends at 0.35 mA with the default grid current (dk6as6_core.h envelope()): Michael's cap on
+ * #113 (25 Dec 2026; it was 0.5 mA, #114). Above it Standard fails the inaudibility criterion at 8 V. In T the plugin
+ * never builds a bias above this. */
+inline constexpr double kTBiasCapMa = 0.35;
 
+/* Quality, per valve:
+ *   12AX7  Eco 4x (pre-warped), Standard 8x, HQ 16x at any host rate (dkcore::ECO / STANDARD / HQ; unchanged).
+ *   6AS6   #113 (Michael, 25 Dec 2026): target internal rates, Eco 8x, Standard 16x, HQ 32x at 44.1 / 48 kHz, halved
+ *          per doubling of the host rate (88.2 / 96 kHz: 4x / 8x / 16x; 176.4 / 192 kHz: 2x / 4x / 8x), always with
+ *          the k140 resampler (dk6as6::tier_os). Standard meets the inaudibility criterion for inputs below 20 kHz
+ *          over the supported envelope, HQ meets it by >= 18.5 dB, and Eco is held only to its measured baseline
+ *          (prototypes/fullstage/dk6as6/RESULTS.md, "Quality tiers (#113)").
+ * The index of a saved state keeps its name: a pre-#113 6AS6 session on Eco ran Standard 8x and now runs Eco 8x (the
+ * same factor); Standard and HQ run at twice their old factor.
+ * The shipping default, with kValveDefault below: Standard (Michael's decision on #143, 27 Nov 2026), now 16x on the
+ * 6AS6 path. Measured CPU before #113 (M1, quiet window, 1 Dec 2026; prototypes/fullstage/cpp/m1_timing/README.md):
+ * stereo 8x at 48 kHz took 55-68 % of a core and stereo 16x 109-119 %, over a 64-sample callback at the median
+ * (p50 106-115 %). 32x (HQ) is about twice 16x: a render tier, not for live use on that machine. */
 enum Quality : int { kEco = 0, kStandard = 1, kHQ = 2, kNumQualities = 3 };
-/* The shipping default, with kValveDefault below: 6AS6 at Standard (8x). Michael's decision on #143 (27 Nov 2026),
- * knowingly trading the #113 inaudibility criterion for CPU. At the default setting, for inputs below 20 kHz,
- * Standard misses it at 8 V by 18.7 / 12.7 dB (48 / 44.1 kHz) and HQ meets it. On an M1 (quiet-window run, 1 Dec 2026,
- * near-quiet: load 2.6-3.9), stereo Standard at 48 kHz takes 55-68 % of a core, with block p50 / p99 at
- * 53-68 / 75-91 % of a 64-sample callback (the slowest blocks exceed it). Stereo HQ takes 109-119 % and overruns it
- * at the median (p50 106-115 %). Record: prototypes/fullstage/cpp/m1_timing/README.md. */
 inline constexpr int kQualityDefault = kStandard;
-// The 6AS6 stage has no eco (dk6as6_core.h: "eco is not a 6AS6 setting"): on that path Eco runs Standard 8x.
-inline constexpr const char* kQualityNames[kNumQualities] = {"Eco (4x; 6AS6 8x)", "Standard (8x)", "HQ (16x)"};
+inline constexpr const char* kQualityNames[kNumQualities] = {"Eco", "Standard", "HQ"};
 
 /* Valve: list order is the parameter's value order (index 0 = 6AS6). A new instance starts on the 6AS6 path, Gyre's
  * v1 stage. A saved state from before #114 has no Valve value and was the 12AX7 plugin, so it loads on the 12AX7
@@ -133,8 +140,6 @@ inline double bias6_effective(int mode, double ma) {
     const double b = clamp_range(kBias6Range, ma);
     return mode == kT && b > kTBiasCapMa ? kTBiasCapMa : b;
 }
-// 6AS6 quality: no eco there (Eco runs Standard)
-inline int quality_6as6(int q) { return clamp_quality(q) == kHQ ? kHQ : kStandard; }
 
 /* Plain (host) values: the AU's parameter values, and what the VST 3 normalized values map to. sanitize_plain() puts
  * any value, including NaN / inf and out-of-range values from a saved preset or a host, on a valid one. */

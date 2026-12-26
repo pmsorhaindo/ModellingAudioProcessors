@@ -16,7 +16,7 @@
  *      its upsampler. It is compared with the same ramp applied per internal sample after the upsampler (the
  *      alternative the issue raises); the difference, in dB re the output, bounds any aliasing the base-rate ramp adds.
  *   4. No allocation in process() throughout.
- *   5. The 6AS6 path (#115), the same method: fast full-range Bias moves (P1 0.1 <-> 0.6 mA, T 0.1 <-> 0.5 mA) against
+ *   5. The 6AS6 path (#115), the same method: fast full-range Bias moves (P1 0.1 <-> 0.6 mA, T 0.1 <-> 0.35 mA) against
  *      the continuous reference of cpp/live_ref_6as6.h (an exact pack at every internal sample), #73's limits; the
  *      one-voice Mode switch against the ideal crossfade of the two modes each run continuously from the start, beside
  *      a hard switch, with the switch's own loosened sine limit (Michael, PR #161, 1 Dec 2026); Drive / Output moves as
@@ -45,7 +45,7 @@ void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
 
 using Vec = std::vector<double>;
-static const double FS = 48000.0;
+static constexpr double FS = 48000.0;
 static const int RAMP = 960;                         // 20 ms at 48 kHz: the engine's kRampSeconds
 static const std::size_t N0 = 5120;                  // the move: a multiple of 16, 64, 256 and 512
 static const std::size_t NS = 14400;                 // 0.3 s
@@ -355,11 +355,13 @@ static Params6 step6_at_n0(std::size_t i, const Params6& a, const Params6& b) { 
 static void set6(mapvs::Engine& e, const Params6& p) {
     e.set_drive(p.drive); e.set_bias6(p.bias6); e.set_output(p.output); e.set_mode6(p.mode); e.set_filter6(p.filter);
 }
-// the engine on the 6AS6 path, standard, at host blocks of `block`; as run_engine (the pad dropped)
+// the engine on the 6AS6 path, at Eco (8x at 48 kHz since #113: the factor every 6AS6 reference and limit here was
+// made at, dk6as6::OS8, RESULTS-smoothing-6as6.md), at host blocks of `block`; as run_engine (the pad dropped)
+static_assert(dk6as6::tier_os(dk6as6::Tier::eco, FS) == dk6as6::OS8.os, "the 6AS6 references run the engine's Eco");
 static void run_engine6(mapvs::Engine& e, const Signal& x, const Params6& a, const Params6& b, Curve6 curve,
                         std::size_t block, Vec& oL, Vec& oR) {
     e.set_valve(mapvs::k6AS6);
-    e.set_quality(mapvs::kStandard);
+    e.set_quality(mapvs::kEco);
     e.set_bypass(false);
     set6(e, a);
     e.prepare(FS);
@@ -396,7 +398,7 @@ static Vec to_fs(const Vec& y, double output) {      // stage volts -> the engin
 static Vec core6(const std::vector<float>& xf, const Params6& p) {
     auto s = std::make_unique<dk6as6::Stage>();
     const double b = mapvs::bias6_effective(p.mode, p.bias6);
-    s->prepare(FS, dk6as6::STANDARD, dk6as6::liveref::settings_of(mode6(p.mode), b, lpf6(p.filter)));
+    s->prepare(FS, dk6as6::OS8, dk6as6::liveref::settings_of(mode6(p.mode), b, lpf6(p.filter)));
     const Vec x = volts_in(xf, p.drive);
     Vec y(x.size());
     s->process(x.data(), y.data(), x.size());
@@ -424,7 +426,7 @@ static void test_6as6_moves(mapvs::Engine& e) {
         {"6AS6 Drive up", dlo, dhi},  {"6AS6 Drive down", dhi, dlo},  {"6AS6 Output up", olo, ohi},
         {"6AS6 Output down", ohi, olo}, {"6AS6 P1 Bias 0.1 -> 0.6 mA", p1lo, p1hi}, {"6AS6 P1 Bias 0.6 -> 0.1 mA", p1hi, p1lo},
         {"6AS6 P1 Bias 0.1 -> 0.6 mA, Drive 8", d8lo, d8hi}, {"6AS6 P1 Bias 0.6 -> 0.1 mA, Drive 8", d8hi, d8lo},
-        {"6AS6 T Bias 0.1 -> 0.5 mA", tlo, thi},  {"6AS6 T Bias 0.5 -> 0.1 mA", thi, tlo},
+        {"6AS6 T Bias 0.1 -> 0.35 mA", tlo, thi},  {"6AS6 T Bias 0.35 -> 0.1 mA", thi, tlo},
     };
     const int ramp = int(std::nearbyint(dk6as6::LIVE_RAMP_S * FS));
     double worst_gain = 0.0, worst_sil = 0.0, worst_sine = 0.0, red_min = 1e300;
@@ -436,7 +438,7 @@ static void test_6as6_moves(mapvs::Engine& e) {
             Vec yl, yr, rl, rr, bl, br;
             run_engine6(e, x, m.a, m.b, step6_at_n0, 64, yl, yr);
             if (bias) {
-                const dkcore::Quality q = dk6as6::STANDARD;
+                const dkcore::Quality q = dk6as6::OS8;
                 const auto md = mode6(m.a.mode);
                 const Vec xl = volts_in(x.L, m.a.drive), xr = volts_in(x.R, m.a.drive);
                 rl = to_fs(dk6as6::liveref::bias_reference(FS, q, md, xl, m.a.bias6, m.b.bias6, N0, ramp, false), m.a.output);
@@ -448,7 +450,7 @@ static void test_6as6_moves(mapvs::Engine& e) {
                 for (int len : {RAMP, 1}) {
                     auto run_ch = [&](const std::vector<float>& xf) {
                         auto s = std::make_unique<dk6as6::Stage>();
-                        s->prepare(FS, dk6as6::STANDARD, dk6as6::liveref::settings_of(dk6as6::Mode::P1, m.a.bias6));
+                        s->prepare(FS, dk6as6::OS8, dk6as6::liveref::settings_of(dk6as6::Mode::P1, m.a.bias6));
                         Vec v(NS), y(NS);
                         for (std::size_t i = 0; i < NS; ++i)
                             v[i] = double(xf[i]) * ramp_at(i, m.a.drive, m.b.drive, len) * mapvs::kVoltsPerFullScale;
@@ -593,7 +595,7 @@ static void test_6as6_block_sizes(mapvs::Engine& e) {
     const Signal x = sines(0.5);
     Params6 a, b;
     a.bias6 = 0.2;
-    b.drive = 6.0; b.bias6 = 0.6; b.output = 0.5; b.mode = mapvs::kT; b.filter = mapvs::kFilter7k;   // T caps 0.6 at 0.5
+    b.drive = 6.0; b.bias6 = 0.6; b.output = 0.5; b.mode = mapvs::kT; b.filter = mapvs::kFilter7k;   // T caps 0.6 at 0.35
     Vec l[3], r[3];
     const std::size_t blocks[3] = {16, 64, 512};
     for (int k = 0; k < 3; ++k) run_engine6(e, x, a, b, step6_at_n0, blocks[k], l[k], r[k]);
@@ -616,7 +618,7 @@ static void test_6as6_block_sizes(mapvs::Engine& e) {
 
 // the 6AS6 path's Drive ramp vs the same ramp per internal sample after the upsampler (left channel, P1 0.45 mA)
 static Vec drive_internal6(const std::vector<float>& xf, double d0, double d1, int len) {
-    const dkcore::Quality q = dk6as6::STANDARD;
+    const dkcore::Quality q = dk6as6::OS8;
     auto s = std::make_unique<dk6as6::Stage>();
     s->prepare(FS, q, dk6as6::liveref::settings_of(dk6as6::Mode::P1, 0.45));
     dk6as6::Stage::Resampler r;

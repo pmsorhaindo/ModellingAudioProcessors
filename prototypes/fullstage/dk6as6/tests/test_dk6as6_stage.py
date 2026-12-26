@@ -17,7 +17,8 @@ import json
 import warnings
 from dk6as6.stage import (Stage, QUALITY, BIAS_MA, cathode_resistor, operating_point, OperatingPointError, knob_bias,
                            bias_knob, bias_point, SUPPORTED_MA, SUPPORTED_MA_NO_GRID, envelope, supported,
-                           UnsupportedSettingError, ExperimentalWarning)
+                           UnsupportedSettingError, ExperimentalWarning, TIERS, TIER_OS, tier_os, tier_quality,
+                           HQ_MARGIN_DB, supported_record)
 from dk6as6.pentode import HARDNESS
 from dk.validate import aligned
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -131,10 +132,13 @@ def test_unsupported_settings_need_an_explicit_opt_in(mode, bias, hardness):
 
 
 def test_supported_envelope():
-    """With the default grid current (#112) P1 is supported over the documented 0.1-0.6 mA and T to 0.5 mA (above, its
-    2 V aliasing fails the gate); without it (hardness 0, the #111 stage) T only to 0.3 mA; P2 and other hardnesses
-    nowhere."""
-    assert SUPPORTED_MA == {"P1": (0.1, 0.6), "T": (0.1, 0.5)} and "P2" not in SUPPORTED_MA
+    """With the default grid current (#112) P1 is supported over the documented 0.1-0.6 mA and T to 0.35 mA (#113,
+    Michael's cap: above it Standard fails the inaudibility criterion at 8 V); without it (hardness 0, the #111 stage)
+    T only to 0.3 mA; P2 and other hardnesses nowhere."""
+    assert SUPPORTED_MA == {"P1": (0.1, 0.6), "T": (0.1, 0.35)} and "P2" not in SUPPORTED_MA
+    assert not supported("T", 0.36) and not supported("T", 0.5)
+    with pytest.raises(UnsupportedSettingError):
+        Stage(V.FS, bias=0.45, mode="T")
     assert SUPPORTED_MA_NO_GRID == {"P1": (0.1, 0.6), "T": (0.1, 0.3)}
     assert envelope() is envelope(HARDNESS) is SUPPORTED_MA and envelope(0.0) is SUPPORTED_MA_NO_GRID
     assert envelope(0.5) == {} and not supported("P1", BIAS_MA, 0.5)
@@ -158,15 +162,15 @@ def test_status_never_counts_a_non_pass():
 def test_committed_validation_every_supported_setting_passes(model, mode):
     """results[_grid][_<mode>].json: every supported setting (of that model's grid hardness) passes every criterion;
     every other one is marked unsupported and reported as whatever it is (no grid: T 0.45 / 0.6 mA inconclusive), never
-    as a pass."""
+    as a pass. The records were made on the pre-#113 envelope (T to 0.5 mA with grid current): supported_record."""
     res = json.load(open(V.results_file(mode, model)))
     gh = V.HARDNESS[model]
     assert set(res) == {f"{b:g}" for b in V.biases_of(model, mode)}
     for b, rb in res.items():
         for q in QUALITY:
             r = rb[q]
-            assert r.get("supported", True) == supported(mode, float(b), gh), (model, mode, b, q)
-            if supported(mode, float(b), gh):
+            assert r.get("supported", True) == supported_record(mode, float(b), gh), (model, mode, b, q)
+            if supported_record(mode, float(b), gh):
                 assert V.status(r) == "passed", (model, mode, b, q, r["passed"])
     if mode == "T" and model == "dual":
         assert {V.status(res[b]["standard"]) for b in ("0.45", "0.6")} == {"inconclusive"}
@@ -304,3 +308,30 @@ def test_t_grid_clipping_at_8v_is_not_even_dominant():
     for b in ("0.1", "0.25", "0.35"):
         h = g[b]["standard"]["sine"]["8"]["H_dBc"]
         assert h[1] > h[2] + 10, (b, h)
+
+
+def test_tiers_are_target_internal_rates():
+    """#113 (Michael, 25 Dec 2026): Eco / Standard / HQ are 8x / 16x / 32x at 44.1 / 48 kHz and halve per doubling of
+    the host rate, clamped to [2, MAX_OS]; the same table as cpp/test_core_6as6.cpp test_tiers (dk6as6::tier_os)."""
+    table = {44100: (8, 16, 32), 48000: (8, 16, 32), 88200: (4, 8, 16), 96000: (4, 8, 16), 176400: (2, 4, 8),
+             192000: (2, 4, 8), 384000: (2, 2, 4), 32000: (16, 32, 32), 22050: (16, 32, 32)}
+    assert TIERS == ("eco", "standard", "hq") and TIER_OS == {"eco": 8, "standard": 16, "hq": 32}
+    for fs, want in table.items():
+        assert tuple(tier_os(t, fs) for t in TIERS) == want, fs
+        assert tier_quality("standard", fs) == (want[1], None)
+    for bad in (0.0, -48000.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError):
+            tier_os("standard", bad)
+    with pytest.raises(KeyError):
+        tier_os("ultra", 48000)
+    # the internal rate is within a factor sqrt 2 of the target wherever the clamp does not bind
+    for fs in (44100, 48000, 88200, 96000, 176400, 192000):
+        for t in TIERS:
+            r = fs * tier_os(t, fs) / (TIER_OS[t] * 48000.0)
+            assert 2 ** -0.5 <= r < 2 ** 0.5, (fs, t)
+    assert HQ_MARGIN_DB == 18.5
+    # the C++ core states the same table and constants
+    src = open(os.path.join(os.path.dirname(__file__), "..", "..", "cpp", "dk6as6_core.h")).read()
+    assert "inline constexpr int TIER_OS_48K[N_TIERS] = {8, 16, 32};" in src
+    assert "inline constexpr double HQ_MARGIN_DB = 18.5;" in src
+    assert "if (m == Mode::T && hardness == HARDNESS) { lo = 0.1; hi = 0.35; return true; }" in src
