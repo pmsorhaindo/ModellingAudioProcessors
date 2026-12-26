@@ -34,7 +34,12 @@
  *                          ScheduleParameter that starts a cycle or, failing that, at the start of the next Render.
  *                          A direct write by the host (SetParameter) or a restored preset after the request wins over
  *                          such a value: it is applied only if the parameter has not been written since (a per-parameter
- *                          atomic count, so a write from another thread is seen). Only the timing of those is lost (an overflowed event takes effect from the slice after it
+ *                          atomic count, so a write from another thread is seen). The guarantee is for a host write that
+ *                          completes before the render applying the value starts. One that overlaps that render in time
+ *                          is unordered with it, either may win, exactly as with every scheduled event: AUBase's slices
+ *                          store each event's value with a plain atomic store from the render thread (AUElement::
+ *                          SetScheduledEvent), however recently the host wrote. Ordering overlapping writes would need
+ *                          one atomic word of value and count that AUBase's slices also go through. Only the timing of those is lost (an overflowed event takes effect from the slice after it
  *                          is applied, the others from the next render). Ramped events are dropped: the pinned SDK sets nothing for them anyway
  *                          (AUElement::SetScheduledEvent ignores ramps), but it would still split slices at them and
  *                          log a warning through os_log on the render thread for every slice a ramp covers.
@@ -331,7 +336,8 @@ private:
     std::atomic<unsigned> restore_seq_{0};             // odd while RestoreState runs (main thread)
 
     // each parameter scheduled since the last settle() to its last requested value, unless the host has written it since
-    // that request, and a new cycle's book
+    // that request, and a new cycle's book. A host write that overlaps this call is unordered with it (the header
+    // comment: as AUBase's own slice stores), so the check and the store need not be one atomic step.
     void settle() AUSDK_RTSAFE {
         for (AudioUnitParameterID id = 0; id < kNumParams; ++id) {
             AudioUnitParameterValue v;
