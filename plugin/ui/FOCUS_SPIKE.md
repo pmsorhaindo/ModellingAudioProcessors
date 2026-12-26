@@ -326,8 +326,9 @@ the editor.
 - Why most cycles passed: there, Live delivered the move as a dragged event to the web view, and the hardware read up
   at that moment.
 
-**Diagnostics added for the next run (this build changes no behaviour).** Lines start with `trace`, only while a press
-is open, rate-limited to the first 4 of each kind per press, then on a change or every 100 ms:
+**Diagnostics added for the next run (`b4f2cd6` changes no behaviour; opt-in since the next build, see below).**
+Lines start with `trace`, only while a press is open, rate-limited to the first 4 of each kind per press, then on a
+change or every 100 ms:
 
 - `trace native: press at the web view`: the event type, the press number, the hardware flag taken for it, and the
   hardware state, which is in every native line: `pressedMouseButtons` and `CGEventSourceButtonState` for the HID and
@@ -349,6 +350,76 @@ For a failing cycle, the lines show:
 `/usr/bin/log show --predicate 'subsystem == "local.map.gyre"' --style compact --start '…'`.
 
 **Needed:** P3 in Live 12 (both formats) on this build, with the log captured. Then the fix follows from the trace.
+
+## VST 3 P3 in Live 12: the trace on `b4f2cd6` (observed by Nina, not by the agent), and the fix
+
+The test ran on 26 Dec, VST 3 only. Drive jumped in 1 of 10 cycles (run 1, cycle 2: 6.40× → 8.00× at the move to
+Power). The trace caught why.
+
+- **No release reached the editor in any cycle.**
+  - In each clean cycle, the drag's last event is a dragged event at the release point: the automation moves there
+    before it releases.
+  - By then the hardware state read up (`pressedMouseButtons`, the CG HID and session states all 0), so the
+    dragged-event guard ended the drag.
+- **In the failing cycle, that last dragged event came with all three still at 1.**
+  - They stayed at 1 for 2.5 s: through the plain move to Power (`MouseMoved`, 5, 1.1 s later) and a second plain
+    move, until the Power click.
+  - The page got that move with `buttons` 1, so `held()` was true, and Drive followed the pointer.
+- **No hardware guard could fire:** the fallback, the dragged-event guard and the page's button check all read
+  "down". The only signal that told the move apart was its kind: a plain move, not a dragged event. These were the
+  only two plain moves in the log. The timer was always serviced.
+
+**Synthetic, or real hardware too?** (The agent's assessment.)
+
+- The CG HID state is the HID system's own button state. A physical button that is up cannot read down there.
+- Here it read down for 2.5 s after the automation's release, until its next press. So the posted release did not
+  register in the HID state that time: an artifact of posted events, most likely.
+- Live keeping the release from the editor is Live's own behaviour: it happened in every cycle. With a physical
+  mouse, the hardware state would read up at once, and the existing guards would end the drag.
+- So the jump needs both: a lost release, and a latched button state. The second is not expected from physical
+  input, but other synthetic sources (remote control, automation) could do it too. The fix covers both.
+
+**Is ending a drag on a plain mouse move safe for real drags?**
+
+- AppKit's event model has mouse-moved events only between a mouse-up and the next mouse-down, never during a press.
+  Apple's *Cocoa Event Handling Guide*, "Handling Mouse Events", says they "do not occur between a mouse-down and
+  the subsequent mouse-up".
+- Moving with the button down is a dragged event. AppKit sends it to the view that got the mouse-down, and that view's
+  `mouseDragged:` is the editor's hook. WebKit takes plain moves through its own tracking area, and drags through
+  `-[WKWebView mouseDragged:]`.
+- Trackpad tap-to-drag and three-finger drag come to apps as left-button presses and drags. The agent found no Apple
+  source to quote for that, and did not try them on a physical trackpad.
+- **The fix does not depend on that alone.** A plain move to where the pointer already is ends nothing. A stray plain
+  move that does end a drag only stops it: the control keeps its value. The bug was the control jumping to its top.
+
+**Fix.**
+
+- **Native.** A tracking area of the editor's own watches plain moves over the web view. One that moves the pointer
+  while a press is open ends the press ("release (plain mouse move (no button is down))"): the page is told, and
+  WebKit gets its mouse-up.
+- **Page.** It moves a control only on a move WebKit got as a dragged event. The native side announces each dragged
+  event (`gyre.nativeDragged`) before passing it on, on the same IPC queue, so the announcement always arrives first.
+  A move without one ends the drag ("move without a dragged event (its release was lost)"), whatever `buttons` says.
+- **Order.** AppKit's order among the tracking areas is not documented. If WebKit's comes first, the page check
+  catches the move; if the editor's comes first, the press is already over.
+- The earlier guards, the P4 keyboard behaviour and the clipping fix are unchanged.
+
+**Regression check (`map_ui_test`, both formats).** Each cycle: a lost release with the hardware state latched "down";
+plain moves to Power served to WebKit's tracking area first, to the editor's first, or to WebKit's only; the Power
+click; 5 cycles.
+
+- On `b4f2cd6`: fails in both formats. Drive goes to 1.0 (8.00×) at the move.
+- Now: passes.
+- A plain move to where the pointer is, during a real drag, leaves the drag going.
+
+**The trace is now opt-in.** It is on while a client streams the subsystem at debug level, which needs no admin rights:
+`/usr/bin/log stream --level debug --predicate 'subsystem == "local.map.gyre"' --style compact`. The editor checks
+every tick. It is also on with `MAP_GYRE_TRACE` set in the host's environment, at the default level, which the test
+uses. Otherwise the editor and the page skip it. The normal lines stay, including how each drag ended.
+
+**Needed:** VST 3 P3 (and AU P3) in Live 12 on the new build. Expected in the log for a cycle like the failing one:
+"release (plain mouse move (no button is down)) ends the page's drag", or "page: drag ended: move without a dragged
+event".
 
 ## Phase 2 smoke in Live 12 (the checklist)
 

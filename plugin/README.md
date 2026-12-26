@@ -163,13 +163,22 @@ one page (`ui/index.html`, `gyre.css`, `gyre.js`, three small textures), from Oh
   - if no release arrives at all, the hardware button state ends it: a dragged event with the button up (Live 12
     VST 3 P3), a move the page gets with `PointerEvent.buttons` up during a press the hardware confirmed (Live 12 hands
     WebKit plain moves no native hook sees, while the editor's timer does not run), or, after ~0.3 s, the timer;
+  - a plain mouse move over the web view while a press is open ends it. AppKit sends plain moves only with no button
+    down; Live 12 left the hardware state "down" after a lost release. The page also moves a control only on a move
+    WebKit got as a dragged event, which the native side announces first;
   - after every gesture the editor re-sends the host's value, and every tick it polls the host's values, so a host
     change without a notification (an AU host's `AudioUnitSetParameter`, a deferred undo) is shown.
-  `map_ui_test` covers these: the lost-release and host-undo sequences, the Live 12 VST 3 P3 pattern (dragged events
-  and plain moves after a lost release), ten P3 rounds, and an AU set with no notification, in both formats.
+  `map_ui_test` covers these, in both formats:
+  - the lost-release and host-undo sequences;
+  - the Live 12 VST 3 P3 pattern: dragged events and plain moves after a lost release, also with the hardware state
+    latched "down";
+  - ten P3 rounds;
+  - an AU set with no notification.
 - **Diagnostics:** the editor logs gesture begins and ends, and any drag it had to end abnormally, to os_log
   (subsystem `local.map.gyre`): `/usr/bin/log stream --predicate 'subsystem == "local.map.gyre"' --style compact`.
-  While a press is open it also logs a rate-limited drag trace (`trace native:` / `trace page:` lines):
+  On request it also logs a rate-limited drag trace while a press is open (`trace native:` / `trace page:` lines). It is
+  on while a client streams the subsystem at debug level (`log stream --level debug ...`), or with `MAP_GYRE_TRACE`
+  set in the host's environment. The trace logs:
   - the events that reached the editor, with their type;
   - the page's `pointermove` / `mousemove` with `buttons`;
   - the press state and its hardware flag;

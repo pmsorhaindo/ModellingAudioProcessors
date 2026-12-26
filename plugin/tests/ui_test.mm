@@ -310,21 +310,31 @@ void mouse_moved(NSWindow* w, NSPoint p) {
                                 windowNumber:[w windowNumber] context:nil eventNumber:g_evn++ clickCount:0 pressure:0];
     [w sendEvent:e];
 }
-/* A plain mouse move, handed over the way AppKit hands it out: to the owner of every mouse-moved tracking area on the
- * web view other than the view itself (WebKit's own, whose owner is a WebKit object, so none of the editor's web-view
- * methods sees the move; and the editor's trace), else WebKit's own -[WKWebView mouseMoved:]. Returns which. */
-const char* webkit_mouse_moved(NSWindow* w, WKWebView* wk, NSPoint p) {
+/* A plain mouse move, handed over the way AppKit hands it out: to the owner of each mouse-moved tracking area on the
+ * web view other than the view itself, i.e. WebKit's own (whose owner is a WebKit object, so none of the editor's
+ * web-view methods sees the move) and the editor's (its plain-move watch), else WebKit's own -[WKWebView mouseMoved:].
+ * AppKit's order among the areas is not documented, so the order is the test's: */
+enum class Areas { kAll, kWebKitFirst, kEditorFirst, kWebKitOnly };
+const char* webkit_mouse_moved(NSWindow* w, WKWebView* wk, NSPoint p, Areas order = Areas::kAll) {
     NSEvent* e = [NSEvent mouseEventWithType:NSEventTypeMouseMoved location:p modifierFlags:0 timestamp:(g_t += 0.02)
                                 windowNumber:[w windowNumber] context:nil eventNumber:g_evn++ clickCount:0 pressure:0];
-    bool any = false;
+    std::vector<id> webkit, editor, all;
     for (NSTrackingArea* a in [wk trackingAreas]) {
         id owner = [a owner];
         if (owner != wk && ([a options] & NSTrackingMouseMoved) && [owner respondsToSelector:@selector(mouseMoved:)]) {
-            [owner mouseMoved:e];
-            any = true;
+            (std::string(object_getClassName(owner)).rfind("GyreMove", 0) == 0 ? editor : webkit).push_back(owner);
+            all.push_back(owner);
         }
     }
-    if (any) return "tracking areas";
+    std::vector<id> to = order == Areas::kAll ? all : order == Areas::kWebKitOnly ? webkit : std::vector<id>{};
+    if (order == Areas::kWebKitFirst || order == Areas::kEditorFirst) {
+        const auto& first = order == Areas::kWebKitFirst ? webkit : editor;
+        const auto& second = order == Areas::kWebKitFirst ? editor : webkit;
+        to.insert(to.end(), first.begin(), first.end());
+        to.insert(to.end(), second.begin(), second.end());
+    }
+    for (id o : to) [o mouseMoved:e];
+    if (!to.empty()) return "tracking areas";
     ((void (*)(id, SEL, NSEvent*))class_getMethodImplementation([WKWebView class], @selector(mouseMoved:)))(
         wk, @selector(mouseMoved:), e);
     return "WKWebView";
@@ -675,18 +685,31 @@ void smoke_p3_p4_checks(Window& w, WKWebView* wk, Probe& probe) {
               pairing_violation(probe.log));
     }
 
-    // Live 12 VST 3 P3, 24 Dec: the release reaches nothing (no event anywhere), then the pointer goes to Power, then
-    // the Power click. Five cycles as in the run (+/-36 pt in 12 pt steps). Drive must keep its dragged value through
-    // the move and the click. How the move reaches the editor:
+    // Live 12 VST 3 P3: the release reaches nothing (no event anywhere), then the pointer goes to Power, then the
+    // Power click. Five cycles as in the runs (+/-36 pt in 12 pt steps). Drive must keep its dragged value through the
+    // move and the click. How the move reaches the editor:
     //   dragged       Live goes on delivering mouse-dragged events to the web view (the 0e81f1e run, most cycles)
     //   moved         Live hands the move to WebKit as a plain mouse move, at once, before the editor's timer can see
-    //                 the button is up (the 0e81f1e run's failing cycles: no native hook saw anything, the timer did not
-    //                 fire, and Drive followed the pointer to 8.00)
+    //                 the button is up (the 0e81f1e run's failing cycles)
+    //   latched       the same, but the hardware state still says the button is down, for seconds (the b4f2cd6
+    //                 trace, 26 Dec: pressedMouseButtons, the CG HID and session states, PointerEvent.buttons all 1)
+    //                 served to WebKit's tracking area first, to the editor's first, or to WebKit's only
     // each on the pointer's way up to Power (10 steps) or as one event at Power's place (a warp).
+    struct Variant { const char* name; bool as_drag, steps, hw_up; Areas areas; };
+    const Variant variants[] = {
+        {"dragged, moves", true, true, true, Areas::kAll},
+        {"dragged, warp", true, false, true, Areas::kAll},
+        {"moved, moves", false, true, true, Areas::kAll},
+        {"moved, warp", false, false, true, Areas::kAll},
+        {"latched, WebKit's area first, moves", false, true, false, Areas::kWebKitFirst},
+        {"latched, WebKit's area first, warp", false, false, false, Areas::kWebKitFirst},
+        {"latched, the editor's area first, warp", false, false, false, Areas::kEditorFirst},
+        {"latched, WebKit's area only, warp", false, false, false, Areas::kWebKitOnly},
+    };
     const char* moved_path = "";
-    for (const char* variant : {"dragged, moves", "dragged, warp", "moved, moves", "moved, warp"}) {
-        const bool as_drag = std::string(variant).rfind("dragged", 0) == 0;
-        const bool steps = std::string(variant).find("moves") != std::string::npos;
+    for (const Variant& v : variants) {
+        const char* variant = v.name;
+        const bool as_drag = v.as_drag, steps = v.steps;
         set_as_key(w.win, !as_drag);                    // WebKit passes plain moves to the page only in a key window
         NSDate* variant_start = [NSDate date];
         probe.set_norm(kDrive, 0.5);
@@ -710,10 +733,11 @@ void smoke_p3_p4_checks(Window& w, WKWebView* wk, Probe& probe) {
             // count the moves the page gets: the check is void if WebKit dropped them
             js(wk, "window.__moves = 0; if (!window.__movesOn) { window.__movesOn = 1; "
                    "addEventListener('pointermove', () => ++window.__moves, true); } 0");
-            hardware_up();                                      // released; no event says so
+            if (v.hw_up) hardware_up();                         // released; no event says so (latched: not even
+                                                                // the hardware state)
             auto move = [&](NSPoint p) {
                 if (as_drag) mouse(w.win, NSEventTypeLeftMouseDragged, p);
-                else moved_path = webkit_mouse_moved(w.win, wk, p);
+                else moved_path = webkit_mouse_moved(w.win, wk, p, v.areas);
             };
             if (steps)
                 for (int i = 1; i <= 10; ++i) {
@@ -744,10 +768,10 @@ void smoke_p3_p4_checks(Window& w, WKWebView* wk, Probe& probe) {
                                        "the Power click, 5 cycles: Drive keeps its dragged value (%d bad)", variant,
                       as_drag ? "" : ", via ", as_drag ? "" : moved_path, bad3);
         check(bad3 == 0, buf, why);
-        if (!as_drag && steps) {
-            // the drag trace (for the next Live 12 run) reads back from the unified log: per drag, the press with its
-            // hardware flag, the plain moves with the event type and the hardware state, and the page's pointermove
-            // with its buttons and the press state it was judged by
+        if (v.areas == Areas::kWebKitFirst && steps) {
+            // the drag trace (opt-in; on here through MAP_GYRE_TRACE) reads back from the unified log: per drag, the
+            // press with its hardware flag, the plain moves with the event type and the (latched) hardware state, the
+            // page's pointermove with its buttons, and how each drag ended
             spin(0.5);
             const std::vector<std::string> lines = gyre_log_since(variant_start);
             auto count = [&](std::initializer_list<const char*> parts) {
@@ -761,19 +785,56 @@ void smoke_p3_p4_checks(Window& w, WKWebView* wk, Probe& probe) {
             };
             const int presses = count({"trace native: press at the web view: LeftMouseDown", "hardware down at the press 1",
                                        "pressedMouseButtons 1"});
-            const int moves = count({"trace native: plain mouse move over the web view: MouseMoved", "press ", " open",
-                                     "pressedMouseButtons 0"});
-            const int page = count({"trace page: pointermove buttons 0 button -1", "hw true", "-> held false",
-                                    "pressedMouseButtons 0"});
-            const int ended = count({"page: drag ended: move with the button up (its release was lost)"});
+            const int moves = count({"trace native: plain mouse move over the web view: MouseMoved", " open",
+                                     "pressedMouseButtons 1"});
+            const int page = count({"trace page: pointermove buttons 1 button -1", "hw true", "-> held true"});
+            const int gated = count({"page: drag ended: move without a dragged event (its release was lost)"});
+            const int released = count({"release (plain mouse move (no button is down)) ends the page's drag"});
             std::snprintf(buf, sizeof buf, "drag trace in the unified log (%s): %zu lines; presses with the hardware flag %d, "
-                                           "plain moves during the press %d, page pointermoves judged with buttons 0 %d, "
-                                           "drags ended on them %d (5 cycles)", variant, lines.size(), presses, moves,
-                          page, ended);
-            check(presses >= 5 && moves >= 5 && page >= 5 && ended == 5, buf);
+                                           "plain moves during the press %d, page pointermoves with buttons 1 %d; drags "
+                                           "ended by the page on a move without a dragged event %d, by the native plain-move "
+                                           "watch %d (5 cycles)", variant, lines.size(), presses, moves, page, gated, released);
+            check(presses >= 5 && moves >= 5 && page >= 5 && gated == 5 && released == 5, buf);
         }
         set_as_key(w.win, false);
         probe.set_norm(kBypass, 0.0);
+        spin(0.2);
+    }
+
+    // a real drag (button down, dragged events) that a plain move to where the pointer already is interrupts (a stray
+    // re-send; AppKit does not send plain moves during a press, but one that moves nothing must not end the drag): the
+    // drag goes on, and the release ends it normally
+    {
+        set_as_key(w.win, true);
+        probe.set_norm(kDrive, 0.5);
+        spin(0.3);
+        probe.reset({kDrive});
+        const NSPoint kd = element_point(wk, kDriveSel);
+        mouse(w.win, NSEventTypeLeftMouseDown, kd);
+        spin(0.05);
+        for (int i = 1; i <= 3; ++i) {
+            mouse(w.win, NSEventTypeLeftMouseDragged, NSMakePoint(kd.x, kd.y + 6.0 * i));
+            spin(0.03);
+        }
+        spin(0.05);
+        const double mid = probe.norm(kDrive);
+        webkit_mouse_moved(w.win, wk, NSMakePoint(kd.x, kd.y + 18.0), Areas::kWebKitFirst);   // where the pointer is
+        spin(0.05);
+        const bool open_after_stray = js(wk, "String(gyre.dragging())") == "true";
+        for (int i = 4; i <= 6; ++i) {
+            mouse(w.win, NSEventTypeLeftMouseDragged, NSMakePoint(kd.x, kd.y + 6.0 * i));
+            spin(0.03);
+        }
+        spin(0.05);
+        const double later = probe.norm(kDrive);
+        mouse(w.win, NSEventTypeLeftMouseUp, NSMakePoint(kd.x, kd.y + 36.0));
+        spin(0.2);
+        std::snprintf(buf, sizeof buf, "a plain move to where the pointer is, during a real drag, does not end it: still "
+                                       "dragging %s, Drive %.4f -> %.4f -> %.4f, ended by the release, gestures pair",
+                      open_after_stray ? "yes" : "no", 0.5, mid, later);
+        check(open_after_stray && mid > 0.5 + 0.01 && later > mid + 0.01 && js(wk, "String(gyre.dragging())") == "false" &&
+                  pairing_violation(probe.log).empty(), buf, pairing_violation(probe.log));
+        set_as_key(w.win, false);
         spin(0.2);
     }
 
@@ -1673,6 +1734,7 @@ int main(int argc, char** argv) {
         }
         std::setvbuf(stdout, nullptr, _IOLBF, 0);
         install_test_buttons();                         // the "hardware" button state is the test's (g_buttons)
+        setenv("MAP_GYRE_TRACE", "1", 1);               // the editors' drag trace, at the default level (checked)
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         [NSApp finishLaunching];

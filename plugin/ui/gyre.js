@@ -22,6 +22,9 @@
  *   button is up ends it too: Live 12 (VST 3 P3, 24 Dec) kept a drag's release from the app and then delivered the
  *   pointer's way to Power to WebKit as a plain mouse move, which no native hook sees (WebKit takes it through its own
  *   tracking area), while the editor's timer did not run; the move dragged Drive to 8.00 before the click;
+ *   and a control moves only on a move WebKit got as a dragged event, which the native side announces first
+ *   (gyre.nativeDragged): Live 12 (VST 3 P3, 26 Dec) left the hardware button state "down" for seconds after a lost
+ *   release, so PointerEvent.buttons said 1 on the plain move to Power, and only the event's kind told it apart;
  *   in a browser (mock host), PointerEvent.buttons says whether the button is still held.
  * When a drag ends the native side resends the host's value, so whatever the host did meanwhile is shown. */
 "use strict";
@@ -153,7 +156,8 @@
   // ---- drag (the #105 bug fix lives here) -------------------------------------------------------------------------
   let activeDrag = null;                                // {el, finish, id: () => the parameter it edits (-1: none)}
   // the native press state (plugin only): set before WebKit dispatches the press / release it belongs to
-  const press = { id: 0, down: false, hw: false };     // hw: the hardware said the button was down at the press
+  // hw: the hardware said the button was down at the press; drags: dragged events the native side has passed to WebKit
+  const press = { id: 0, down: false, hw: false, drags: 0 };
   function endActiveDrag(why) { if (activeDrag) activeDrag.finish(typeof why === "string" ? why : "blur"); }
   // any press somewhere else ends a drag first (its gesture ends before the next one begins)
   window.addEventListener("pointerdown", e => {
@@ -165,14 +169,16 @@
   /* Drag trace (#105 Live 12 P3, map_webui.mm): while a drag is open, the moves the page gets, with the button state
      WebKit gave them and the press state they were judged by; the native side adds what the hardware says. The first
      4 of each kind per drag, then on a change of buttons or every 100 ms. */
+  let tracing = false;                                  // the native side says whether the log wants it (setTrace)
   function traceMove(t, e, extra) {
+    if (!tracing) return;
     const now = performance.now();
     if (t.n >= 4 && e.buttons === t.b && now - t.t < 100) return;
     t.n++; t.t = now; t.b = e.buttons;
     host.trace(`${e.type} buttons ${e.buttons} button ${e.button} which ${e.which}` +
                (e.pointerType ? ` ${e.pointerType} id ${e.pointerId} pressure ${e.pressure}` : "") +
                ` at ${Math.round(e.clientX)},${Math.round(e.clientY)} | page press ${press.id} down ${press.down} ` +
-               `hw ${press.hw}${extra}`);
+               `hw ${press.hw} drags ${press.drags}${extra}`);
   }
   window.addEventListener("mousemove", e => { if (native && activeDrag) traceMove(activeDrag.trm, e, ""); }, true);
   document.addEventListener("visibilitychange", () => endActiveDrag("page hidden"));
@@ -197,7 +203,8 @@
       if (a) finish("new press");
       endActiveDrag("new press");
       if (native && !press.down) return;              // no native press behind it: nothing to drag
-      a = { pointerId: e.pointerId, x: e.clientX, y: e.clientY, press: press.id, trp: { n: 0, t: 0, b: -1 } };
+      a = { pointerId: e.pointerId, x: e.clientX, y: e.clientY, press: press.id, trp: { n: 0, t: 0, b: -1 },
+            drags: press.drags, lx: e.clientX, ly: e.clientY };   // the dragged events used, the last place moved to
       activeDrag = { el, finish, id: h.id || (() => -1), trm: { n: 0, t: 0, b: -1 } };
       if (native) traceMove({ n: 0, t: 0, b: -1 }, e, " (drag starts)");
       host.drag(true);
@@ -214,6 +221,14 @@
         finish(native && press.down && press.id === a.press ? "move with the button up (its release was lost)"
                                                             : "move after the press ended");
         return;
+      }
+      if (native) {
+        if (e.clientX === a.lx && e.clientY === a.ly) return;           // nothing moved (a pressure change, a re-send)
+        if (press.drags === a.drags) {                                   // no dragged event behind it: a plain move
+          finish("move without a dragged event (its release was lost)");
+          return;
+        }
+        a.drags = press.drags; a.lx = e.clientX; a.ly = e.clientY;
       }
       h.move(e, (e.clientX - a.x) / scale, (e.clientY - a.y) / scale);
     });
@@ -857,10 +872,12 @@
     endDrag: () => endActiveDrag("native"),
     // the native side, before WebKit gets the event (map_webui.mm): a new press ends any drag; a release too
     nativePress(id, hw) {
-      press.id = id; press.down = true; press.hw = !!hw;
+      press.id = id; press.down = true; press.hw = !!hw; press.drags = 0;
       endActiveDrag("next press (its release was lost)");
     },
     nativeRelease() { press.down = false; endActiveDrag("native release (WebKit had not ended it)"); },
+    nativeDragged() { press.drags++; },
+    setTrace(on) { tracing = !!on; },
     // for tests and the inspector
     state: S, param: id => S.norm[id], setView, plain, metersLive, dragging: () => !!activeDrag,
   };
