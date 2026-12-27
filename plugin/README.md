@@ -179,8 +179,8 @@ spot-checked; no claim at other rates, #214; `prototypes/fullstage/dk6as6/RESULT
 "Quality tiers (#113)"; CI: `aliasing (6as6 C++ core, …)`):
 - **Eco, 8×**: a 1.5 dB regression ratchet on its measured margins only; it does not meet the inaudibility criterion.
 - **Standard, 16×** (the default): meets the criterion everywhere in that envelope.
-- **HQ, 32×**: meets it with ≥ +18.46 dB to spare (the decision's +18.5 dB to one decimal; Michael's call on
-  PR #213). A render tier: about twice Standard's CPU.
+- **HQ, 32×**: meets it with ≥ +18.46 dB to spare, which is the decision's +18.5 dB read at one decimal (Michael,
+  PR #213, 27 Dec 2026). A render tier: about twice Standard's CPU.
 - Inputs between 20 kHz and Nyquist are #147, tracked separately.
 Before #113 the default ran 8× (now Eco's factor), so the default's CPU has about doubled: in the CPU records below,
 "Standard" is 8× (today's Eco) and "HQ" 16× (today's Standard). **Per tier (26 Dec 2026, M1, 48 kHz, stereo Fast,

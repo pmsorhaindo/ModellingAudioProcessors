@@ -3244,8 +3244,8 @@ Smallest margin per setting at 8 V (worst of both rates, every position and tone
   point behind PR #146's "32× passes by ≥ +18.5 dB" (its table: "+18.5, 4106, −136.4, resampler"), shown there to
   one decimal. **The guard therefore holds HQ to +18.5 dB at that stated precision, margin ≥ 18.45 dB
   (`stage.HQ_BAR_DB`)**, and every HQ point passes it; against a literal 18.50 this one point is 0.04 dB short.
-  Michael's call whether that reading of the bar stands; lifting the point itself needs a resampler with more
-  stopband at 44.1 kHz (for example #129's k150), which this PR does not change.
+  **Michael accepted that reading on PR #213 (27 Dec 2026, Option 1):** +18.46 dB satisfies "HQ passes by
+  ≥ +18.5 dB" read at one decimal, and HQ keeps 32× with k140; no stronger 44.1 kHz first stage for this difference.
 - **Eco does not meet the criterion at 8 V**, by up to 41.6 dB (P1 at every bias and T 0.35 mA; internal folding
   around 3 kHz), and meets it at 2 V everywhere (≥ +26.4 dB) and in T 0.1 / 0.25 mA at 8 V. That is the relaxed
   bar of decision 4: Eco is held only to its measured margins (the guard's ratchet), not to inaudibility.

@@ -59,7 +59,8 @@ MAX_OS = 32                                         # cpp/dk_core.h MAX_OS (#113
 HQ_MARGIN_DB = 18.5                                 # HQ's required criterion margin (#113, decision 4)
 # The decision states it to one decimal, from PR #146's record of HQ's tightest point, which reads +18.46 dB (44.1 kHz,
 # P1 0.1 mA, 8 V, filter 4k, 19997 Hz: the k140 resampler's floor at 4106 Hz, the same at 16x). The guard holds HQ to
-# that figure at its stated precision: margin >= HQ_BAR_DB (dk6as6/RESULTS.md, "Quality tiers (#113)").
+# that figure at its stated precision: margin >= HQ_BAR_DB (dk6as6/RESULTS.md, "Quality tiers (#113)"). Michael
+# accepted this one-decimal reading on PR #213 (27 Dec 2026, Option 1), keeping 32x and k140.
 HQ_MARGIN_PRECISION_DB = 0.05
 HQ_BAR_DB = HQ_MARGIN_DB - HQ_MARGIN_PRECISION_DB
 
