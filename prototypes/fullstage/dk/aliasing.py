@@ -40,6 +40,7 @@ cores).
 """
 import argparse
 import json
+import math
 import os
 import sys
 import time
@@ -220,8 +221,10 @@ def select(records, setting, filt, drive):
 
 
 def worst(records, setting, filt, drive):
-    """The record with the largest total for one setting / filter / drive."""
-    return max(select(records, setting, filt, drive), key=lambda r: r["total_dbc"])
+    """The record with the largest total for one setting / filter / drive. A NaN total (a render that diverged) ranks
+    above every number, so check_limits fails it: max() alone would skip it or not depending on the record order."""
+    return max(select(records, setting, filt, drive),
+               key=lambda r: (math.isnan(r["total_dbc"]), r["total_dbc"]))
 
 
 def check_limits(records):

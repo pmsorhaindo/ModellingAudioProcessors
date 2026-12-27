@@ -34,7 +34,7 @@ struct Settings {
     double seconds = 2.0;
     int valve = mapvs::k12AX7;                          // the pre-#114 nulls' path
     double bias6 = 0.3;                                 // 6AS6 path, mA
-    int mode6 = mapvs::kP1, filter6 = mapvs::kFilterOff;
+    int mode6 = mapvs::kP1, filter6 = mapvs::kFilterOff, math6 = mapvs::kFast;
 };
 
 // The 6AS6 settings #114 asks for, written out independently of the engine's mapping
@@ -43,6 +43,7 @@ inline dk6as6::Settings settings_6as6(const Settings& s) {
     set.mode = s.mode6 == mapvs::kT ? dk6as6::Mode::T : (s.mode6 == mapvs::kP2 ? dk6as6::Mode::P2 : dk6as6::Mode::P1);
     set.bias_ma = (s.mode6 == mapvs::kT && s.bias6 > 0.5) ? 0.5 : s.bias6;   // T capped at 0.5 mA
     set.lpf = s.filter6 == mapvs::kFilter4k ? dk6as6::Lpf::k4 : (s.filter6 == mapvs::kFilter7k ? dk6as6::Lpf::k7 : dk6as6::Lpf::off);
+    set.math = s.math6 == mapvs::kExact ? dk6as6::LawMath::libm : dk6as6::LawMath::fast;
     set.experimental = s.mode6 == mapvs::kP2;           // P2: experimental only
     return set;
 }
@@ -125,9 +126,10 @@ inline const char* valve_name(int v) { return mapvs::kValveNames[mapvs::clamp_in
 inline std::string describe(const Settings& s) {
     char buf[256];
     if (s.valve == mapvs::k6AS6)
-        std::snprintf(buf, sizeof buf, "%s %s, bias %.6g mA, %s, %.0f Hz, %s", valve_name(s.valve),
+        std::snprintf(buf, sizeof buf, "%s %s, bias %.6g mA, %s, %s, %.0f Hz, %s", valve_name(s.valve),
                       mapvs::kMode6Names[mapvs::clamp_index(s.mode6, mapvs::kNumModes6)], s.bias6,
-                      mapvs::kFilter6Names[mapvs::clamp_index(s.filter6, mapvs::kNumFilters6)], s.fs, quality_name(s.quality));
+                      mapvs::kFilter6Names[mapvs::clamp_index(s.filter6, mapvs::kNumFilters6)],
+                      mapvs::kMath6Names[mapvs::clamp_index(s.math6, mapvs::kNumMaths6)], s.fs, quality_name(s.quality));
     else
         std::snprintf(buf, sizeof buf, "%s bias %.6g x Rk, %.0f Hz, %s", valve_name(s.valve), s.bias, s.fs,
                       quality_name(s.quality));
@@ -147,6 +149,7 @@ inline void parse_args(int argc, char** argv, Settings& s) {
         else if (k == "--valve") s.valve = int(v);
         else if (k == "--bias6") s.bias6 = v;
         else if (k == "--mode6") s.mode6 = int(v);
+        else if (k == "--math6") s.math6 = int(v);
         else if (k == "--filter6") s.filter6 = int(v);
         else { std::fprintf(stderr, "unknown option %s\n", argv[i]); std::exit(2); }
     }

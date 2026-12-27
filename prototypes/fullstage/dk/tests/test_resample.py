@@ -151,3 +151,10 @@ def test_reset_restores_initial_state():
     st.process(np.ones(100))
     st.reset()
     assert np.array_equal(st.process(x)["out"], a)
+
+
+@pytest.mark.parametrize("fs", [8000, 32000, 40000])
+def test_iir_below_its_passband_is_a_clear_error(fs):
+    with pytest.raises(ValueError, match="no iir half-band design"):
+        Resampler(fs, 4, "iir")
+    Resampler(fs, 4, "fir")                          # the fir design has no such limit

@@ -1,7 +1,7 @@
 /* level_vst3.cpp -- the two valve paths' levels, measured through the built VST 3 bundle (#181).
  *
  * For each setting below: a fresh instance of the plugin, its state set before activation (Drive, Output, Valve, the
- * path's Bias and Mode; Filter off, Bypass off), Standard quality, 48 kHz, stereo. A sine on both channels at each
+ * path's Bias and Mode; Filter off, Bypass off, 6AS6 Maths at its default), Standard quality, 48 kHz, stereo. A sine on both channels at each
  * test level (100 Hz, 1 kHz or 10 kHz), 1.25 s: the first 1.0 s settles the stage (6AS6: the slowest coupling RC is
  * 0.127 s), and the last 0.25 s (whole cycles at each frequency) is measured with a single-bin DFT for the fundamental, and for the RMS and the sample peak.
  *
@@ -90,7 +90,9 @@ Result measure(VST3::Hosting::PluginFactory& factory, const VST3::Hosting::Class
         mapvs::to_norm(mapvs::kDriveRange, lv.drive), mapvs::to_norm(mapvs::kBiasRange, s.bias12),
         mapvs::to_norm(mapvs::kOutputRange, 1.0), mapvs::quality_to_norm(mapvs::kStandard), 0.0,
         mapvs::index_to_norm(s.valve, mapvs::kNumValves), mapvs::to_norm(mapvs::kBias6Range, s.bias6),
-        mapvs::index_to_norm(s.mode6, mapvs::kNumModes6), mapvs::index_to_norm(mapvs::kFilterOff, mapvs::kNumFilters6)};
+        mapvs::index_to_norm(s.mode6, mapvs::kNumModes6), mapvs::index_to_norm(mapvs::kFilterOff, mapvs::kNumFilters6),
+        mapvs::index_to_norm(mapvs::kMath6Default, mapvs::kNumMaths6)};
+    static_assert(mapvs::kNumParams == 10, "level_vst3: set every parameter in the state above");
     {   // the VST 3 state layout of map_params.h: head version, 5 values, the #114 extension
         IPtr<MemoryStream> st = owned(new MemoryStream);
         IBStreamer w(st, kLittleEndian);
@@ -169,8 +171,8 @@ int main(int argc, char** argv) {
         if (c.category() == kVstAudioEffectClass) { ci = &c; break; }
     if (!ci) { std::fprintf(stderr, "FAIL: no audio effect class\n"); return 1; }
 
-    std::printf("levels through %s: Standard, 48 kHz, a sine at the level, Drive and frequency listed, Output 1, filter off\n",
-                path.c_str());
+    std::printf("levels through %s: Standard, 48 kHz, a sine at the level, Drive and frequency listed, Output 1, filter off, "
+                "6AS6 Maths %s\n", path.c_str(), mapvs::kMath6Names[mapvs::kMath6Default]);
     std::printf("map: input %.6g V per FS; output FS per volt: 12AX7 1/%.6g, 6AS6 1/%.6g\n", mapvs::kVoltsPerFullScale,
                 1.0 / mapvs::full_scale_per_volt(mapvs::k12AX7), 1.0 / mapvs::full_scale_per_volt(mapvs::k6AS6));
     constexpr std::size_t NS = sizeof kSettings / sizeof kSettings[0], NL = sizeof kLevels / sizeof kLevels[0];

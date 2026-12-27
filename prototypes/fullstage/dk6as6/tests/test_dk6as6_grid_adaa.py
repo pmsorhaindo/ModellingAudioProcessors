@@ -1,11 +1,13 @@
 """Independent integral, Jacobian, state and offline renderer checks for #154."""
 import hashlib
+import os
 from pathlib import Path
 
 import numpy as np
 import pytest
 from scipy.integrate import quad
 
+from cpp.build import compiler
 from dk6as6 import grid_adaa, inaudible, pentode
 from dk6as6.grid_adaa_measure import build_screen, render
 from dk6as6.lpf import Stage
@@ -73,6 +75,10 @@ def test_split_without_adaa_matches_original_solver():
 
 @pytest.fixture(scope="module")
 def native(tmp_path_factory):
+    if compiler() is None:
+        if os.environ.get("CI"):
+            pytest.fail("no C++ compiler on CI (g++ expected on the runner)")
+        pytest.skip("no C++ compiler (set CXX)")
     path = tmp_path_factory.mktemp("grid_adaa") / "grid_adaa.so"
     build_screen(path)
     return path

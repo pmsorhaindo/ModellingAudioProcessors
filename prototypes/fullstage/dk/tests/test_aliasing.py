@@ -126,3 +126,14 @@ def test_guard_records_compare_each_ci_tone_to_its_own_baseline(fs):
         own_baseline = base["values"][r["key"]]["tones"][str(r["tone"])]
         assert r["baseline_dbc"] == own_baseline["total_dbc"]
         assert r["delta_db"] == r["measured_dbc"] - own_baseline["total_dbc"]
+
+
+@pytest.mark.parametrize("bad", [math.nan, math.inf])
+@pytest.mark.parametrize("at", [0, 1, 2])
+def test_non_finite_total_fails_the_limit_wherever_it_is(at, bad):
+    totals = [-300.0, -300.0]
+    totals.insert(at, bad)
+    recs = [dict(setting="standard", filt="fir", drive=2.0, tone=1000 + i, total_dbc=v) for i, v in enumerate(totals)]
+    assert A.worst(recs, "standard", "fir", 2.0)["tone"] == 1000 + at
+    total, tone, _, ok = A.check_limits(recs)[("standard", "fir", 2.0)]
+    assert tone == 1000 + at and not math.isfinite(total) and not ok

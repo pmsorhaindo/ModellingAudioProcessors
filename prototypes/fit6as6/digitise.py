@@ -21,6 +21,12 @@ SRC_URL = "https://frank.pocnet.net/sheets/084/6/6AS6.pdf"
 DPI = 200
 
 
+def plot_path(name):
+    """plots/<name>, creating the gitignored directory (absent from a fresh checkout)."""
+    os.makedirs(os.path.join(HERE, "plots"), exist_ok=True)
+    return os.path.join(HERE, "plots", name)
+
+
 def render(page):
     out = os.path.join(DS, f"ge-{page}.png")
     if not os.path.exists(out):
@@ -191,7 +197,7 @@ def page3():
     # draw calibration ticks
     for v in range(0, 281, 50):
         d.line([V2x(v), I2y(0) + 8, V2x(v), I2y(0) + 20], fill=(0, 160, 0), width=3)
-    ov.crop((250, 560, 1370, 1360)).save(os.path.join(HERE, "plots", "overlay_page3_plate.png"))
+    ov.crop((250, 560, 1370, 1360)).save(plot_path("overlay_page3_plate.png"))
     return rows_out, dict(px_per_V=kx[0], x_at_0V=kx[1], px_per_mA=ky[0], y_at_0mA=ky[1])
 
 
@@ -236,7 +242,7 @@ def page4():
                                  Ec3_V=round(x2V(x), 3), Eb_V=120, I_mA=round(y2I(y), 4),
                                  x_px=x, y_px=round(y, 1), on_gridline=0))
             d.ellipse([x - 4, y - 4, x + 4, y + 4], outline=(255, 0, 0), width=2)
-    ov.crop((880, 190, 1370, 830)).save(os.path.join(HERE, "plots", "overlay_page4_suppressor.png"))
+    ov.crop((880, 190, 1370, 830)).save(plot_path("overlay_page4_suppressor.png"))
     return rows_out, dict(px_per_V=kx[0], x_at_0V=kx[1], px_per_mA=ky[0], y_at_0mA=ky[1])
 
 
@@ -672,8 +678,7 @@ def ray_graph(key):
             d.ellipse([x - 4, y - 4, x + 4, y + 4], outline=rgb, width=2)
         for x, y, _, _ in traces[(q, lab)]:
             d.point((x, y), fill=(0, 200, 0))
-    os.makedirs(os.path.join(HERE, "plots"), exist_ok=True)
-    ov.crop(G["crop"]).save(os.path.join(HERE, "plots", f"overlay_raytheon_{key}.png"))
+    ov.crop(G["crop"]).save(plot_path(f"overlay_raytheon_{key}.png"))
     assert not shared, (key, shared)
     return rows, info
 

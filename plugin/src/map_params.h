@@ -30,7 +30,8 @@ namespace mapvs {
  *            same way (64.51x / 9.850x at P1 0.45 mA, grid current on, filter off), so its default matches the
  *            12AX7's (measured +0.07 dB, both). Other biases and modes keep the stage's own gain change (P1 0.3 mA
  *            -3.1 dB, T 0.45 mA +2.4 dB re P1 0.45 mA): the plugin does not compensate it.
- * Re-measure (map_level_vst3 --report) whenever a core's gain changes (#164). Neither is a calibration to hardware. */
+ * Re-measure (map_level_vst3 --report) whenever a core's gain changes (re-measured after #164 on 27 Dec 2026: unchanged).
+ * Neither is a calibration to hardware. */
 inline constexpr double kVoltsPerFullScale = 1.0;
 inline constexpr double kFullScalePerVolt12AX7 = 1.0 / 64.0;
 inline constexpr double kFullScalePerVolt6AS6 = 1.0 / 9.772;
@@ -45,7 +46,8 @@ enum ParamID : std::uint32_t {
     kBias6 = 6,      // 6AS6 path: target DC cathode current, mA (#110)
     kMode6 = 7,      // 6AS6 path: P1 / T / P2 (experimental) (#111)
     kFilter6 = 8,    // 6AS6 path: post-distortion low-pass Off / 4k / 7k (#103)
-    kNumParams = 9
+    kMath6 = 9,      // 6AS6 valve law: Fast / Exact (#164)
+    kNumParams = 10
 };
 inline constexpr int kNumParamsV1 = 5;               // the pre-#114 parameter set (Drive .. Bypass)
 
@@ -97,6 +99,10 @@ enum Filter6 : int { kFilterOff = 0, kFilter4k = 1, kFilter7k = 2, kNumFilters6 
 inline constexpr int kFilter6Default = kFilterOff;
 inline constexpr const char* kFilter6Names[kNumFilters6] = {"Off", "4k", "7k"};
 
+enum Math6 : int { kFast = 0, kExact = 1, kNumMaths6 = 2 };
+inline constexpr int kMath6Default = kFast;
+inline constexpr const char* kMath6Names[kNumMaths6] = {"Fast", "Exact"};
+
 /* Reported tail beyond the latency, per path; provisional choices, not measured decays.
  *   12AX7: 0.2 s, about 6 time constants of Ck * Rk = 22 uF * 1.5 kOhm = 33 ms (the slowest RC of dk/circuit.py).
  *   6AS6: 0.8 s, about 6 time constants of its slowest coupling RC, Cout * (Ra + Rl) = 100 nF * 1.27 MOhm = 0.127 s
@@ -117,7 +123,7 @@ inline double clamp_range(const Range& r, double v) {
     return v < r.min ? r.min : (v > r.max ? r.max : v);
 }
 
-// list parameters (Quality, Valve, Mode, Filter): index <-> normalized, the VST 3 StringListParameter convention
+// list parameters (Quality, Valve, Mode, Filter, Maths): index <-> normalized, the VST 3 StringListParameter convention
 inline int clamp_index(int i, int count) { return i < 0 ? 0 : (i >= count ? count - 1 : i); }
 inline int index_from_norm(double norm, int count) { return clamp_index(int(clamp01(norm) * (count - 1) + 0.5), count); }
 inline double index_to_norm(int i, int count) { return double(clamp_index(i, count)) / double(count - 1); }
@@ -154,6 +160,7 @@ inline double default_plain(std::uint32_t id) {
     case kBias6: return kBias6Range.def;
     case kMode6: return double(kMode6Default);
     case kFilter6: return double(kFilter6Default);
+    case kMath6: return double(kMath6Default);
     default: return 0.0;
     }
 }
@@ -168,6 +175,7 @@ inline double sanitize_plain(std::uint32_t id, double v) {
     case kBias6: return clamp_range(kBias6Range, v);
     case kMode6: return double(index_from_plain(v, kNumModes6, kMode6Default));
     case kFilter6: return double(index_from_plain(v, kNumFilters6, kFilter6Default));
+    case kMath6: return double(index_from_plain(v, kNumMaths6, kMath6Default));
     default: return 0.0;
     }
 }
@@ -184,6 +192,7 @@ inline double default_norm(std::uint32_t id) {
     case kBias6: return to_norm(kBias6Range, kBias6Range.def);
     case kMode6: return index_to_norm(kMode6Default, kNumModes6);
     case kFilter6: return index_to_norm(kFilter6Default, kNumFilters6);
+    case kMath6: return index_to_norm(kMath6Default, kNumMaths6);
     default: return 0.0;
     }
 }
@@ -194,7 +203,7 @@ inline double default_norm(std::uint32_t id) {
  *     exactly the pre-#114 layout, which a pre-#114 build reads (it checks the version, reads 5 doubles and ignores
  *     what follows), so rolling back keeps those values;
  *   then the #114 extension: int32 kStateExtMagic, int32 kStateExtVersion, and the kNumParamsExt doubles Valve, 6AS6
- *     Bias, Mode, Filter.
+ *     Bias, Mode, Filter (extension v1), followed by Maths (v2, defaults to Fast when absent).
  * A state that ends after the 5 values, or continues with anything but the magic, is from before #114 (the 12AX7
  * plugin): it loads on the 12AX7 path with the 6AS6 values at their defaults. An extension with a later version is
  * read for the values this build knows. Refused, and nothing changes: another head version, a stream short of the
@@ -206,9 +215,9 @@ inline double default_norm(std::uint32_t id) {
  * restored value goes through sanitize_plain(). */
 inline constexpr std::int32_t kStateVersion = 1;
 inline constexpr std::int32_t kStateExtMagic = 0x47595232;   // "GYR2"
-inline constexpr std::int32_t kStateExtVersion = 1;
+inline constexpr std::int32_t kStateExtVersion = 2;
 inline constexpr int kNumParamsExt = int(kNumParams) - kNumParamsV1;
-inline constexpr std::int32_t kAUStateVersion = 2;
+inline constexpr std::int32_t kAUStateVersion = 3;
 inline constexpr const char* kAUStateKey = "gyre-state-version";
 
 /* Decode the values of a VST 3 state (already read from the stream): base = the 5 head values, ext = the extension's

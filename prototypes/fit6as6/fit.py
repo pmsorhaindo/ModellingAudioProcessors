@@ -341,6 +341,7 @@ for ax, g in zip(axs.flat, dict.fromkeys(r["graph"] for r in RAY)):
     ax.axhspan(LOW[0] * 1e3, LOW[1] * 1e3, color="0.92", zorder=0)
     ax.legend(fontsize=6, ncol=2)
 plt.tight_layout()
+os.makedirs(os.path.join(HERE, "plots"), exist_ok=True)      # gitignored, so absent from a fresh checkout
 plt.savefig(os.path.join(HERE, "plots", "fit_comparison.png"), dpi=100)
 
 if __name__ == "__main__":
