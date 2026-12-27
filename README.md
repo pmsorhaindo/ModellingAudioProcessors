@@ -73,6 +73,12 @@ Testing is in Ableton Live only; other hosts are out of scope for now (#182, clo
   right stage at the first stereo block (#183, PR #189). The engine test checks for no allocation, lock or listed
   syscall on the audio thread, and offline renders through both plugins null exactly against each path's C++ core.
   The host shows its generic parameter UI.
+- **Reference level** (#181, PR #188; `plugin/README.md`, "Host full scale ↔ volts"). 0 dBFS at Drive 1 is 1 V at
+  the stage input on both paths. Each path has its own output map (12AX7 1/64, 6AS6 1/9.772 full scale per volt), so
+  at Drive 1 / Output 1 both defaults play small signals at unity (+0.07 dB, matched within 0.1 dB, checked through
+  the VST 3 by `map_level_vst3`). Other 6AS6 biases and modes keep their own gain, and driven the 6AS6 path is louder
+  (trim it with Output). Michael signed off the listening check on 27 Dec 2026. It is a chosen reference, not a
+  calibration to hardware.
 - **Plugin checks and install** (#140, #142). The macOS plugin CI job builds both bundles and runs the Steinberg
   validator, `auval` and pluginval at strictness 10 on pushes to `main`, ready PRs and manual dispatch; manual runs
   keep the bundles as Actions artifacts for seven days. `plugin/install.sh` installs a build locally, and
@@ -99,8 +105,6 @@ Testing is in Ableton Live only; other hosts are out of scope for now (#182, clo
   by 18.7 dB at 48 kHz and 12.7 dB at 44.1 kHz; HQ meets it for inputs below 20 kHz. Michael chose Standard for CPU
   (27 Nov 2026, `plugin/README.md`, "Default Quality and CPU"). Inputs between 20 kHz and Nyquist image into the
   audio band on both stages (#147).
-- **Level.** The host full scale ↔ stage volts mapping is provisional, and at the same Output the 6AS6 path plays
-  about 14–19 dB quieter than the 12AX7 path at small signals (#181; draft PR #188 is open, not merged).
 - **Sample rates still untested:** the 6AS6 stage against ngspice at any rate but 48 kHz, apart from the T-mode
   checks at 44.1 kHz above, and its aliasing at any rate but 44.1 and 48 kHz; rates other than the six listed above
   (the 12AX7 core's `prepare()` accepts any positive rate; the 6AS6 core's refuses host rates below about 4 kHz at

@@ -51,11 +51,15 @@ static const std::size_t N0 = 5120;                  // the move: a multiple of 
 static const std::size_t NS = 14400;                 // 0.3 s
 
 /* Limits (full scale at the engine output). Bias: the core limits of cpp/test_core.cpp (3e-4 V silence, 2e-2 V with
- * a sine, at the stage output) through the plugin's 1/64 FS per volt. Drive / Output: the engine's ramps are the
- * reference ramps, so only float output rounding remains; the limit is 1e-6 FS (-120 dBFS); measured 0 on an Apple M1 (bit-equal
- * to the reference ramps, RESULTS-smoothing.md). Every move must also beat the unsmoothed jump by MIN_REDUCTION. */
-static const double LIMIT_BIAS_SILENCE = 3e-4 * mapvs::kFullScalePerVolt;
-static const double LIMIT_BIAS_SINE = 2e-2 * mapvs::kFullScalePerVolt;
+ * a sine, at the stage output) through each path's own FS per volt (map_params.h, #181: 12AX7 1/64; the 6AS6 path has
+ * its own output map, so the same stage-volt limits are a different number of FS there, and so are its steps).
+ * Drive / Output: the engine's ramps are the reference ramps, so only float output rounding remains; the limit is
+ * 1e-6 FS (-120 dBFS); measured 0 on an Apple M1 (bit-equal to the reference ramps, RESULTS-smoothing.md). Every move
+ * must also beat the unsmoothed jump by MIN_REDUCTION. */
+static const double LIMIT_BIAS_SILENCE_12 = 3e-4 * mapvs::kFullScalePerVolt12AX7;
+static const double LIMIT_BIAS_SINE_12 = 2e-2 * mapvs::kFullScalePerVolt12AX7;
+static const double LIMIT_BIAS_SILENCE_6 = 3e-4 * mapvs::kFullScalePerVolt6AS6;
+static const double LIMIT_BIAS_SINE_6 = 2e-2 * mapvs::kFullScalePerVolt6AS6;
 static const double LIMIT_GAIN = 1e-6;
 static const double MIN_REDUCTION = 30.0;
 
@@ -136,7 +140,7 @@ static void gain_reference(const Signal& x, const Params& a, const Params& b, in
     oL.resize(NS);
     oR.resize(NS);
     for (std::size_t i = 0; i < NS; ++i) {
-        const double g = ramp_at(i, a.output, b.output, len) * mapvs::kFullScalePerVolt;
+        const double g = ramp_at(i, a.output, b.output, len) * mapvs::kFullScalePerVolt12AX7;
         oL[i] = double(float(g * yl[i]));
         oR[i] = double(float(g * yr[i]));
     }
@@ -168,7 +172,7 @@ static Vec bias_reference(const std::vector<float>& xf, double drive, double out
             }
             s->process_internal(&u[j], &v[j], nullptr, nullptr, 1);
         }
-        y[i] = double(float(output * mapvs::kFullScalePerVolt * r.down(v)));
+        y[i] = double(float(output * mapvs::kFullScalePerVolt12AX7 * r.down(v)));
     }
     delete s;
     return y;
@@ -244,7 +248,7 @@ static void test_moves(mapvs::Engine& e) {
             const double w = std::max(worst_step(yl, rl), worst_step(yr, rr));
             const double wb = std::max(worst_step(bl, rl), worst_step(br, rr));
             const double raw = std::max(worst_step(yl, Vec(NS, 0.0)), worst_step(yr, Vec(NS, 0.0)));
-            const double lim = !bias ? LIMIT_GAIN : amp == 0.0 ? LIMIT_BIAS_SILENCE : LIMIT_BIAS_SINE;
+            const double lim = !bias ? LIMIT_GAIN : amp == 0.0 ? LIMIT_BIAS_SILENCE_12 : LIMIT_BIAS_SINE_12;
             // in silence the gain moves have nothing to step (the stage rests at 0 V): w = wb = 0
             const bool reduced = wb == 0.0 ? w == 0.0 : wb / std::max(w, 1e-300) >= MIN_REDUCTION;
             if (wb > 0.0) red_min = std::min(red_min, wb / std::max(w, 1e-300));
@@ -312,7 +316,7 @@ static Vec drive_internal(const std::vector<float>& xf, double d0, double d1, in
             u[j] *= g0 + (t - f) * (g1 - g0);
             s->process_internal(&u[j], &v[j], nullptr, nullptr, 1);
         }
-        y[i] = double(float(mapvs::kFullScalePerVolt * r.down(v)));
+        y[i] = double(float(mapvs::kFullScalePerVolt12AX7 * r.down(v)));
     }
     delete s;
     return y;
@@ -389,7 +393,7 @@ static Vec volts_in(const std::vector<float>& xf, double drive) {
 }
 static Vec to_fs(const Vec& y, double output) {      // stage volts -> the engine's float output
     Vec o(y.size());
-    for (std::size_t i = 0; i < y.size(); ++i) o[i] = double(float(output * mapvs::kFullScalePerVolt * y[i]));
+    for (std::size_t i = 0; i < y.size(); ++i) o[i] = double(float(output * mapvs::kFullScalePerVolt6AS6 * y[i]));
     return o;
 }
 // one channel through the direct 6AS6 core at constant settings (drive and output applied as the engine does)
@@ -454,7 +458,7 @@ static void test_6as6_moves(mapvs::Engine& e) {
                             v[i] = double(xf[i]) * ramp_at(i, m.a.drive, m.b.drive, len) * mapvs::kVoltsPerFullScale;
                         s->process(v.data(), y.data(), NS);
                         for (std::size_t i = 0; i < NS; ++i)
-                            y[i] = double(float(ramp_at(i, m.a.output, m.b.output, len) * mapvs::kFullScalePerVolt * y[i]));
+                            y[i] = double(float(ramp_at(i, m.a.output, m.b.output, len) * mapvs::kFullScalePerVolt6AS6 * y[i]));
                         return y;
                     };
                     (len == 1 ? bl : rl) = run_ch(x.L);
@@ -463,7 +467,7 @@ static void test_6as6_moves(mapvs::Engine& e) {
             }
             const double w = std::max(worst_step(yl, rl), worst_step(yr, rr));
             const double wb = std::max(worst_step(bl, rl), worst_step(br, rr));
-            const double lim = !bias ? LIMIT_GAIN : amp == 0.0 ? LIMIT_BIAS_SILENCE : LIMIT_BIAS_SINE;
+            const double lim = !bias ? LIMIT_GAIN : amp == 0.0 ? LIMIT_BIAS_SILENCE_6 : LIMIT_BIAS_SINE_6;
             const bool reduced = wb <= lim ? true : wb / std::max(w, 1e-300) >= MIN_REDUCTION;
             if (wb > lim) red_min = std::min(red_min, wb / std::max(w, 1e-300));
             double& acc = !bias ? worst_gain : amp == 0.0 ? worst_sil : worst_sine;
@@ -481,7 +485,7 @@ static void test_6as6_moves(mapvs::Engine& e) {
  * "always running" (both modes from the start, crossfaded over the switch's span) the limits are #73's in silence and
  * the switch's own loosened sine limit at Drive 1 (LIMIT_SWITCH_SINE: Michael, PR #161, 1 Dec 2026); at Drive 8 the
  * new mode's own settling dominates, so there it is printed (Michael, 27 Nov 2026). */
-static const double LIMIT_SWITCH_SINE = 0.5 * mapvs::kFullScalePerVolt;   // the core's LIMIT_SWITCH_STEP_SINE, 0.5 V
+static const double LIMIT_SWITCH_SINE = 0.5 * mapvs::kFullScalePerVolt6AS6;   // the core's LIMIT_SWITCH_STEP_SINE, 0.5 V
 static const double MIN_SWITCH_REDUCTION = 2.0;   // the core's MIN_SWITCH_REDUCTION_HARD (measured >= 3.17x there)
 static void test_6as6_switches(mapvs::Engine& e) {
     const int span = int(std::nearbyint(dk6as6::LIVE_OUT_S * FS)) + int(std::nearbyint(dk6as6::LIVE_BRIDGE_S * FS)) +
@@ -521,7 +525,7 @@ static void test_6as6_switches(mapvs::Engine& e) {
                                 name.c_str(), w, d, wh);
                     continue;
                 }
-                const double lim = amp == 0.0 ? LIMIT_BIAS_SILENCE : LIMIT_SWITCH_SINE;
+                const double lim = amp == 0.0 ? LIMIT_BIAS_SILENCE_6 : LIMIT_SWITCH_SINE;
                 const double need = amp == 0.0 ? MIN_REDUCTION : MIN_SWITCH_REDUCTION;
                 const bool reduced = amp == 0.0 && wh <= lim ? true : wh / std::max(w, 1e-300) >= need;
                 if (amp > 0.0) red_min = std::min(red_min, wh / std::max(w, 1e-300));
@@ -634,7 +638,7 @@ static Vec drive_internal6(const std::vector<float>& xf, double d0, double d1, i
             u[j] *= g0 + (t - f) * (g1 - g0);
             s->process_internal(&u[j], &v[j], 1);
         }
-        y[i] = double(float(mapvs::kFullScalePerVolt * r.down(v)));
+        y[i] = double(float(mapvs::kFullScalePerVolt6AS6 * r.down(v)));
     }
     return y;
 }

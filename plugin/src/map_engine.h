@@ -31,7 +31,8 @@
  * Drive and Output: linear ramps over 20 ms in the wrapper, applied per sample at the host rate. Drive is applied to
  * the input before the stage, so before its upsampler (the drive-aliasing check in tests/smoothing_test.cpp). The
  * cores' own drive and output stay 1.0, so the host-to-volts mapping (map_params.h) is folded into the ramp targets,
- * in one place, and is the same for both paths.
+ * in one place: the input map is the same for both paths, the output map is the running path's (#181), and a valve
+ * switch lands the Output gain on the new path's map at its silent point (adopt()).
  *
  * Latency: one constant per sample rate (reported_latency_for(): the largest of every valve and quality there), so no
  * switch changes what the host compensates and nothing has to tell the host anything. Each slot's output is delayed by
