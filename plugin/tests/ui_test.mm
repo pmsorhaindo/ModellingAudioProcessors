@@ -694,17 +694,26 @@ void smoke_p3_p4_checks(Window& w, WKWebView* wk, Probe& probe) {
     //   latched       the same, but the hardware state still says the button is down, for seconds (the b4f2cd6
     //                 trace, 26 Dec: pressedMouseButtons, the CG HID and session states, PointerEvent.buttons all 1)
     //                 served to WebKit's tracking area first, to the editor's first, or to WebKit's only
+    //   + release point  the drag ends with a dragged event that moves nothing (the automation's move to the release
+    //                 point), still latched, so it is announced to the page: the 3b27bbe AU run (27 Dec), where that
+    //                 announcement was left over and let the plain move through, WebKit's area served first
+    //   + stale       one more announcement the page cannot tell from a real one, just before the move: the page's
+    //                 own check is beaten, so only the native side (edits of a press it has ended are void) holds
     // each on the pointer's way up to Power (10 steps) or as one event at Power's place (a warp).
-    struct Variant { const char* name; bool as_drag, steps, hw_up; Areas areas; };
+    enum Tail { kNone, kReleasePoint, kStale };
+    struct Variant { const char* name; bool as_drag, steps, hw_up; Areas areas; Tail tail; };
     const Variant variants[] = {
-        {"dragged, moves", true, true, true, Areas::kAll},
-        {"dragged, warp", true, false, true, Areas::kAll},
-        {"moved, moves", false, true, true, Areas::kAll},
-        {"moved, warp", false, false, true, Areas::kAll},
-        {"latched, WebKit's area first, moves", false, true, false, Areas::kWebKitFirst},
-        {"latched, WebKit's area first, warp", false, false, false, Areas::kWebKitFirst},
-        {"latched, the editor's area first, warp", false, false, false, Areas::kEditorFirst},
-        {"latched, WebKit's area only, warp", false, false, false, Areas::kWebKitOnly},
+        {"dragged, moves", true, true, true, Areas::kAll, kNone},
+        {"dragged, warp", true, false, true, Areas::kAll, kNone},
+        {"moved, moves", false, true, true, Areas::kAll, kNone},
+        {"moved, warp", false, false, true, Areas::kAll, kNone},
+        {"latched, WebKit's area first, moves", false, true, false, Areas::kWebKitFirst, kNone},
+        {"latched, WebKit's area first, warp", false, false, false, Areas::kWebKitFirst, kNone},
+        {"latched, the editor's area first, warp", false, false, false, Areas::kEditorFirst, kNone},
+        {"latched, WebKit's area only, warp", false, false, false, Areas::kWebKitOnly, kNone},
+        {"latched + release point, WebKit's area first, warp", false, false, false, Areas::kWebKitFirst, kReleasePoint},
+        {"latched + release point, WebKit's area first, moves", false, true, false, Areas::kWebKitFirst, kReleasePoint},
+        {"latched + stale, WebKit's area first, warp", false, false, false, Areas::kWebKitFirst, kStale},
     };
     const char* moved_path = "";
     for (const Variant& v : variants) {
@@ -728,6 +737,10 @@ void smoke_p3_p4_checks(Window& w, WKWebView* wk, Probe& probe) {
                 mouse(w.win, NSEventTypeLeftMouseDragged, NSMakePoint(kd.x, kd.y + step * i));
                 spin(0.05);
             }
+            if (v.tail == kReleasePoint) {                      // the release point: a dragged event moving nothing
+                mouse(w.win, NSEventTypeLeftMouseDragged, NSMakePoint(kd.x, kd.y + step * 3));
+                spin(0.05);
+            }
             spin(0.1);                                          // under the 250 ms the hardware fallback waits
             const double dragged = probe.norm(kDrive);
             // count the moves the page gets: the check is void if WebKit dropped them
@@ -735,6 +748,7 @@ void smoke_p3_p4_checks(Window& w, WKWebView* wk, Probe& probe) {
                    "addEventListener('pointermove', () => ++window.__moves, true); } 0");
             if (v.hw_up) hardware_up();                         // released; no event says so (latched: not even
                                                                 // the hardware state)
+            if (v.tail == kStale) js(wk, "gyre.nativeDragged(); 0");
             auto move = [&](NSPoint p) {
                 if (as_drag) mouse(w.win, NSEventTypeLeftMouseDragged, p);
                 else moved_path = webkit_mouse_moved(w.win, wk, p, v.areas);

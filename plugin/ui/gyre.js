@@ -223,12 +223,17 @@
         return;
       }
       if (native) {
+        // only a dragged event announced since the last move counts: each move uses up the announcements before it,
+        // also one that moves nothing (Live 12 AU P3, 27 Dec: the release point's dragged event moved nothing, and its
+        // announcement, left over, let the plain move to Power through)
+        const fresh = press.drags !== a.drags;
+        a.drags = press.drags;
         if (e.clientX === a.lx && e.clientY === a.ly) return;           // nothing moved (a pressure change, a re-send)
-        if (press.drags === a.drags) {                                   // no dragged event behind it: a plain move
+        if (!fresh) {                                                    // no dragged event behind it: a plain move
           finish("move without a dragged event (its release was lost)");
           return;
         }
-        a.drags = press.drags; a.lx = e.clientX; a.ly = e.clientY;
+        a.lx = e.clientX; a.ly = e.clientY;
       }
       h.move(e, (e.clientX - a.x) / scale, (e.clientY - a.y) / scale);
     });

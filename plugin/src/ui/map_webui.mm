@@ -80,8 +80,14 @@ struct WebEditor::Impl {
     unsigned hw_buttons() const;
     void check_hardware_release();
     void native_press();
-    void native_release(const char* how);
+    void native_release(const char* how, bool lost = false);
     void on_app_mouse(NSEvent* e);
+    /* #105 Live 12 AU P3 (27 Dec): a press the editor ended on a lost release (a plain move, the hardware fallback)
+     * can still get one more edit from the page, for a move WebKit had already sent it (the page learns of the end a
+     * moment later, on the same queue as that move). Those edits are void: the drag's gesture takes none until the page
+     * ends it, and the end sends the host's value back to the page. */
+    int dead_id = -1;                       // the gesture of such a press, until the page ends it
+    int dead_dropped = 0;
     void js(const char* code) { if (web) web->evaluateJavascript(code); }
 
     /* Drag trace (#105 Live 12 P3; opt-in, GYRE_TRACE above). While a press is open, the log gets what reached the
@@ -124,6 +130,11 @@ struct WebEditor::Impl {
     }
     void g_end(int id) {
         if (open_id != id) return;                      // stray end: nothing open on id
+        if (dead_id == id) {
+            if (dead_dropped) GYRE_LOG("%d late edit(s) of a drag whose press had ended dropped", dead_dropped);
+            dead_id = -1;
+            dead_dropped = 0;
+        }
         open_id = -1;
         GYRE_LOG("gesture end %d", id);
         if (cb.end_edit) cb.end_edit(id);
@@ -267,7 +278,7 @@ void wv_plain_move(id self, SEL, NSEvent* e) {
     if (!s) return;
     s->trace_event("plain mouse move over the web view", e, s->trace_moved);
     if ((s->native_down || s->page_drag) && !NSEqualPoints([e locationInWindow], s->last_loc))
-        s->native_release("plain mouse move (no button is down)");
+        s->native_release("plain mouse move (no button is down)", true);
 }
 Class move_watch_class() {                  // one per binary: the name carries an address inside this image
     static Class cls = [] {
@@ -447,9 +458,10 @@ void WebEditor::Impl::native_press() {
     js(buf);
 }
 
-void WebEditor::Impl::native_release(const char* how) {
+void WebEditor::Impl::native_release(const char* how, bool lost) {
     if (std::strcmp(how, "web view") != 0) webkit_up();
     if (!native_down && !page_drag) return;
+    if (lost && page_drag && open_id >= 0) dead_id = open_id;   // its late edits are void (dead_id)
     // a normal release in the web view is not news; any other way of ending a drag is what a host test needs to see
     if (page_drag && std::strcmp(how, "web view") != 0) GYRE_LOG("release (%{public}s) ends the page's drag", how);
     native_down = false;
@@ -479,7 +491,7 @@ void WebEditor::Impl::on_app_mouse(NSEvent* e) {
 void WebEditor::Impl::check_hardware_release() {
     if (!native_down && !page_drag) return;
     if ([NSDate timeIntervalSinceReferenceDate] - last_mouse < 0.25) return;
-    if ((hw_buttons() & 1u) == 0) native_release("button up (hardware)");
+    if ((hw_buttons() & 1u) == 0) native_release("button up (hardware)", true);
     else if (trace_on && !hold_logged) {
         hold_logged = true;
         GYRE_TRACE("trace native: fallback held off: no web-view mouse event for %.0f ms during press %llu, but the "
@@ -607,13 +619,16 @@ WebEditor::WebEditor(Callbacks cb, int w, int h, const char* format) : impl_(std
     constexpr int kLastId = int(kNumParams) - 1 < kMaxParams - 1 ? int(kNumParams) - 1 : kMaxParams - 1;
     s.web->bind("gyre_begin", [sp](const choc::value::ValueView& a) -> choc::value::Value {
         int id = 0;
-        if (arg_int(a, 0, 0, kLastId, id)) sp->g_begin(id);
+        if (!arg_int(a, 0, 0, kLastId, id)) return {};
+        if (id == sp->dead_id) sp->g_end(id);           // a new gesture on it: the void one is over
+        sp->g_begin(id);
         return {};
     });
     s.web->bind("gyre_set", [sp](const choc::value::ValueView& a) -> choc::value::Value {
         int id = 0;
         const double n = arg_number(a, 1, -1.0);
         if (!arg_int(a, 0, 0, kLastId, id) || !(n >= 0.0 && n <= 1.0)) return {};   // NaN / out-of-range values too
+        if (id == sp->dead_id) { ++sp->dead_dropped; return {}; }   // a move of a press that had already ended
         sp->g_set(id, n);
         return {};
     });

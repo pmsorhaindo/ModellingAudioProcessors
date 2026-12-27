@@ -165,7 +165,8 @@ one page (`ui/index.html`, `gyre.css`, `gyre.js`, three small textures), from Oh
     WebKit plain moves no native hook sees, while the editor's timer does not run), or, after ~0.3 s, the timer;
   - a plain mouse move over the web view while a press is open ends it. AppKit sends plain moves only with no button
     down; Live 12 left the hardware state "down" after a lost release. The page also moves a control only on a move
-    WebKit got as a dragged event, which the native side announces first;
+    WebKit got as a dragged event, which the native side announces first (one since the move before). After a press
+    ends on a lost release, the page's late edits for that drag are dropped until the page ends it;
   - after every gesture the editor re-sends the host's value, and every tick it polls the host's values, so a host
     change without a notification (an AU host's `AudioUnitSetParameter`, a deferred undo) is shown.
   `map_ui_test` covers these, in both formats:

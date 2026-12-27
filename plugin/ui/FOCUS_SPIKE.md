@@ -421,6 +421,44 @@ uses. Otherwise the editor and the page skip it. The normal lines stay, includin
 "release (plain mouse move (no button is down)) ends the page's drag", or "page: drag ended: move without a dragged
 event".
 
+## P3 in Live 12 on `3b27bbe` (observed by Nina, not by the agent), and the race fix
+
+VST 3 P3 passed 10 of 10. AU P3 failed once: run 1, cycle 1, Drive 0.00× → 6.80× at the move to Power. The debug
+trace showed why.
+
+- **The drag's last dragged event moved nothing.** It was the automation's move to the release point, at the place of
+  the one before. The hardware state was still latched "down", so the editor passed it on and announced it.
+- **That announcement was never used.** The page's move for it moved nothing, and the page returned before using the
+  announcement up.
+- **The plain move to Power then got through.** 1.26 s later, the native watch ended the press at once. But WebKit's
+  tracking area had evidently been served first: the page got the move before the release, and the left-over
+  announcement made it look like a dragged event. Drive moved, and the page's release came 1 to 2 ms later.
+- **VST 3 did not show it** because there, the release point's dragged event came with the hardware state up, so the
+  hardware guard ended the drag.
+
+**Fix, in two layers.**
+
+- **Page.** A move counts only if a dragged event was announced since the move before it. Every move uses up the
+  announcements before it, also one that moves nothing.
+- **Native, which has the final say.** When the editor ends a press on a lost release (a plain move, or the hardware
+  fallback), the page's later edits to that drag's parameter are dropped until the page ends the gesture. The end
+  sends the host's value back to the page. The log says how many were dropped ("late edit(s) of a drag whose press
+  had ended dropped").
+  - This does not depend on how late the page hears of the end. Those edits reach the editor only after it ended the
+    press, in the same dispatch as the move.
+  - A press that ends on a real release is not touched, so a drag's last edits are never dropped there.
+
+**Regression check (`map_ui_test`, both formats).** Each variant has the hardware state latched "down", WebKit's
+tracking area served first, and 5 cycles.
+
+- **Release point:** the drag ends with a dragged event that moves nothing, as in the AU run. On `3b27bbe` it fails
+  in both formats: Drive goes to 1.0, or one step further, at the move.
+- **Stale:** one more announcement the page cannot tell from a real one. It beats the page's own check, so only the
+  native drop holds. It fails on `3b27bbe`.
+- Both pass now. In the stale cycles, the log shows each late edit dropped.
+
+**Needed:** AU P3 and VST 3 P3 in Live 12 on the new build.
+
 ## Phase 2 smoke in Live 12 (the checklist)
 
 The checklist for the v0.1 editor (Phase 2), run in Live 12 on the target Mac, AU and VST 3; install as in the
