@@ -178,8 +178,17 @@ get_target_property(MAP_VST3_PACKAGE map_vst3 SMTG_PLUGIN_PACKAGE_PATH)
 target_compile_definitions(map_null_vst3 PRIVATE MAP_TEST_VST3_PATH="${MAP_VST3_PACKAGE}")
 add_dependencies(map_null_vst3 map_vst3)
 
+add_executable(map_level_vst3 tests/level_vst3.cpp                 # #181: the paths' levels through the VST 3
+    "${vst3sdk_SOURCE_DIR}/public.sdk/source/vst/hosting/plugprovider.cpp"
+    "${vst3sdk_SOURCE_DIR}/public.sdk/source/common/memorystream.cpp"
+    "${vst3sdk_SOURCE_DIR}/public.sdk/source/vst/hosting/module_mac.mm")
+target_link_libraries(map_level_vst3 PRIVATE sdk_hosting map_engine "-framework CoreFoundation" "-framework Foundation")
+target_compile_features(map_level_vst3 PRIVATE cxx_std_17)
+target_compile_definitions(map_level_vst3 PRIVATE MAP_TEST_VST3_PATH="${MAP_VST3_PACKAGE}")
+add_dependencies(map_level_vst3 map_vst3)
+
 # the validator is EXCLUDE_FROM_ALL with the SDK; build it with the default target
 add_custom_target(map_all ALL DEPENDS map_vst3 map_au validator map_engine_test map_rt_hooks map_smoothing_test map_switch_cpu map_null_au
-    map_null_vst3)
+    map_null_vst3 map_level_vst3)
 message(STATUS "[MAP] VST 3 bundle: ${MAP_VST3_PACKAGE}")
 message(STATUS "[MAP] AU bundle:    ${MAP_AU_BUNDLE}")

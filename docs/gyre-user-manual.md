@@ -49,8 +49,9 @@ a preset you have saved in your DAW.
 ### 4. First three things to try
 
 1. **Drive vs. Output and Bypass:** With audio looping, sweep **Drive** from `1.00×` up to `4.00×`–`6.00×` while
-   adjusting **Output** up or down to match the dry loudness *(the default `6AS6 DK` path has lower small-signal gain,
-   so you may need to raise **Output** at moderate Drive and lower it at heavy Drive)*. Toggle **Bypass** in your
+   adjusting **Output** up or down to match the dry loudness *(at Drive `1.00×` and Output `1.00×` the default
+   `6AS6 DK` path plays quiet signals at the dry level; it gets louder as Drive rises, so lower **Output** at heavy
+   Drive)*. Toggle **Bypass** in your
    host's generic parameter list—or **POWER** when the #105 custom editor is included—to compare the latency-aligned
    clean and saturated signals *(in AU, both host bypass and the plugin `Bypass` parameter must be off to hear
    processing)*.
@@ -95,11 +96,14 @@ custom editor; builds without #105 display the host parameter names directly.)*
 ### Shared controls
 
 - **Drive (`0.00–8.00 ×`, default `1.00×`):** Linear input gain before the valve stage (20 ms smooth ramp). Low settings
-  keep the stage clean; pushing Drive higher drives the valve harder into saturation and compression. *(In v0.1 the
-  level mapping is provisional: `0 dBFS` at `1.00×` feeds `1 V` into the stage, and `8.00×` feeds `8 V`.)*
+  keep the stage clean; pushing Drive higher drives the valve harder into saturation and compression. *(The reference
+  level: `0 dBFS` at `1.00×` feeds `1 V` into the stage, and `8.00×` feeds `8 V`.)*
 - **Output (`0.00–4.00 ×`, default `1.00×`):** Linear post-stage trim / makeup gain (20 ms smooth ramp). Use it to match
-  bypassed loudness as you change Drive, Mode, or Valve. *(The two valve paths are not yet level-matched in v0.1: at
-  small signals `6AS6 DK` plays roughly 14–19 dB quieter than `12AX7 DK` for the same Output setting.)*
+  bypassed loudness as you change Drive, Mode, or Valve. *(The two valve paths are level-matched at their defaults: at
+  Drive and Output `1.00×`, quiet signals come out of `6AS6 DK` (P1, `0.450 mA`) and `12AX7 DK` at the level they went
+  in, within 0.1 dB. Other Bias and Mode settings keep their own gain. Driven hard, `6AS6 DK` compresses less and plays
+  louder than `12AX7 DK`: a full-scale input at Drive `8.00×` comes out about 11 dB louder, above full scale, so trim
+  it with Output.)*
 - **Quality (`Eco` / `Standard` / `HQ`, default `Standard`):** Internal oversampling, to keep the aliasing from the
   valve's distortion out of the audio band.
   - On **`6AS6 DK`** each setting is a target *internal* sample rate, so the factor falls as your project's sample rate
@@ -137,8 +141,9 @@ custom editor; builds without #105 display the host parameter names directly.)*
   - **`6AS6 DK` (default):** Dual-control pentode distortion stage with **6AS6 Bias**, **Mode**, and **Filter**.
   - **`12AX7 DK` (v0.1 legacy comparison):** Single 12AX7 common-cathode triode stage with **12AX7 Bias** (6AS6 Mode
     and Filter are inactive while on this path).
-  - Switching paths rebuilds in the background with a 5 ms fade out / 5 ms fade in. Lower **Output** before switching
-    from `6AS6 DK` to `12AX7 DK`, as `12AX7 DK` has higher small-signal gain.
+  - Switching paths rebuilds in the background with a 5 ms fade out / 5 ms fade in. At the defaults both paths play quiet
+    signals at the same level; at heavy Drive lower **Output** before switching from `12AX7 DK` to `6AS6 DK`, which
+    is louder there.
 
 ### 6AS6 controls (active when Valve = `6AS6 DK`)
 
