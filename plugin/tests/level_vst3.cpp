@@ -11,7 +11,7 @@
  * Checked (exit status 1 otherwise), at the small-signal level (0.05 V peak at the stage, -26.0 dBFS at Drive 1, 1 kHz)
  * and Drive = Output = 1: each path's default setting (12AX7 Bias 1.0; 6AS6 P1 0.45 mA) is at unity gain within
  * kDefaultTolDb, and the two defaults match within kMatchTolDb. That is the reference level (plugin/README.md, "Host
- * full scale <-> volts"). The other 6AS6 settings (P1 0.3 mA, T 0.45 mA, P2 experimental), the other frequencies and
+ * full scale <-> volts"). The other 6AS6 settings (P1 0.3 mA, T 0.35 mA, P2 experimental), the other frequencies and
  * the driven levels are printed, not checked: there the paths differ by their own circuits' gain and compression.
  *
  *   map_level_vst3 [path.vst3] [--report]     --report: also print the per-volt gains (stage output volts over
@@ -55,7 +55,7 @@ const Setting kSettings[] = {
     {"12AX7 Bias 1.0 (default)", mapvs::k12AX7, 1.0, 0.45, mapvs::kP1, true, true},
     {"6AS6 P1 0.3 mA", mapvs::k6AS6, 1.0, 0.3, mapvs::kP1, true, false},
     {"6AS6 P1 0.45 mA (default)", mapvs::k6AS6, 1.0, 0.45, mapvs::kP1, true, true},
-    {"6AS6 T 0.45 mA", mapvs::k6AS6, 1.0, 0.45, mapvs::kT, true, false},
+    {"6AS6 T 0.35 mA (the T cap, #113)", mapvs::k6AS6, 1.0, 0.35, mapvs::kT, true, false},
     {"6AS6 P2 0.45 mA (experimental)", mapvs::k6AS6, 1.0, 0.45, mapvs::kP2, false, false},
 };
 struct Level { const char* name; double peak, drive, f0; };      // input sine peak (FS), Drive, frequency (Hz)

@@ -14,7 +14,7 @@
  *   1. the line: its matrices against build_pack_at_rk, the table's Rk and exact()'s against Brent (cathode_resistor),
  *      the recentred operating point against build_pack's;
  *   2. at rest after a move: the stage against a stage prepared at the target;
- *   3. fast full-range bias moves (P1 0.1 <-> 0.6, T 0.1 <-> 0.5, P2 0.1 <-> 0.6 mA, 20 ms) in silence and under a
+ *   3. fast full-range bias moves (P1 0.1 <-> 0.6, T 0.1 <-> 0.35, P2 0.1 <-> 0.6 mA, 20 ms) in silence and under a
  *      1 V and an 8 V 220 Hz sine: worst step against a continuous reference (an exact pack at every internal sample),
  *      against the unsmoothed swap (one exact pack adopted at the block boundary);
  *   4. mode switches (all six ordered pairs), one voice: worst step against the ideal crossfade of the two modes each
@@ -110,7 +110,7 @@ static Vec sine(double amp, double f = 220.0, std::size_t n = NS) {
 }
 
 // the plugin's ranges (map_params.h kBias6Range, kTBiasCapMa; P2 experimental)
-static const LineRange RANGES[3] = {{0.1, 0.6, false}, {0.1, 0.5, false}, {0.1, 0.6, true}};
+static const LineRange RANGES[3] = {{0.1, 0.6, false}, {0.1, 0.35, false}, {0.1, 0.6, true}};   // T: 0.35 (#113)
 static double hi_of(Mode m) { return RANGES[int(m)].hi_ma; }
 
 struct Bench {
@@ -125,7 +125,7 @@ struct Bench {
 struct SwitchTimes { double out = LIVE_OUT_S, bridge = LIVE_BRIDGE_S, in = LIVE_IN_S; };
 static std::unique_ptr<LiveStage> make_live(const Bench& b, Mode m, double bias, Lpf lpf = Lpf::off,
                                             const SwitchTimes& t = SwitchTimes{}) {
-    // the pack at the bias the mode allows (T: at most 0.5 mA), the target the bias asked for (as the plugin does)
+    // the pack at the bias the mode allows (T: at most 0.35 mA), the target the bias asked for (as the plugin does)
     std::unique_ptr<LiveStage> s(new LiveStage);
     Pack p;
     Status st = build_pack(p, FS * b.q.os, settings_of(m, std::min(bias, hi_of(m)), lpf));
@@ -530,7 +530,7 @@ static void test_block_sizes(const Bench& b) {
     for (int k = 0; k < 3; ++k) {
         auto live = make_live(b, Mode::P1, 0.3);
         out[k] = run(*live, x, blocks[k], [&](std::size_t i) {
-            if (i == 5120) { live->set_bias(0.55); live->set_mode(Mode::T); }        // T caps at 0.5
+            if (i == 5120) { live->set_bias(0.55); live->set_mode(Mode::T); }        // T caps at 0.35
             if (i == 5632) live->set_lpf(Lpf::k7);                                  // during the switch
             if (i == 6144) live->set_bias(0.2);                                     // re-plan mid-ramp
             if (i == 10240) { live->set_mode(Mode::P2); live->set_bias(0.6); }
@@ -774,13 +774,13 @@ int main(int argc, char** argv) {
         if (a == "--hq") hq = true;
         if (a == "--stereo") stereo = true;
         if (a == "--options") options = true;
-        if (a == "--options-only") { Bench b(STANDARD); option_sweep(b); return 0; }
-        if (a == "--bridge-sweep") { Bench b(STANDARD); bridge_sweep(b); return g_fail ? 1 : 0; }
+        if (a == "--options-only") { Bench b(OS8); option_sweep(b); return 0; }
+        if (a == "--bridge-sweep") { Bench b(OS8); bridge_sweep(b); return g_fail ? 1 : 0; }
 
     }
     auto t0 = std::chrono::steady_clock::now();
-    std::vector<Quality> qs{STANDARD};
-    if (hq || stereo) qs.push_back(HQ);
+    std::vector<Quality> qs{OS8};
+    if (hq || stereo) qs.push_back(OS16);
     for (const Quality& q : qs) {
         Bench b(q);
         if (stereo) { test_live_stereo(b); test_live_stereo_repair(b); continue; }

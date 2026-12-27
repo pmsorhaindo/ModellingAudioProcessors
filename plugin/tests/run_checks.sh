@@ -47,7 +47,7 @@ echo "== VST 3 null, 12AX7 path (48 kHz standard; 44.1 kHz eco; 96 kHz hq)"
 "$BIN/map_null_vst3" "$VST3"
 "$BIN/map_null_vst3" "$VST3" --fs 44100 --quality 0 --drive 4 --bias 1.0 --output 0.5
 "$BIN/map_null_vst3" "$VST3" --fs 96000 --quality 2 --drive 1 --bias 1.5 --output 1
-echo "== VST 3 null, 6AS6 path (48 kHz standard P1; 44.1 kHz eco = standard, T at the 0.5 mA cap, 7k; 48 kHz hq P2 4k)"
+echo "== VST 3 null, 6AS6 path (48 kHz standard 16x P1; 44.1 kHz eco 8x, T at the 0.35 mA cap, 7k; 48 kHz hq 32x P2 4k)"
 "$BIN/map_null_vst3" "$VST3" --valve 0 --seconds 1
 "$BIN/map_null_vst3" "$VST3" --valve 0 --seconds 0.5 --fs 44100 --quality 0 --drive 4 --bias6 0.6 --mode6 1 --filter6 2 --math6 1
 "$BIN/map_null_vst3" "$VST3" --valve 0 --seconds 0.5 --quality 2 --drive 1 --bias6 0.45 --mode6 2 --filter6 1

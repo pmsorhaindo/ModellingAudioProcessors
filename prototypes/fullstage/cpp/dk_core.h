@@ -118,7 +118,9 @@ enum class LaneMath : std::uint8_t { per_lane, vector };
 
 struct Quality { int os; double prewarp_hz; };          // prewarp_hz <= 0: plain trapezoidal
 inline constexpr Quality HQ{16, 0.0}, STANDARD{8, 0.0}, ECO{4, 17300.0};   // stage.QUALITY, PREWARP_HZ
-inline constexpr int MAX_OS = 16;                       // fixed buffers: os = 2, 4, 8 or 16
+inline constexpr int MAX_OS = 32;                       // fixed buffers: os = 2, 4, 8, 16 or 32
+// 32 since #113 (Michael, 25 Dec 2026): the 6AS6 HQ quality is 32x at 44.1 / 48 kHz (dk6as6_core.h, tier_os).
+// The 12AX7 qualities above are unchanged; MAX_OS only sizes the fixed buffers and the resampler's stage storage.
 
 inline constexpr int FIR_FIRST_TAPS = 127, FIR_LATER_TAPS = 23;   // resample.FIR_FIRST / FIR_LATER, Kaiser beta 9
 inline constexpr int FIR_FIRST_44100_TAPS = 215;         // resample.FIR_FIRST_44100 (#96); other rates unchanged

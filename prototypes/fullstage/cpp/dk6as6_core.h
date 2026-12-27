@@ -17,7 +17,8 @@
  *             3x3 Newton step and the restart contract (solver.solve_grid_restarts)
  *   post-LPF  #103: the Off / 4k / 7k TPT SVF low-pass inside the oversampled block, after the nonlinearity and
  *             before decimation, with lpf.PostFilter's crossfade on a position change
- *   quality   standard 8x and hq 16x, no pre-warp (stage.QUALITY). There is no eco: eco is not a 6AS6 setting.
+ *   quality   #113 (Michael, 25 Dec 2026): Eco / Standard / HQ are target internal rates, 8x / 16x / 32x at 44.1 /
+ *             48 kHz, scaled down at higher host rates (tier_os below; stage.TIER_OS / tier_os); no pre-warp
  *   resampler dk_core.h's streaming half-band FIR (ResamplerT); the design is DEFAULT_FIR below: #113's k140
  *
  * Fixed-size state: 7 capacitor histories x (as the deviation from the operating point, #70), the valve currents
@@ -170,10 +171,12 @@ inline double bias_knob(double bias_ma) {
 
 // stage.SUPPORTED_MA (with the default grid current) and SUPPORTED_MA_NO_GRID (hardness 0): mode -> (lo, hi) mA where
 // the stage is in the valve law for host signals up to 8 V peak, validated against ngspice, and within the aliasing
-// gate (dk6as6/RESULTS.md, "Supported envelope" and "Grid current (#112)"). P2: nowhere. Any other hardness: none.
+// bar (dk6as6/RESULTS.md, "Supported envelope", "Grid current (#112)" and #113's "Quality tiers"). T with grid current
+// ends at 0.35 mA (Michael, #113, 25 Dec 2026): above it Standard fails the inaudibility criterion at 8 V. P2:
+// nowhere. Any other hardness: none.
 inline bool envelope(Mode m, double hardness, double& lo, double& hi) {
     if (m == Mode::P1 && (hardness == HARDNESS || hardness == 0.0)) { lo = 0.1; hi = 0.6; return true; }
-    if (m == Mode::T && hardness == HARDNESS) { lo = 0.1; hi = 0.5; return true; }
+    if (m == Mode::T && hardness == HARDNESS) { lo = 0.1; hi = 0.35; return true; }
     if (m == Mode::T && hardness == 0.0) { lo = 0.1; hi = 0.3; return true; }
     return false;
 }
@@ -182,8 +185,45 @@ inline bool supported(Mode m, double bias_ma, double hardness = HARDNESS) {   //
     return envelope(m, hardness, lo, hi) && lo - 1e-9 <= bias_ma && bias_ma <= hi + 1e-9;
 }
 
-// ---- quality (stage.QUALITY): no pre-warp, no eco -----------------------------------------------------------------
-inline constexpr Quality STANDARD{8, 0.0}, HQ{16, 0.0};
+// ---- quality (#113): plain oversampling factors, and the offered tiers as target internal rates ---------------------
+// OS8 / OS16 / OS32: plain trapezoidal at a fixed factor (no pre-warp). OS8 and OS16 are the factors of the qualities
+// before #113 (standard 8x, hq 16x, stage.QUALITY), at which every committed record, vector and benchmark was made;
+// they keep those names' meaning out of the offered tiers.
+inline constexpr Quality OS8{8, 0.0}, OS16{16, 0.0}, OS32{32, 0.0};
+// The pre-#113 names of OS8 / OS16, kept only so an older harness still compiles against this core (bench-6as6.yml's
+// paired control builds the base branch's bench_6as6.cpp against the head's core). Not the offered tiers.
+[[deprecated("8x, the pre-#113 standard: use OS8, or tier_quality(Tier::standard, fs) for the offered tier")]]
+inline constexpr Quality STANDARD = OS8;
+[[deprecated("16x, the pre-#113 hq: use OS16, or tier_quality(Tier::hq, fs) for the offered tier")]]
+inline constexpr Quality HQ = OS16;
+
+/* The offered qualities (Michael's decision on #113, 25 Dec 2026, decision 4): each is a TARGET INTERNAL RATE,
+ * TIER_OS_48K[tier] x 48 kHz, so the factor halves as the host rate doubles:
+ *   Eco       8x at 44.1 / 48 kHz (352.8 / 384 kHz). Not held to the inaudibility criterion: a measured-baseline
+ *             ratchet (1.5 dB) instead (cpp/inaudible_6as6.py).
+ *   Standard  16x (705.6 / 768 kHz), k140: the inaudibility criterion (dk6as6/inaudible.py) for inputs below 20 kHz.
+ *   HQ        32x (1411.2 / 1536 kHz), k140: the criterion with at least HQ_MARGIN_DB to spare; heavy CPU (a render
+ *             tier).
+ * tier_os(t, fs) is the power of two nearest the target in log2 (fs * os within a factor sqrt 2 of it), in
+ * [2, MAX_OS]: 88.2 / 96 kHz run 4x / 8x / 16x, 176.4 / 192 kHz 2x / 4x / 8x. 0 for a rate that is not finite and
+ * positive. Measured at 44.1 and 48 kHz (and spot-checked at the higher rates, dk6as6/RESULTS.md, #113); at a host
+ * rate below 44.1 kHz HQ is clamped to MAX_OS, an internal rate below its target. */
+enum class Tier : std::uint8_t { eco = 0, standard = 1, hq = 2 };
+inline constexpr int N_TIERS = 3;
+inline constexpr int TIER_OS_48K[N_TIERS] = {8, 16, 32};     // stage.TIER_OS
+inline constexpr double TIER_BASE_FS = 48000.0;
+// HQ's required criterion margin (#113, decision 4), held at its stated one-decimal precision (stage.HQ_BAR_DB)
+inline constexpr double HQ_MARGIN_DB = 18.5;
+constexpr int tier_os(Tier t, double fs) {
+    const int k = int(t);
+    if (!(fs > 0.0 && fs < INFINITY) || k < 0 || k >= N_TIERS) return 0;
+    const double target = TIER_OS_48K[k] * TIER_BASE_FS;
+    int os = 2;
+    // the next factor is nearer the target (in log2) while fs * os * sqrt 2 is still below it
+    while (os < dkcore::MAX_OS && fs * os * 1.4142135623730951 < target) os *= 2;
+    return os;
+}
+constexpr Quality tier_quality(Tier t, double fs) { return Quality{tier_os(t, fs), 0.0}; }
 
 // ---- the post-distortion low-pass (#103), dk6as6/lpf.py ----------------------------------------------------------
 // Sources and labels: lpf.py's docstring (the #103 research comment). 12 dB/oct after the stage (sourced); positions
@@ -1857,7 +1897,7 @@ public:
                   "the stage's resampler holds both designs");
 
     // ---- non-RT, never concurrently with process() ------------------------------------------------------------
-    Status prepare(double fs_base, Quality q = STANDARD, const Settings& s = Settings{}) {
+    Status prepare(double fs_base, Quality q = OS8, const Settings& s = Settings{}) {
         prepared_ = false;
         if (!(fs_base > 0.0) || !std::isfinite(fs_base) || q.prewarp_hz > 0.0) return Status::bad_argument;
         Pack p;
@@ -2258,7 +2298,7 @@ using Stage = StageT<dkcore::MAX_OS>;
  * = -60 dBFS at Drive 1 in the plugin), and the input must explain the output, the squared correlation R^2 of the
  * two reaching LIVE_BRIDGE_MIN_R2. And, independently of both (review round 3: a 20 Hz input can correlate with a
  * Bias thump over the window, R^2 0.68, gain 3 170), the gain must be one the stage can have: |g| at most
- * LIVE_BRIDGE_MAX_GAIN times the output gain. The stage's largest small-signal gain is 15.15 (T at its 0.5 mA cap;
+ * LIVE_BRIDGE_MAX_GAIN times the output gain. The stage's largest small-signal gain is 15.15 (T at 0.5 mA, its cap before #113;
  * measured over P1 / T / P2, 0.1-0.6 mA, 10 Hz-15 kHz, 1 mV-8 V; RESULTS-smoothing-6as6.md), so 20 leaves a 1.3x
  * margin, and a fit above it is contamination, not gain: rejected, not clamped. Otherwise the bridge is silent for
  * that switch: the old mode fades out to silence and the new mode fades in from it. Whatever the fit, the bridge is
@@ -2296,8 +2336,8 @@ inline Status build_lines(Lines& out, double fs, const Settings& base, const Lin
  *   Bias  set_bias(mA) is read once per block; the bias ramps linearly to it over LIVE_RAMP_S of base-rate time, one
  *         pack per internal sample along the mode's BiasLine (no build_pack, no matrix inversion, no lock, no
  *         allocation), and lands on the exact pack (BiasLine::exact). A new target re-plans the ramp from where it is.
- *         The ramp is in the union of the modes' ranges; the voice clamps it to its mode's (T: to 0.5 mA in the
- *         plugin).
+ *         The ramp is in the union of the modes' ranges; the voice clamps it to its mode's (T: to 0.35 mA in the
+ *         plugin, #113).
  *   Mode  set_mode() is read once per block. A switch: fade-out (the old mode into the bridge), bridge (the voice
  *         installed at the new mode and the current bias, StageT::install_line: a pack copy and exact(), bounded; its
  *         output discarded), fade-in (the bridge into the new mode); see LIVE_* above. Never more than one voice: the

@@ -197,6 +197,7 @@ struct Timeline {
                 c.settings.bias_ma = row.bias_ma;
                 c.settings.mode = mode;
                 c.settings.lpf = lpf;
+                c.settings.experimental = true;   // #148 research: T 0.35-0.5 mA is outside the envelope since #113
                 for (int i = 0; i < 2; ++i) make_pack(c.packs[i], fs * factors[i], c.settings, grid);
             }
             const int target = row.hq || (mode == Mode::T && row.bias_ma >= crossover_ma);
@@ -314,6 +315,7 @@ int main(int argc, char** argv) {
             settings.mode = std::string(argv[8]) == "T" ? Mode::T : Mode::P1;
             settings.bias_ma = std::stod(argv[9]);
             settings.lpf = lpf;
+            settings.experimental = true;         // as above (#113's 0.35 mA T cap)
             steady(fs, std::stoi(argv[7]), settings, grid, std::stoi(argv[10]));
         }
     } catch (const std::exception& e) {

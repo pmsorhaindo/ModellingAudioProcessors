@@ -705,7 +705,7 @@ public:
 
     // ---- non-RT, never concurrently with process() ------------------------------------------------------------
     // as StageT::prepare / prepare_pack, one pack for both channels
-    Status prepare(double fs_base, Quality q = STANDARD, const Settings& s = Settings{}) {
+    Status prepare(double fs_base, Quality q = OS8, const Settings& s = Settings{}) {
         prepared_ = false;
         if (!(fs_base > 0.0) || !std::isfinite(fs_base) || q.prewarp_hz > 0.0) return Status::bad_argument;
         Pack p;

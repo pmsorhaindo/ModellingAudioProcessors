@@ -276,6 +276,11 @@ hard switch).
 | Mode P1 ↔ T, P1 ↔ P2 (one voice), vs always running | ≤ 2.2e-14 FS | 3.4e-4–1.32e-3 FS (≥ 67.5× below the hard switch) | 0.011–0.023 FS (reported) | 0.085–0.84 FS (hard) | 4.69e-6 FS (#73) / 7.81e-3 FS and 2× (the switch's) |
 | Drive 0 ↔ 8, Output 0 ↔ 4 | 0 | 0 | — | 0.34–0.62 FS | 1e-6 FS |
 
+**Since #113** (PR #213, 27 Dec 2026) T caps at 0.35 mA. The live tests (`test_live_6as6`) and the plugin's
+`map_smoothing_test` therefore move T over 0.1 ↔ 0.35 mA, and the plugin test runs the 6AS6 path at Eco, which is
+8× at 48 kHz: the factor of these references and limits (Standard is 16× since #113). Both pass on PR #213's head.
+The T rows below are the records of the 0.1 ↔ 0.5 mA range they were measured over.
+
 **Since #181** the 6AS6 path's output map is 1/9.772 FS per volt, not 1/64, so every figure in FS in the table above
 and below scales by 64 / 9.772 = 6.55× (+16.3 dB). The limits scale with it, because they are the same stage volts, so
 the margins do not change. Rerun on 17 Dec 2026 (`map_smoothing_test`, Apple M1):

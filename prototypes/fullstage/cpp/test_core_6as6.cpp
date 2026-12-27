@@ -547,7 +547,7 @@ static void test_internal(const Vectors& V) {
 static void test_fallbacks() {
     dk6as6::Stage s;
     Settings set = settings_of(Mode::T, 1.0, 0.6);
-    check(s.prepare(48000.0, STANDARD, set) == Status::ok, "fallback: prepare");
+    check(s.prepare(48000.0, OS8, set) == Status::ok, "fallback: prepare");
     Pack p = s.pack();
     p.newton = Newton{1, 0.0, 0.0};
     s.prepare_pack(48000.0, 8, p);
@@ -566,7 +566,7 @@ static void test_fallbacks() {
     metric("fallback_nonconverged", double(a.nonconverged));
     // the warm start never restarted at the defaults on a validated signal (PR #128: worst 15 iterations)
     set = settings_of(Mode::P1, 1.0, 0.45);
-    s.prepare(48000.0, STANDARD, set);
+    s.prepare(48000.0, OS8, set);
     s.process(x.data(), y.data(), x.size());
     check(s.stats().nonconverged == 0 && s.stats().max_iterations <= 15, "defaults converge on 8 V");
 }
@@ -581,6 +581,14 @@ static void test_settings() {
     check(build_pack(p, 384000.0, s) == Status::ok && !p.supported, "P2 runs experimental, flagged");
     s = Settings{}; s.mode = Mode::T; s.bias_ma = 0.55;
     check(build_pack(p, 384000.0, s) == Status::unsupported_setting, "T 0.55 mA with grid current refused");
+    // #113: T with grid current is supported to 0.35 mA (it was 0.5); above, experimental only
+    s.bias_ma = 0.35;
+    check(build_pack(p, 384000.0, s) == Status::ok && p.supported, "T 0.35 mA with grid current supported (#113)");
+    s.bias_ma = 0.36;
+    check(build_pack(p, 384000.0, s) == Status::unsupported_setting, "T 0.36 mA with grid current refused (#113)");
+    s.bias_ma = 0.5; s.experimental = true;
+    check(build_pack(p, 384000.0, s) == Status::ok && !p.supported, "T 0.5 mA runs experimental, flagged (#113)");
+    s.experimental = false;
     s.grid_hardness = 0.0; s.bias_ma = 0.35;
     check(build_pack(p, 384000.0, s) == Status::unsupported_setting, "T 0.35 mA without grid current refused");
     s = Settings{}; s.bias_ma = 50.0; s.experimental = true;
@@ -597,11 +605,37 @@ static void test_settings() {
     metric("default_rk", q.rk); metric("default_vk", q.op.nodes[CATH]); metric("default_va", q.op.nodes[ANODE]);
 }
 
+// #113: the offered tiers are target internal rates (Eco 384, Standard 768, HQ 1536 kHz at 48 kHz); the factor
+// halves as the host rate doubles. The table is stage.TIER_OS / tier_os's (dk6as6/tests/test_dk6as6_stage.py).
+static void test_tiers() {
+    struct Row { double fs; int eco, standard, hq; };
+    const Row rows[] = {{44100.0, 8, 16, 32}, {48000.0, 8, 16, 32}, {88200.0, 4, 8, 16}, {96000.0, 4, 8, 16},
+                        {176400.0, 2, 4, 8}, {192000.0, 2, 4, 8}, {384000.0, 2, 2, 4}, {32000.0, 16, 32, 32},
+                        {22050.0, 16, 32, 32}};
+    bool ok = true;
+    for (const Row& r : rows)
+        ok = ok && tier_os(Tier::eco, r.fs) == r.eco && tier_os(Tier::standard, r.fs) == r.standard &&
+             tier_os(Tier::hq, r.fs) == r.hq;
+    check(ok, "tier_os: 8x / 16x / 32x at 44.1 / 48 kHz, scaled by the host rate, clamped to [2, MAX_OS]");
+    check(tier_os(Tier::standard, 0.0) == 0 && tier_os(Tier::standard, -48000.0) == 0 &&
+          tier_os(Tier::standard, NAN) == 0 && tier_os(Tier::standard, INFINITY) == 0 && tier_os(Tier(7), 48e3) == 0,
+          "tier_os: no factor for a bad rate or tier");
+    static_assert(tier_os(Tier::hq, 48000.0) == 32, "HQ is 32x at 48 kHz");
+    // every tier prepares at every common host rate, with the factor tier_os gives (32x included)
+    long bad = 0;
+    for (double fs : {44100.0, 48000.0, 88200.0, 96000.0, 176400.0, 192000.0})
+        for (Tier t : {Tier::eco, Tier::standard, Tier::hq}) {
+            dk6as6::Stage st;
+            bad += st.prepare(fs, tier_quality(t, fs)) != Status::ok || st.oversampling() != tier_os(t, fs);
+        }
+    check(bad == 0, "every tier prepares at every host rate at its own factor");
+}
+
 static void test_rates_and_silence() {
     long bad = 0;
     double silence = 0.0;
     for (double fs : {44100.0, 48000.0, 88200.0, 96000.0, 176400.0, 192000.0})
-        for (Quality q : {STANDARD, HQ}) {
+        for (Quality q : {OS8, OS16}) {
             dk6as6::Stage s;
             if (s.prepare(fs, q) != Status::ok) { ++bad; continue; }
             Vec x(512), y(512);
@@ -654,10 +688,10 @@ static void test_nonfinite_recovery() {
     long allocs = 0;
     double worst_after = 0.0;
     bool finite = true;
-    for (Quality q : {STANDARD, HQ})
+    for (Quality q : {OS8, OS16})
         for (Mode m : {Mode::P1, Mode::T}) {
             dk6as6::Stage s;
-            Settings set; set.mode = m; set.bias_ma = 0.45;
+            Settings set; set.mode = m; set.bias_ma = m == Mode::T ? 0.35 : 0.45;   // T: the top of its envelope (#113)
             check(s.prepare(48000.0, q, set) == Status::ok, "recovery: prepare");
             const double yrest = s.pack().y_dc[0];
             Vec x(512, 0.0), y(512), z(512, 0.0), w(512);
@@ -748,7 +782,7 @@ static void test_fir_design_rejected() {
         ok = ok && !r.prepare(8, 48000.0, *d);
         dk6as6::Stage s;
         Settings set; set.fir = *d;
-        ok = ok && s.prepare(48000.0, STANDARD, set) == Status::bad_argument;
+        ok = ok && s.prepare(48000.0, OS8, set) == Status::bad_argument;
     }
     const dkcore::FirDesign too_long{4095, 9.0, 23, 9.0, nullptr, 0};    // valid 4m + 3, but over the capacity
     dk6as6::Stage::Resampler r;
@@ -1213,7 +1247,7 @@ static void test_stereo_misc() {
         Settings set; set.math = m;
         dk6as6::Stage L, R;
         StereoStage S;
-        L.prepare(48000.0, STANDARD, set); R.prepare(48000.0, STANDARD, set); S.prepare(48000.0, STANDARD, set);
+        L.prepare(48000.0, OS8, set); R.prepare(48000.0, OS8, set); S.prepare(48000.0, OS8, set);
         Vec xl(1024), xr(1024), yl(1024), yr(1024), sl(1024), sr(1024);
         for (size_t i = 0; i < xl.size(); ++i) { xl[i] = 2.0 * std::sin(0.031 * double(i)); xr[i] = 4.0 * std::sin(0.017 * double(i)); }
         xl[100] = DBL_MAX; xl[200] = -DBL_MAX; xl[300] = NAN; xl[400] = INFINITY;
@@ -1235,7 +1269,7 @@ static void test_stereo_misc() {
               "stereo: per-lane recovery");
         // float I/O = the double path rounded to float
         StereoStage a, b;
-        a.prepare(48000.0, STANDARD, set); b.prepare(48000.0, STANDARD, set);
+        a.prepare(48000.0, OS8, set); b.prepare(48000.0, OS8, set);
         std::vector<float> fl(480), fr(480), gl(480), gr(480);
         Vec dl(480), dr(480), el(480), er(480);
         for (size_t i = 0; i < 480; ++i) { fl[i] = float(2.0 * std::sin(0.13 * double(i))); fr[i] = float(0.5 * std::sin(0.07 * double(i))); dl[i] = fl[i]; dr[i] = fr[i]; }
@@ -1318,6 +1352,7 @@ int main(int argc, char** argv) {
     test_fir_design_rejected();
     test_settings();
     test_rates_and_silence();
+    test_tiers();
     test_denormals_and_float();
     metric("alloc_hooks", ALLOC_HOOKS ? 1 : 0);
     metric("fma", dkcore::simd::FMA ? 1 : 0);
