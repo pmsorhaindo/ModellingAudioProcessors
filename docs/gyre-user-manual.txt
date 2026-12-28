@@ -45,13 +45,13 @@ QUICK START
      directly.
 
 3. Starting configuration & presets
-   Every new instance opens at the initial parameter configuration (code
-   defaults, labelled "Init" in the #105 custom editor): 6AS6 DK, P1,
+   Every new instance opens on the "Init" factory preset, which is the
+   initial parameter configuration (the code defaults): 6AS6 DK, P1,
    0.450 mA, Filter Off, Drive 1.00x, Output 1.00x, Quality Standard,
-   Bypass Off. There are currently no selectable factory presets in AU or
-   VST 3 (a built-in preset bank is tracked in #144); start from these
-   initial defaults, dial in one of the suggested starting points in the
-   PRESETS section below, or recall a preset you have saved in your DAW.
+   Bypass Off. Six factory presets come with Gyre (see the PRESETS section
+   below). Pick one from your host's preset menu (AU factory presets, or the
+   VST 3 program list "Factory Presets") or from the preset bar at the top
+   of the custom editor, or recall a preset you have saved in your DAW.
 
 4. First three things to try
    (1) Drive vs. Output and Bypass: With audio looping, sweep Drive from
@@ -231,10 +231,11 @@ Shared controls (both paths):
       drive threshold and harmonic balance vary with 6AS6 Bias and Drive).
       EXPERIMENTAL: P2 is a modelling hypothesis in the weakest region of the
       datasheet fit and lies outside the validated envelope. It is selectable
-      via your host's generic parameter list or automation, and in Dev view
-      when the #105 custom editor is included (hidden from User view; if
-      active while viewing User view, the Character readout notes that P2 was
-      set in Dev view).
+      via your host's generic parameter list or automation, the "P2 Extreme
+      (experimental)" factory preset, and in Dev view when the #105 custom
+      editor is included (hidden from User view's Character selector; if
+      active while viewing User view, the Character readout notes that P2
+      came from a preset or the dev view).
     Mode changes run live via a 27.5 ms single-voice transition (a brief fade
     through a clean stand-in while the new wiring settles); at heavy Drive,
     coupling states settle over roughly 0.1 s.
@@ -290,10 +291,15 @@ Switching between views:
 
 User view (default, 1000 x 600 at 100% zoom):
   Focused on fast musical dialing:
-  - Main controls: Drive, Character (TRIODE / PENTODE for 6AS6 T / P1; P2 is
-    Dev-only), Bias (6AS6 Bias with the T-cap zone above 0.350 mA marked, or
-    12AX7 Bias when Legacy 12AX7 is active), Filter (OFF / 7k / 4k), Output,
-    and POWER (Bypass) in the top-right header.
+  - Preset bar: The "< name >" bar at the top shows the factory preset your
+    settings match, or "Custom" once you change anything. Click the name for
+    the preset menu (the experimental preset carries an orange EXPERIMENTAL
+    badge), or use the arrows to step through the presets. See PRESETS.
+  - Main controls: Drive, Character (TRIODE / PENTODE for 6AS6 T / P1; P2
+    only from Dev view or its experimental preset), Bias (6AS6 Bias with the
+    T-cap zone above 0.350 mA marked, or 12AX7 Bias when Legacy 12AX7 is
+    active), Filter (OFF / 7k / 4k), Output, and POWER (Bypass) in the
+    top-right header.
   - Meters: An analog-style VU meter (display calibration 0 VU = -18 dBFS
     RMS, switchable between In and Out) and a stereo Peak L R LED ladder with
     numeric peak readout.
@@ -342,59 +348,72 @@ Dev / A-B view (1200 x 800 at 100% zoom):
 PRESETS
 -------
 
-Initial configuration (no factory presets yet):
-  There are currently no selectable factory presets exposed by either the AU
-  or VST 3 wrapper.
+Factory presets:
+  Gyre has six factory presets. Every new instance opens on Init.
 
-  Init (initial parameter configuration) -- Every new instance of Gyre opens
-  at these code defaults: Valve 6AS6 DK, Mode P1, 6AS6 Bias 0.450 mA, Filter
-  Off, Drive 1.00x, Output 1.00x, Quality Standard, Bypass Off (inactive
-  path: 12AX7 Bias 1.00 x Rk).
-
-  In builds with the #105 custom editor, the top "< Init >" bar displays Init
-  as a placeholder for these code defaults until the built-in factory preset
-  bank tracked in issue #144 is added. Until then, use your host's preset
-  menu in AU or VST 3 to save and recall your own presets (every host preset
-  stores both valve paths), or dial in one of the suggested starting points
-  below.
-
-Suggested starting points (all use Quality = Standard):
-  Dial any of these in from the initial defaults (and save them in your DAW's
-  preset browser if you like):
-
-  1. Init (initial defaults)
+  0. Init (the default)
      Valve: 6AS6 DK | Mode: P1 | Bias: 0.450 mA | Filter: Off
      Drive: 1.00x | Output: 1.00x
-     Initial pentode defaults; raise Drive to taste.
+     The initial defaults; raise Drive to taste.
 
-  2. Warm Triode Glue
+  1. Warm Triode Glue
      Valve: 6AS6 DK | Mode: T | Bias: 0.350 mA | Filter: 7k
      Drive: 2.00x | Output: 1.20x
-     Even-harmonic triode warmth with softened highs (T <= 0.350 mA).
+     Even-harmonic triode warmth with softened highs (T at its 0.350 mA
+     cap).
 
-  3. Pentode Crunch
+  2. Pentode Crunch
      Valve: 6AS6 DK | Mode: P1 | Bias: 0.300 mA | Filter: Off
      Drive: 4.00x | Output: 0.80x
      Driven pentode grit for drums, bass, and synths; adjust Bias to shift
      harmonic balance.
 
-  4. Low-Bias Dark
+  3. Low-Bias Dark
      Valve: 6AS6 DK | Mode: P1 | Bias: 0.150 mA | Filter: 4k
      Drive: 6.00x | Output: 1.00x
      Lower-gain low-current operating point driven into the dark 4k filter
      (adjust Output to match level).
 
-  5. 12AX7 Triode (legacy)
+  4. 12AX7 Triode (legacy)
      Valve: 12AX7 DK | 12AX7 Bias: 1.00 x Rk
      Drive: 2.00x | Output: 0.50x
-     Classic single-triode drive (lower Output for higher gain).
+     Single-triode drive on the legacy path (lower Output for higher gain).
 
-  6. P2 Extreme (EXPERIMENTAL)
+  5. P2 Extreme (experimental)
      Valve: 6AS6 DK | Mode: P2 (experimental) | Bias: 0.250 mA | Filter: 4k
      Drive: 5.00x | Output: 1.00x
-     Generic host parameter list or #105 Dev view; heavy distortion and
-     frequency-doubling overtones across the bias range; outside the
-     validated envelope.
+     EXPERIMENTAL: heavy distortion and frequency-doubling overtones;
+     outside the validated envelope.
+
+  What a preset sets: the sound, meaning Valve, Mode, 6AS6 Bias, Filter,
+  12AX7 Bias, Drive and Output. On a 6AS6 preset 12AX7 Bias goes to
+  1.00 x Rk; on the 12AX7 preset the 6AS6 controls go to their defaults (P1,
+  0.450 mA, Off). A preset leaves Quality, 6AS6 Maths and Bypass (POWER) as
+  you set them, so choosing a preset never changes your CPU setting or turns
+  the plugin on or off.
+
+  Where the values come from: Init is every control's default: the 6AS6
+  path at Standard quality is Gyre's default (decided in #143). The other
+  five are the suggested starting points from earlier versions of this
+  manual. They are starting points for auditioning, not measured or
+  listening-tested voicings, and none is calibrated to hardware. They are
+  not level-matched either: adjust Output to compare with the bypassed
+  signal.
+
+  Choosing a preset:
+  - AU: your host's preset menu lists the six presets as factory presets.
+    Hosts that show AU presets save the preset's name with your session.
+  - VST 3: the presets are the plugin's program list, "Factory Presets",
+    shown by hosts that support VST 3 program lists. They are also a host
+    parameter named "Preset".
+  - Custom editor (#105): click the name in the "< name >" bar for the
+    preset menu, or step with the arrows. The bar names the preset your
+    settings match, and reads "Custom" once you change anything.
+
+  Saving your own: use your host's preset or session saving as before. A
+  saved preset or session stores every control (both valve paths, Quality,
+  Maths and Bypass) and loads exactly as saved; loading one never applies a
+  factory preset over it.
 
 
 GOOD TO KNOW (v0.1 LIMITS)

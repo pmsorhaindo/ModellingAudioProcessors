@@ -87,6 +87,10 @@ Testing is in Ableton Live only; other hosts are out of scope for now (#182, clo
   validator, `auval` and pluginval at strictness 10 on pushes to `main`, ready PRs and manual dispatch; manual runs
   keep the bundles as Actions artifacts for seven days. `plugin/install.sh` installs a build locally, and
   `plugin/README.md` has an Ableton Live smoke checklist.
+- **Factory presets** ([#144][i144]; `plugin/src/map_presets.h`). Six presets for auditioning: Init (the defaults above),
+  four starting points from the user manual on both paths, and one P2 preset marked experimental. They are AU factory
+  presets, a VST 3 program list and the editor's preset bar. A preset sets the sound and leaves Quality, Maths and Bypass
+  alone; `map_presets_test` checks recall and state round trips in both formats.
 - **User manual** (#185, PR #193). The tester-facing
   [Gyre v0.1 user manual and quick start](docs/gyre-user-manual.md), with a plain-text copy
   (`docs/gyre-user-manual.txt`) that manually dispatched CI plugin runs pack with each bundle.
@@ -100,7 +104,7 @@ Testing is in Ableton Live only; other hosts are out of scope for now (#182, clo
   [6AS6 datasheets](prototypes/research/6as6-datasheets.md).
 
 **Not done** (see the issues)
-- **Open v0.1 issues:** the tag-triggered public pre-release ([#141][i141]), user-view presets ([#144][i144]), the
+- **Open v0.1 issues:** the tag-triggered public pre-release ([#141][i141]), the
   12AX7-only fallback build ([#145][i145]), the graphics and design track ([#105][i105]) and the 6AS6 aliasing
   decision ([#113][i113]; Michael settled it on 25 Dec 2026, and the quality tiers, the 0.35 mA T cap and the tier
   guard implement it).

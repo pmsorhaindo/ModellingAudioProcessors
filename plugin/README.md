@@ -31,6 +31,7 @@ these, so a renamed plugin looks like a new plugin to them, and old sessions wil
 | `src/ui/map_webui.{h,mm}` | the web editor both formats share: choc WebView in an NSView, page served from memory, the JS bridge, the key-focus policy (#105) |
 | `src/au/map_au_view.mm` | the AU's Cocoa view factory (`kAudioUnitProperty_CocoaUI`) and view; parameters through the AudioUnit API |
 | `src/ui/map_ui_params.h` | the parameter table the page gets, built from `map_params.h` |
+| `src/map_presets.h` | the factory presets (#144): one table for the AU factory presets, the VST 3 program list and the editor's preset selector |
 | `src/map_meters.h` | the meter snapshot, the AU meter / UI-state properties, the VST 3 meter output parameters |
 | `ui/` | the page (user and dev views, settings, about), compiled in by `cmake/embed_resources.cmake` |
 | `tests/ui_test.mm` | both editors in a test window: page load, the parameter table, the bridge both ways, the gesture guard, NaN / out-of-range from the page, the Bypass → Drive regression, the T cap, A/B, meters end to end, resize, key focus per mitigation mode, UI state across reopen, open / close with dealloc checks |
@@ -39,6 +40,7 @@ these, so a renamed plugin looks like a new plugin to them, and old sessions wil
 | `tests/rt_hooks.cpp` | test-only dylib linked into the engine test: counts locks, waits, allocations and common syscalls on the audio thread (dyld interposing) |
 | `tests/level_vst3.cpp` | #181: both paths' levels through the built VST 3 (small signal, −18 / 0 dBFS, Drive 1 / 4 / 8, 100 Hz–10 kHz); checks the reference level and the defaults' match |
 | `tests/null_vst3.cpp`, `tests/null_au.cpp` | offline renders **through the built plugins** (VST 3 hosting classes; AudioComponent API), compared to the direct core of either path; live valve switch; saved state (round trip, pre-#114 and pre-Maths states, refused / sanitized values) |
+| `tests/presets_test.mm` | #144: the preset table's rules (Init = the defaults, T cap, P2 only when marked experimental), then each preset through the built plugins: the VST 3 program list and program change (processor state and controller, Quality / Maths / Bypass untouched, no allocation / lock / syscall in `process()`, same-block ordering, NaN), the AU factory presets and PresentPreset (values, listener notifications, refused numbers), and both formats' state round trip through a new instance |
 | `tests/run_checks.sh` | runs the tests, the Steinberg validator, auval with `--au`, and strictness-10 pluginval when `PLUGINVAL` points to the external executable |
 | `install.sh` | installs both macOS bundles for a local smoke test |
 
@@ -110,11 +112,14 @@ Michael's choice (22 Nov 2026): a WebView with CHOC first, VSTGUI as the fallbac
 one page (`ui/index.html`, `gyre.css`, `gyre.js`, three small textures), from Ohm's mockups:
 
 - **User view** (1000 × 600 at 100 %): VU (output or input; 0 VU = −18 dBFS RMS, a display calibration) and a peak
-  ladder, Drive, Character (6AS6 T / P1; P2 is dev only), Bias (6AS6 mA; T never above its cap, `kTBiasCapMa`, 0.35 mA since #113), Filter,
+  ladder, Drive, Character (6AS6 T / P1; P2 only from the dev view or its experimental preset), Bias (6AS6 mA; T never above its cap, `kTBiasCapMa`, 0.35 mA since #113), Filter,
   Output, Power (Bypass). Mix is not shown: it is not in the core. The settings popover has Quality, Engine (6AS6 /
   Legacy 12AX7, v0.1 only: with it, Character and Filter are inactive and Bias sets the 12AX7 Rk), window size
   75–200 %, the meter source, the resampler and the reported latency. Defaults are the code defaults
-  (`map_params.h`) until #144's presets.
+  (`map_params.h`), which are the Init preset. The header's preset bar (#144) names the factory preset the host's
+  values match ("Custom" when none does); clicking it opens the preset menu, and the arrows step through the presets.
+  A choice goes through the format's own mechanism (`gyre_preset`: the VST 3 program change, the AU's PresentPreset),
+  so the plugin applies it and the page only shows the result.
 - **Dev view** (1200 × 800): A/B slots, each a full snapshot of every parameter except Bypass. Copy A → B, B → A, swap;
   switching sends the other slot's values as host edits, and the engine rebuilds (valve, quality) and crossfades as
   for any change. The listening slot edits the host; the standby slot edits its snapshot. Rows: valve, mode (P2 badged
@@ -197,7 +202,7 @@ one page (`ui/index.html`, `gyre.css`, `gyre.js`, three small textures), from Oh
   the chosen zoom (`IPlugFrame::resizeView`; the AU view's frame). A VST 3 host may resize between 750 × 450 and
   2400 × 1600.
 - Right-click › Inspect Element opens Safari's inspector on the page (v0.1 test builds). In a desktop browser the
-  page runs against a mock host (`#dev`, `#settings`, `#about` open a view or panel), for review without a DAW.
+  page runs against a mock host (`#dev`, `#settings`, `#presets`, `#about` open a view or panel), for review without a DAW.
 
 ## Parameters
 
@@ -376,7 +381,25 @@ same sound, and a session reopens on the path it was saved on.
   for each parameter is always the one kept; only its timing is lost (at the latest it takes effect from the next
   render). Ramped events are dropped: the pinned SDK sets nothing for them anyway, but would split slices at them and
   log a warning through `os_log` on the render thread for each slice a ramp covers.
-- A new instance starts on the 6AS6 path (Gyre's v1 stage), with each path's defaults. User-view presets are #144.
+- A new instance starts on the 6AS6 path (Gyre's v1 stage), with each path's defaults: the Init preset.
+
+**Factory presets (#144).** `src/map_presets.h` holds them, for both formats and the editor; the user manual lists
+them (`docs/gyre-user-manual.md`, "Presets"). A preset sets the sound (Valve, both paths' Bias, Mode, Filter, Drive,
+Output; the inactive path at its defaults) and leaves Quality, 6AS6 Maths and Bypass as they are. Preset 0, Init, is
+every default (the #143 pick, 6AS6 Standard). The others are the user manual's suggested starting points (#185), taken
+unchanged: not a measured or listening-test voicing. T stays at or below its 0.35 mA cap, and P2 appears only in the
+one preset marked experimental.
+- VST 3: the controller is an `EditControllerEx1`; the root unit has one program list, "Factory Presets", and its
+  program-change parameter (ID 1000, `kIsProgramChange`, after the meters so earlier parameters keep their indices).
+  Selecting a program, in the host or the editor, applies it on both sides: the processor sets the preset's values in
+  `process()` through the same `apply()` as any parameter change (atomics, one block), and the controller sets its own
+  copies and sends `kParamValuesChanged`. In a block with both, a parameter change before the program change's sample
+  offset loses to the preset and one at or after it wins. The program is not in the saved state (its values are), so
+  the state layout is unchanged.
+- AU: `kAudioUnitProperty_FactoryPresets` lists them; a new instance's present preset is 0, Init. Setting
+  `kAudioUnitProperty_PresentPreset` sets the preset's values inside the same seqlock as a restore (render takes all of
+  them or none), makes it the present preset and notifies the parameter listeners. AUBase saves the preset's name in
+  ClassInfo; the ClassInfo layout is otherwise unchanged.
 
 **Rates the 6AS6 core refuses.** Its post-filter cannot run at an internal rate below about 32 kHz (host rates below
 about 1 kHz since #113, where every tier is clamped to 32×; the Steinberg validator's 1234.5678 Hz now builds the 6AS6
