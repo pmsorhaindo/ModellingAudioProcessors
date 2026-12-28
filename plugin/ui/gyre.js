@@ -35,14 +35,16 @@
       { id: 0, key: "drive", name: "Drive", kind: "range", min: 0, max: 8, def: 1, unit: "x", path: "shared" },
       { id: 1, key: "bias12", name: "12AX7 Bias", kind: "range", min: 0.5, max: 2, def: 1, unit: "x Rk", path: "12ax7" },
       { id: 2, key: "output", name: "Output", kind: "range", min: 0, max: 4, def: 1, unit: "x", path: "shared" },
-      { id: 3, key: "quality", name: "Quality", kind: "list", items: ["Eco (4x; 6AS6 8x)", "Standard (8x)", "HQ (16x)"], def: 1, path: "shared" },
+      { id: 3, key: "quality", name: "Quality", kind: "list", items: ["Eco", "Standard", "HQ"], def: 1, path: "shared" },
       { id: 4, key: "bypass", name: "Bypass", kind: "bool", def: 0, path: "shared" },
       { id: 5, key: "valve", name: "Valve", kind: "list", items: ["6AS6 DK", "12AX7 DK"], def: 0, path: "shared" },
       { id: 6, key: "bias6", name: "6AS6 Bias", kind: "range", min: 0.1, max: 0.6, def: 0.45, unit: "mA", path: "6as6" },
       { id: 7, key: "mode6", name: "6AS6 Mode", kind: "list", items: ["P1", "T", "P2 (experimental)"], def: 0, path: "6as6" },
       { id: 8, key: "filter6", name: "6AS6 Filter", kind: "list", items: ["Off", "4k", "7k"], def: 0, path: "6as6" },
+      { id: 9, key: "math6", name: "6AS6 Maths", kind: "list", items: ["Fast", "Exact"], def: 0, path: "6as6" },
     ],
-    meta: { product: "Gyre", version: "0.1.0", tBiasCapMa: 0.5, numParams: 9, valve6AS6: 0, valve12AX7: 1, modeP1: 0, modeT: 1, modeP2: 2 },
+    meta: { product: "Gyre", version: "0.1.0", tBiasCapMa: 0.35, numParams: 10, valve6AS6: 0, valve12AX7: 1, modeP1: 0, modeT: 1,
+            modeP2: 2, os12AX7: [4, 8, 16], tierOs48k: [8, 16, 32], tierBaseFs: 48000, maxOs: 32 },
   };
   const native = typeof window.gyre_set === "function";
   const TABLE = window.gyreTable || MOCK_TABLE;
@@ -375,7 +377,10 @@
       root.appendChild(b);
       return b;
     });
-    return { set(v) { bs.forEach((b, i) => b.classList.toggle("on", items[i].value === v)); } };
+    return {
+      set(v) { bs.forEach((b, i) => b.classList.toggle("on", items[i].value === v)); },
+      relabel(labels) { bs.forEach((b, i) => { if (labels[i] !== undefined && b.innerHTML !== labels[i]) b.innerHTML = labels[i]; }); },
+    };
   }
 
   /* Horizontal slider (dev view), bound to a range parameter, or to a slot value when standby. */
@@ -535,10 +540,24 @@
     vu.tag(S.msrc === "in" ? "IN" : "OUT");
   });
 
+  /* Quality items and the factor each runs at (map_ui_params.h): 12AX7 the same at any host rate; 6AS6 a target
+     internal rate per tier (#113), the factor as dk6as6::tier_os works it out at the host rate (48 kHz until one is
+     known). */
+  const hostFs = () => (S.meters && S.meters.a && S.meters.a.fs > 0 ? S.meters.a.fs : META.tierBaseFs);
+  function osFactor(valve, q, fs) {
+    if (valve === META.valve12AX7) return META.os12AX7[q];
+    const f = fs > 0 && isFinite(fs) ? fs : META.tierBaseFs, target = META.tierOs48k[q] * META.tierBaseFs;
+    let os = 2;
+    while (os < META.maxOs && f * os * Math.SQRT2 < target) os *= 2;
+    return os;
+  }
+  const Q_NAMES = ["Eco", "Standard", "HQ"], Q_SHORT = ["Eco", "Std", "HQ"];
+  const qText = (valve, q, short) => `${(short ? Q_SHORT : Q_NAMES)[q]} ${osFactor(valve, q, hostFs())}×`;
+
   // ---- settings popover and about ---------------------------------------------------------------------------------
   const sQuality = Seg($("s-quality"), [
-    { label: "Eco", value: 0, title: "12AX7: 4×. The 6AS6 path has no eco and runs Standard 8× (#113)" },
-    { label: "Standard 8×", value: 1 }, { label: "HQ 16×", value: 2 },
+    { label: "Eco", value: 0, title: "12AX7: pre-warped. 6AS6: held to its measured baseline, not to the inaudibility criterion (#113)" },
+    { label: "Standard", value: 1 }, { label: "HQ", value: 2 },
   ], v => edit.oneShot(ID.quality, toNorm(P.quality, v)));
   const sValve = Seg($("s-valve"), [{ label: "6AS6", value: META.valve6AS6 }, { label: "Legacy 12AX7", value: META.valve12AX7 }],
     v => edit.oneShot(ID.valve, toNorm(P.valve, v)));
@@ -554,9 +573,12 @@
   const resamplerText = valve => (valve === META.valve12AX7 ? "shipped FIR" : "k140");
   onChange(() => {
     const q = plain("quality");
+    const valve = plain("valve");
+    sQuality.relabel([0, 1, 2].map(i => qText(valve, i)));
     sQuality.set(q);
-    $("s-quality-note").innerHTML = legacy() ? "12AX7: Eco 4×, Standard 8×, HQ 16×."
-      : "6AS6: Standard 8× is the v0.1 default (#143). Eco runs Standard here (no eco on this path, #113); HQ 16× costs about twice the CPU.";
+    $("s-quality-note").innerHTML = legacy() ? `12AX7: ${[0, 1, 2].map(i => qText(valve, i)).join(" · ")} at any host rate.`
+      : `6AS6 (#113): target internal rates, ${[0, 1, 2].map(i => qText(valve, i)).join(" · ")} at ${(hostFs() / 1000).toFixed(1)} kHz ` +
+        "(halved per doubling of the host rate). Standard is the default (#143); HQ is a render tier, about twice Standard's CPU.";
     sValve.set(plain("valve"));
     sZoom.set(S.zoom);
     sMsrc.set(S.msrc);
@@ -610,8 +632,9 @@
   }
   const summary = slot => {
     const v = id => toPlain(byId(id), slotVal(slot, id));
-    if (v(ID.valve) === META.valve12AX7) return `12AX7 · ${["Eco 4×", "Std 8×", "HQ 16×"][v(ID.quality)]}`;
-    return `6AS6 · ${["P1", "T", "P2"][v(ID.mode6)]} · ${v(ID.quality) === 2 ? "HQ 16×" : "Std 8×"}`;
+    if (v(ID.valve) === META.valve12AX7) return `12AX7 · ${qText(META.valve12AX7, v(ID.quality), true)}`;
+    return `6AS6 · ${["P1", "T", "P2"][v(ID.mode6)]} · ${qText(META.valve6AS6, v(ID.quality), true)}` +
+           (v(ID.math6) === 1 ? " · Exact" : "");
   };
 
   function buildSlot(slot) {
@@ -659,7 +682,7 @@
         const n = slotVal(slot, ID.bias6), set = toPlain(P.bias6, n), run = t() ? Math.min(set, META.tBiasCapMa) : set;
         kn.set(n, true);
         rd.innerHTML = `${run.toFixed(3)} <small>mA Ik</small>` + (run < set ? ` <small>(set ${set.toFixed(3)})</small>` : "");
-        nt.textContent = t() ? "T ≤ 0.5 mA (cap)" : "0.1 – 0.6 mA";
+        nt.textContent = t() ? `T ≤ ${META.tBiasCapMa} mA (cap)` : `${P.bias6.min} – ${P.bias6.max} mA`;
       };
     }, { id: ID.bias6, path: "6as6" });
     row("12AX7 Bias", (v) => {
@@ -671,7 +694,18 @@
       return () => { const n = slotVal(slot, ID.bias12); s.set(n); rd.textContent = display(P.bias12, n); };
     }, { id: ID.bias12, path: "12ax7" });
     row("Grid I", (v) => { v.innerHTML = `<div class="seg sm"><b class="on dis">On · h 1</b><b class="dis">Off</b></div><span class="note">fixed in v0.1 (#131)</span>`; return () => {}; }, { later: true, path: "6as6" });
-    row("Quality", listSeg(ID.quality, ["Eco", "Std 8×", "HQ 16×"], { note: "" }), { id: ID.quality });
+    row("Quality", (v) => {                            // the factors of the slot's own valve, at the host rate
+      const p = P.quality, seg = h("div", "seg sm");
+      seg.id = `${slot.toLowerCase()}-seg-${p.key}`;
+      v.appendChild(seg);
+      const s = Seg(seg, Q_SHORT.map((l, i) => ({ label: l, value: i })), i => E.one(ID.quality, toNorm(p, i)));
+      return () => {
+        const valve = toPlain(P.valve, slotVal(slot, ID.valve));
+        s.relabel([0, 1, 2].map(i => qText(valve, i, true)));
+        s.set(toPlain(p, slotVal(slot, ID.quality)));
+      };
+    }, { id: ID.quality });
+    row("Maths", listSeg(ID.math6, ["Fast", "Exact"], { note: "the valve law (#164); Fast is the default" }), { id: ID.math6, path: "6as6" });
     row("Filter", listSeg(ID.filter6, ["Off", "4k", "7k"], { note: "12 dB/oct LP" }), { id: ID.filter6, path: "6as6" });
     row("Resampler", (v) => { const n = h("span", "note"); v.appendChild(n); return () => { n.textContent = `${resamplerText(toPlain(P.valve, slotVal(slot, ID.valve)))} · fixed in v0.1 (no parameter)`; }; }, { later: true });
     const sliderRow = (name, p, scale) => row(name, (v) => {
@@ -739,7 +773,6 @@
     root.innerHTML = "";
     for (const [k, v, cls] of pairs) { root.appendChild(h("span", "", k)); root.appendChild(h("span", cls || "", v)); }
   }
-  const OS = (valve, q) => (valve === META.valve12AX7 ? [4, 8, 16][q] : q === 2 ? 16 : 8);
   function renderDiag() {
     const m = S.meters;
     if (!m) {
@@ -764,7 +797,7 @@
       ["non-finite in / out", `${s.nfi} / ${s.nfo}`, s.nfi || s.nfo ? "warn" : ""],
       ["recoveries", String(s.rec), s.rec ? "warn" : ""],
     ]);
-    const os = OS(a.valve, a.quality);
+    const os = osFactor(a.valve, a.quality, a.fs);
     kv($("engine"), [
       ["status", live ? "processing" : m.run === 0 ? "stopped (not prepared)" : "no audio for a moment", live ? "" : "dim"],
       ["valve", a.valve === META.valve12AX7 ? "12AX7 DK" : "6AS6 DK"],
@@ -782,7 +815,7 @@
   onChange(() => {
     const leg = legacy(), q = plain("quality");
     $("f-path").textContent = leg ? "12AX7 DK (legacy)" : `6AS6 · ${["P1", "T", "P2 exp"][plain("mode6")]}`;
-    $("f-q").textContent = leg ? ["Eco 4×", "Standard 8×", "HQ 16×"][q] : q === 2 ? "HQ 16×" : "Standard 8×";
+    $("f-q").textContent = qText(plain("valve"), q);
     $("f-rs").textContent = resamplerText(plain("valve"));
     const m = S.meters;
     $("f-rate").innerHTML = m && metersLive() ? `${(m.a.fs / 1000).toFixed(1)} kHz · latency <b>${m.a.lat} smp</b>` : "not processing";
@@ -884,7 +917,7 @@
     nativeDragged() { press.drags++; },
     setTrace(on) { tracing = !!on; },
     // for tests and the inspector
-    state: S, param: id => S.norm[id], setView, plain, metersLive, dragging: () => !!activeDrag,
+    state: S, param: id => S.norm[id], setView, plain, metersLive, dragging: () => !!activeDrag, osFactor,
   };
 
   // ---- start ----------------------------------------------------------------------------------------------------------

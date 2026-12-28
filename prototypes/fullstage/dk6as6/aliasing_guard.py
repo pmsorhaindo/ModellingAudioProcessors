@@ -72,6 +72,9 @@ def key(mode, bias, setting, drive):
 # guard the band edge where the shipped FIR failed the quality gate (19957 Hz and up). The C++ core's guard
 # (cpp/aliasing_6as6.py, CI jobs `aliasing (6as6 C++ core, <rate> Hz)`) covers every supported setting with k140; key
 # choice on a k140 assessment of this stage belongs to #113's rework. The worst measured is in the comments.
+# Since #113 (Michael, 25 Dec 2026) the offered qualities are cpp/inaudible_6as6.py's tiers and T is supported only
+# to 0.35 mA: the T 0.5 mA keys below run as experimental (dk6as6.aliasing.measure builds every setting with
+# experimental=True) and stay as a regression ratchet on the model; the bars on what is offered are that module's.
 CI = {
     48000: {
         ("T", 0.5, "4x", 2.0): (-101.8, (19237, 19437, 19637)),

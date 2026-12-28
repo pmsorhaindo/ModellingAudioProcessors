@@ -479,6 +479,6 @@ Michael's Mac in Ableton") can be claimed. P6's audible-click part has not been 
 | P8 | Save the set with Drive, Bias, Mode, Filter, Output and Valve moved; close Live; reopen: the audio parameters and the knobs are as saved (the A/B slots and notes are not saved in v0.1, by design) | | |
 | P9 | Close and reopen the plugin window ten times, once in the middle of a Drive drag: no crash, no stuck automation gesture (Live's undo history stays sane) | | |
 
-Defaults: the user view starts from the code defaults (`src/map_params.h`: 6AS6, Standard 8× from #143, P1, 0.45 mA,
+Defaults: the user view starts from the code defaults (`src/map_params.h`: 6AS6, Standard from #143, which runs 16× on the 6AS6 since #113, P1, 0.45 mA,
 filter off, Drive 1, Output 1). The "agents' best-sound" initial setting is #144's to pick; the page reads every
 default from the parameter table, so #144's pick needs no editor change.

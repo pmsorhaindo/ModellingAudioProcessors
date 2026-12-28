@@ -1,6 +1,6 @@
 /* map_engine.h -- the realtime engine shared by the AU and VST 3 wrappers (#22, #114).
  *
- * Two valve paths (#114): the 6AS6 DK stage (dk6as6::Stage, one per channel; Gyre's v1 stage, #104) and the 12AX7 DK
+ * Two valve paths (#114): the 6AS6 DK stage (dk6as6::LiveStereoStage; Gyre's v1 stage, #104) and the 12AX7 DK
  * stage (dkcore::StereoStage, #75 option A). The Valve parameter picks one. The wrappers only translate host calls;
  * everything with realtime rules lives here. Design: plugin/README.md, "Valve paths".
  *
@@ -13,8 +13,8 @@
  *                                 thread: a stage's prepare() (matrix build, DC solve; the 6AS6 Rk solve).
  *
  * Slots. prepare() of a stage must not run while that stage is processed, so the engine owns two slots. Each slot
- * holds both kinds of stage (a StereoStage, and per channel a dk6as6::LiveStage with the three modes' bias lines it
- * shares), allocated once in the constructor, and the configuration it was last built for (valve and quality; on the
+ * holds both kinds of stage (a StereoStage and a dk6as6::LiveStereoStage with three bias lines), allocated once in the
+ * constructor, and the configuration it was last built for (valve and quality, on the
  * 6AS6 path also the mode and bias it was prepared at). The worker builds the idle slot whenever the requested valve
  * or quality differs from the running one, and publishes its index with a release store. The audio thread fades the
  * output out (5 ms), switches slots at a block boundary, acknowledges, and fades back in (5 ms). The worker only
@@ -22,16 +22,17 @@
  * waits on the audio thread.
  *
  * Applied live by the audio thread, once per chunk, without the worker: Drive, Output, Bypass (both paths), the
- * 12AX7 Bias (StereoStage::set_bias, the core's 20 ms ramp, #73), and on the 6AS6 path (#115, dk6as6::LiveStage) the
+ * 12AX7 Bias (StereoStage::set_bias, the core's 20 ms ramp, #73), and on the 6AS6 path (#115, dk6as6::LiveStereoStage) the
  * Bias (a 20 ms ramp along the mode's bias line, one exact pack per internal sample, no matrix build), the Mode (a
  * 27.5 ms one-voice switch: 2.5 ms fade-out into a linear stand-in, 5 ms with the voice re-installed at the new mode
- * behind it, 20 ms fade-in; never two voices) and the Filter (the core's 15 ms crossfade, #103). Method and
- * measurements: prototypes/fullstage/cpp/RESULTS-smoothing-6as6.md.
+ * behind it, 20 ms fade-in), the Filter (the core's 15 ms crossfade, #103) and Maths (same histories, next solve).
+ * Method and measurements in prototypes/fullstage/cpp/RESULTS-smoothing-6as6.md.
  *
  * Drive and Output: linear ramps over 20 ms in the wrapper, applied per sample at the host rate. Drive is applied to
  * the input before the stage, so before its upsampler (the drive-aliasing check in tests/smoothing_test.cpp). The
  * cores' own drive and output stay 1.0, so the host-to-volts mapping (map_params.h) is folded into the ramp targets,
- * in one place, and is the same for both paths.
+ * in one place: the input map is the same for both paths, the output map is the running path's (#181), and a valve
+ * switch lands the Output gain on the new path's map at its silent point (adopt()).
  *
  * Latency: one constant per sample rate (reported_latency_for(): the largest of every valve and quality there), so no
  * switch changes what the host compensates and nothing has to tell the host anything. Each slot's output is delayed by
@@ -53,7 +54,7 @@
 #ifndef MAP_ENGINE_H
 #define MAP_ENGINE_H
 
-#include "dk6as6_core.h"   // includes dk_core.h
+#include "dk6as6_stereo.h"
 #include "map_meters.h"
 #include "map_params.h"
 
@@ -72,8 +73,8 @@ public:
     static constexpr int kRing = 512;           // dry / wet delay rings, >= kChunk + the reported latency (130 at 44.1 kHz)
     static constexpr int kMaxChannels = 2;
 
-    // What a slot is built for. On the 12AX7 path mode6 and bias6 are not used (0); on the 6AS6 path quality is never
-    // Eco (quality_6as6) and bias6 is bias6_effective(). Only valve and quality need a build (same_build()); the 6AS6
+    // What a slot is built for. On the 12AX7 path mode6 and bias6 are not used (0); on the 6AS6 path bias6 is
+    // bias6_effective(). Only valve and quality need a build (same_build()); the 6AS6
     // mode and bias are where a build starts, and move live afterwards (#115).
     struct Config {
         int valve = kValveDefault, quality = kQualityDefault, mode6 = kMode6Default;
@@ -108,6 +109,7 @@ public:
     void set_bias6(double ma) { store(bias6_t_, kBias6Range, ma); }           // 6AS6 path, mA (T capped at build)
     void set_mode6(int m) { mode6_t_.store(clamp_index(m, kNumModes6), std::memory_order_relaxed); }
     void set_filter6(int f) { filter6_t_.store(clamp_index(f, kNumFilters6), std::memory_order_relaxed); }
+    void set_math6(int m) { math6_t_.store(clamp_index(m, kNumMaths6), std::memory_order_relaxed); }
     void set_bypass(bool b) { bypass_t_.store(b, std::memory_order_relaxed); }
     void set_host_bypass(bool b) { host_bypass_t_.store(b, std::memory_order_relaxed); }
     void request_reset() { reset_req_.store(true, std::memory_order_relaxed); }
@@ -117,7 +119,7 @@ public:
     Config target_config() const;                       // what the worker builds for the current targets
     // the latency the output has, whatever runs: reported_latency_for(the prepared rate; 48 kHz before prepare())
     int latency_samples() const { return reported_latency_.load(std::memory_order_relaxed); }
-    // the running slot: its stage's own latency (before the pad), valve, quality (6AS6: Eco reads Standard), 6AS6 mode
+    // the running slot: its stage's own latency (before the pad), valve, quality, 6AS6 mode
     // and bias the stage runs (mA; during a mode switch the old mode until its fade ends, the bias as it ramps), and
     // whether that is outside the supported envelope (only P2 can be: experimental). 6AS6: updated once per chunk.
     int active_latency_samples() const { return active_latency_.load(std::memory_order_relaxed); }
@@ -144,7 +146,8 @@ public:
     static int latency_for(int quality, double sample_rate) { return latency_for(k12AX7, quality, sample_rate); }
     static int reported_latency_for(double sample_rate);                     // max of latency_for over valves, qualities
     static dkcore::Quality core_quality(int quality);               // 12AX7
-    static dkcore::Quality core_quality_6as6(int quality);          // 6AS6: STANDARD or HQ
+    // 6AS6 (#113): the tier's factor at this host rate (dk6as6::tier_quality: 8x / 16x / 32x at 44.1 / 48 kHz)
+    static dkcore::Quality core_quality_6as6(int quality, double sample_rate);
     // the 6AS6 settings the engine builds for a config and filter position (also what the tests' reference uses)
     static dk6as6::Settings settings_6as6(const Config& c, int filter6);
 
@@ -185,7 +188,7 @@ private:
     struct Slot {
         dkcore::StereoStage tri;                        // 12AX7, both channels
         dk6as6::Lines lines6;                           // 6AS6: the three modes' bias lines, shared by both channels
-        dk6as6::LiveStage pen[kMaxChannels];            // 6AS6, one per channel (#115: live bias and mode, one voice)
+        dk6as6::LiveStereoStage pen;                    // 6AS6, one voice, two lanes
         Config cfg;
         int latency = 0;
         bool experimental = false;
@@ -200,7 +203,7 @@ private:
     void begin_chunk() noexcept;
     void adopt(int slot) noexcept;
     void publish_6as6(const Slot& s) noexcept;
-    void send_6as6_targets(Slot& s) noexcept;          // the Mode, Bias and Filter targets to both 6AS6 stages
+    void send_6as6_targets(Slot& s) noexcept;          // the live 6AS6 targets, once for both lanes
     void reset_audio_state() noexcept;
     void publish_meters(int nch) noexcept;
     void write_meters(const Meters& m) noexcept;
@@ -215,7 +218,7 @@ private:
     std::atomic<double> drive_t_{kDriveRange.def}, bias_t_{kBiasRange.def}, output_t_{kOutputRange.def},
         bias6_t_{kBias6Range.def};
     std::atomic<int> quality_t_{kQualityDefault}, valve_t_{kValveDefault}, mode6_t_{kMode6Default},
-        filter6_t_{kFilter6Default};
+        filter6_t_{kFilter6Default}, math6_t_{kMath6Default};
     std::atomic<bool> bypass_t_{false}, host_bypass_t_{false}, reset_req_{false};
 
     // worker <-> audio thread handshake

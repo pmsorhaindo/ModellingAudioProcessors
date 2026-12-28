@@ -18,7 +18,7 @@ reference (ii), ngspice running the same valve law. The bias control (#110) is i
 > aliasing gate from 19957 Hz up; with k140 it reads −162.9 dBc there (gate −118.3). The sweeps of the aliasing sections
 > below (`aliasing*.json`, `lpf_aliasing.json`, `aliasing_quality.json`, `results_4x.json`, `resampler_study.json`)
 > are the shipped-FIR records of #110–#113: the helpers that reproduce them name that design, and they are not re-run.
-> So is `fit_comparison.json` (#102; found in #167, where only its burst comparisons were rescored, with that FIR; #170).
+> `fit_comparison.json` (#102) was one too until #170, which regenerated it with k140 ("#51 vs #55 valve fit" below).
 > The CI guard measures k140 ("Limits, baselines and the CI guard" below). Details:
 > [cpp/README-6as6.md](../cpp/README-6as6.md), "Resampler" and "Antialiasing".
 
@@ -30,6 +30,12 @@ reference (ii), ngspice running the same valve law. The bias control (#110) is i
 > under "Results vs criteria", the TIGHT tables, the #131 bound tables and the #154 grid-ADAA table. Current values and
 > before / after: [dk/RESULTS.md](../dk/RESULTS.md), "Burst shift metric (#167)". The records keep the old number as
 > `straddle_min_rel`.
+
+> **#113 (Michael, 25 Dec 2026): the offered qualities are target internal rates** (Eco 8×, Standard 16×, HQ 32× at
+> 44.1 / 48 kHz, scaled down at higher host rates) **and T with grid current is supported to 0.35 mA** (was 0.5).
+> Standard meets the inaudibility criterion everywhere in the supported envelope for inputs below 20 kHz, HQ by
+> ≥ +18.46 dB, Eco is held to a ratchet only: "Quality tiers (#113)" at the end. The "standard" / "hq" of the
+> records below are the pre-#113 8× / 16× (`stage.QUALITY`).
 
 > **#112: the default stage now models g1 grid current** (an unvalidated, borrowed Dempwolf–Zölzer law with a
 > `grid_hardness` control; "Grid current (#112)" at the end). Every result above "Grid current (#112)" is the stage at
@@ -366,6 +372,8 @@ Every record carries its `grid_hardness`:
 - the guard measures the default stage (`aliasing_guard.GRID_HARDNESS`, recorded in the baselines).
 
 ### Decision (the numbers are below)
+> Superseded by Michael's decision of 25 Dec 2026: "Quality tiers (#113)" at the end of this file.
+
 1. **Eco: Gyre does not offer an eco setting on the 6AS6 path (recommendation).** Plain 4× is accurate for the stage
    (every `dk/validate.CRIT` criterion at all seven references, worst small-signal error 0.00091 dB), and all its maxima
    are inside the 12AX7 eco budget (by ≥ 12.9 dB, band-edge scan included). But it raises the worst 8 V total over standard by 37.5 / 34.8 dB
@@ -758,9 +766,9 @@ No listening test was run, and none is claimed; audibility stays open for produc
 - A 4×-accurate post-filter, if eco is ever wanted.
 
 ## #51 vs #55 valve fit: harmonic profile (informational; `python -m dk6as6.compare_fits` → `fit_comparison.json`)
-Same circuit, method, quality (standard 8×) and target current (0.45 mA, so Rk is solved per fit: 9.8729 kΩ for #55,
-9.8727 kΩ for #51); only the valve parameters change. **Each column passes every criterion against its
-own same-model ngspice reference.**
+Same circuit, method, quality (standard 8×, the stage's default k140 resampler) and target current (0.45 mA, so Rk is
+solved per fit: 9.8729 kΩ for #55, 9.8727 kΩ for #51); only the valve parameters change. **Each column passes every
+criterion against its own same-model ngspice reference.**
 
 | drive (V peak) | fit | H2 dBc | H3 dBc | H4 dBc | H5 dBc | THD % |
 |---|---|---|---|---|---|---|
@@ -770,14 +778,61 @@ own same-model ngspice reference.**
 | 0.5 | #55 dual_control | -47.03 | -75.42 | -111.32 | -140.87 | 0.4456 |
 | 2 | #51 refit_51 | -38.08 | -53.18 | -74.48 | -95.29 | 1.266 |
 | 2 | #55 dual_control | -35.27 | -51.09 | -74.50 | -97.70 | 1.746 |
-| 8 | #51 refit_51 | -30.86 | -22.39 | -32.31 | -47.70 | 8.493 |
-| 8 | #55 dual_control | -41.16 | -21.45 | -31.83 | -49.42 | 8.903 |
+| 8 | #51 refit_51 | -30.86 | -22.39 | -32.31 | -47.70 | 8.494 |
+| 8 | #55 dual_control | -41.16 | -21.45 | -31.83 | -49.41 | 8.903 |
 
 Operating point #51 / #55: Va 126.575 / 126.066 V, Vk 4.4427 / 4.4428 V, Ip 0.27194 / 0.27383 mA, Ig2 0.17806 /
 0.17617 mA; 1 kHz gain 19.911 / 19.869 dB. The fits differ most in H2 (2.6–2.8 dB at 0.05–2 V, 10.3 dB at 8 V),
 which depends on the g3 / plate share; with g3 on the cathode both run at Vg3k = 0, not in the fit's weak g3 cut-off
 region. Neither fit has been checked against a measured 6AS6 stage; this table compares the fits, it does not rank
 them.
+
+**Regenerated with k140 (#170).** The table and `fit_comparison.json` are from
+`nice -n 19 python -m dk6as6.compare_fits` (from `prototypes/fullstage`) at `b8dd835` (main, 4 Dec 2026) with this
+change's `compare_fits.py` (the `fir` field and `entry()`; the numbers are the same as the unchanged producer's, below)
+on an Apple M1, macOS 15.6.1 arm64, Python 3.15.2 with the pinned `requirements.txt` (NumPy 2.5.4, SciPy 1.18.1). The record now names
+its resampler (`"fir": "k140"`). `dk6as6/tests/test_compare_fits.py` checks it without a rerun: its #55 column must be
+`compare_fits.entry()` of the committed `results.json` row P1 0.45 mA standard (the same DK run), field for field, and
+its `fir` the stage default; the #51 parameters must be `validate.PARAMS["r51"]` and the difference block must follow
+from the two columns. A rerun or rescore of `results.json` that leaves this record behind fails that test; the pre-#170
+record fails it, even relabelled k140. `--rescore` reruns with the record's own `fir` and refuses a record without one
+(a pre-#170 copy must be labelled `"shipped"` by hand); the same file tests that on a stubbed rerun.
+
+*The cause of the change:* the switch of the stage's default resampler from the shipped FIR to #113's k140 (#134,
+commit `9a3a62a` on the #104 branch, merged as `c8d882a`, PR #133). The old record was made at #102 with the shipped FIR,
+the default then. Reruns of `compare_fits.compare()` as committed at each commit (a detached worktree, the same Python
+and pins), each compared field by field with the record (190 fields, the new `fir` aside; the burst block left out
+where the run's format predates #124 / #167):
+
+| run | vs the pre-#170 record | vs the #170 record |
+|---|---|---|
+| `256f64f` (main before #133), default FIR | identical | 72 fields differ |
+| `3e07fde` (#104 branch, parent of `9a3a62a`), default FIR | identical | 72 fields differ |
+| `9a3a62a` (#134: default → k140), default FIR | 72 fields differ | identical |
+| `c8d882a` (#133 merged), default FIR | 72 fields differ | identical |
+| `b8dd835` (HEAD), `validate.FIR = "shipped"` | identical, burst block included | — |
+| `b8dd835` (HEAD), default FIR (k140) | — | identical, burst block included |
+
+So nothing else between #102 and HEAD moved these numbers: with the shipped FIR, HEAD reproduces the old record to the
+bit, and with k140, `9a3a62a` gives the new non-burst numbers to the bit. `3e07fde` is `9a3a62a`'s parent, so the
+change is bounded to that one commit; these six runs are all that were made (no wider bisect). Before → after (shipped
+FIR → k140):
+
+| field | #51 refit_51 | #55 dual_control |
+|---|---|---|
+| AC max deviation, chain, vs own reference (dB) | 8.5e-4 → 7.5e-5 | 8.5e-4 → 7.1e-5 |
+| harmonics max deviation, tested, vs own reference (dB) | 2.00e-3 → 1.86e-3 | 2.97e-3 → 2.83e-3 |
+| largest H2–H5 change (dB) | 2.4e-4 (8 V H5: −47.69827 → −47.69803) | 2.6e-4 (8 V H5: −49.41504 → −49.41478) |
+| largest THD change (relative) | 1.1e-5 (8 V: 8.49349 → 8.49358 %) | 1.2e-5 (8 V: 8.90294 → 8.90304 %) |
+| H1 at 8 V (V peak) | 66.25572 → 66.25564 | 64.39544 → 64.39537 |
+| burst shift min_rel (29.0 ms) | 1.60e-5 → 1.63e-5 | 1.63e-5 → 1.65e-5 |
+| burst tail τ tau_rel | 6.9e-5 → 4.4e-5 | 2.7e-6 → 2.8e-5 |
+| burst traj_rel | 6.19e-5 → 6.20e-5 | 6.21e-5 → 6.22e-5 |
+
+The operating points (so Rk) and the 1 kHz gains do not change, to the bit. The largest change of a #55 − #51
+difference is 8e-5 dB (8 V H2: −10.29674 → −10.29682 dB), so no conclusion above changes: at two decimals only two
+cells of the table move (8 V #51 THD 8.493 → 8.494 %, 8 V #55 H5 −49.42 → −49.41 dBc), and both fits still pass every
+criterion.
 
 ## Modes (#111)
 The Distortion switch's T / P1 / P2, wired as `circuit.MODES` (one table for the DK netlist and the ngspice netlists).
@@ -3115,3 +3170,139 @@ python -m pytest -q dk6as6/tests/test_dk6as6_grid_adaa.py
 ```
 
 [Per-tone alias scores, benchmark output, validation and numerical checks](grid_adaa_results.json)
+
+## Quality tiers (#113): Michael's decision of 25 Dec 2026
+
+**What is settled** (Michael, 25 Dec 2026; implemented here, measured on the C++ core the plugin links):
+- The 6AS6 qualities are **target internal rates**, so higher host rates scale the factor down
+  (`cpp/dk6as6_core.h` `tier_os`, `stage.tier_os`; the plugin's Quality menu):
+
+  | tier | 44.1 / 48 kHz | 88.2 / 96 kHz | 176.4 / 192 kHz | internal rate at 48 kHz | bar (inputs below 20 kHz) |
+  |---|---:|---:|---:|---:|---|
+  | Eco | 8× | 4× | 2× | 384 kHz | the measured baseline, 1.5 dB regression ratchet (not the criterion) |
+  | Standard | 16× | 8× | 4× | 768 kHz | the inaudibility criterion (margin ≥ 0) |
+  | HQ | 32× | 16× | 8× | 1536 kHz | the criterion with ≥ +18.5 dB to spare; heavy CPU, a render tier |
+
+  The factor is the power of two nearest the target in log2 (fs × os within a factor √2 of it), in [2, `MAX_OS`];
+  `MAX_OS` is 32 (16 before). All three use the k140 resampler (`DEFAULT_FIR`).
+- **T with grid current is supported to 0.35 mA** (it was 0.5 mA): `stage.SUPPORTED_MA`, `dk6as6::envelope`, the
+  plugin's `kTBiasCapMa`. T 0.35–0.6 mA still runs with `experimental=True`. Records made before #113 keep their own
+  `supported` flags; `stage.SUPPORTED_MA_RECORDS` / `supported_record()` is the envelope they were checked against.
+- **P2 stays experimental.** It is not part of any tier's bar (its 8 V failures are in "g3 cut-off refit and P2").
+- **Inputs between 20 kHz and Nyquist are #147**, tracked separately: every bar here is for tones below 20 kHz.
+
+**Criterion** (`dk6as6/inaudible.py`, metric 3, unchanged from PR #146 / #131): every alias product in 20 Hz–20 kHz
+below −100 dBFS and ≥ 10 dB under Terhardt's threshold of hearing (Terhardt 1979, in Painter & Spanias 2000, eq. 1),
+0 dBFS = the analysed output's own peak, a 0 dBFS sine = 105 dB SPL (an assumption, SMPTE RP 200; module docstring).
+The margin of a point is the smallest over its products.
+
+**Method** (`python -m cpp.inaudible_6as6 sweep / highrates / collect / table` → `cpp/inaudible_6as6.json`, 7,812
+points). The C++ core (`test_core_6as6 cli`: libm law, mono, 256-sample blocks, k140) at each tier's factor; P1 0.1 /
+0.25 / 0.45 / 0.6 mA and T 0.1 / 0.25 / 0.35 mA (the supported envelope's ends and references), grid current on
+(nominal RSD-1 law); 2 and 8 V peak; post-filter off, 4k and 7k (each output's own peak is the reference, so a filter
+can lower the margin); 29 coherent tones (`dk.aliasing.SWEEP_HZ` plus the band edge to 19,997 Hz); 44.1 and 48 kHz;
+from the DC operating point, 1.25 s settle, then a 1 s window. Run on Michael's MacBook Air (Apple M1) on 26 Dec 2026,
+branch of this PR. 0 non-converged and 0 out-of-law samples. The Python stage is the same model: PR #146 confirmed 33
+deciding points on it to ≤ 2e-4 dB, and this sweep reproduces #146's C++ figures at the points both measured
+(Standard's +9.82 dB and HQ's +18.46 dB below, to 0.01 dB).
+
+### Results at 44.1 and 48 kHz (smallest margin over every supported setting, position and tone)
+
+| tier | factor | bar | fs | drive | smallest margin | at | worst product | points at or above 0 dB |
+|---|---:|---|---:|---:|---:|---|---|---:|
+| Eco | 8× | ratchet | 48 kHz | 2 V | +30.02 dB | P1 0.6 mA, 4k, 19,997 Hz | −130.0 dBFS at 20 Hz (settling) | 609 / 609 |
+| Eco | 8× | ratchet | 48 kHz | 8 V | **−41.62 dB** | T 0.35 mA, 4k, 19,037 Hz | −78.3 dBFS at 3,260 Hz (internal) | 414 / 609 |
+| Eco | 8× | ratchet | 44.1 kHz | 2 V | +26.37 dB | P1 0.6 mA, 4k, 19,997 Hz | −144.3 dBFS at 4,106 Hz (resampler) | 609 / 609 |
+| Eco | 8× | ratchet | 44.1 kHz | 8 V | **−41.31 dB** | P1 0.6 mA, 4k, 19,437 Hz | −78.1 dBFS at 2,934 Hz (internal) | 395 / 609 |
+| Standard | 16× | ≥ 0 | 48 kHz | 2 V | +30.06 dB | P1 0.6 mA, 4k, 19,997 Hz | −130.1 dBFS at 20 Hz (settling) | 609 / 609 |
+| Standard | 16× | ≥ 0 | 48 kHz | 8 V | +12.95 dB | T 0.35 mA, 4k, 19,637 Hz | −128.9 dBFS at 2,157 Hz (internal) | 609 / 609 |
+| Standard | 16× | ≥ 0 | 44.1 kHz | 2 V | +26.45 dB | P1 0.6 mA, 4k, 19,997 Hz | −144.4 dBFS at 4,106 Hz (resampler) | 609 / 609 |
+| Standard | 16× | ≥ 0 | 44.1 kHz | 8 V | **+9.82 dB** | T 0.35 mA, 4k, 19,997 Hz | −123.1 dBFS at 5,705 Hz (internal) | 609 / 609 |
+| HQ | 32× | ≥ 18.5 | 48 kHz | 2 V | +30.07 dB | P1 0.6 mA, 4k, 19,997 Hz | −130.1 dBFS at 20 Hz (settling) | 609 / 609 |
+| HQ | 32× | ≥ 18.5 | 48 kHz | 8 V | +23.95 dB | P1 0.1 mA, 4k, 19,997 Hz | −124.0 dBFS at 20 Hz (settling) | 609 / 609 |
+| HQ | 32× | ≥ 18.5 | 44.1 kHz | 2 V | +26.47 dB | P1 0.6 mA, 4k, 19,997 Hz | −144.4 dBFS at 4,106 Hz (resampler) | 609 / 609 |
+| HQ | 32× | ≥ 18.5 | 44.1 kHz | 8 V | **+18.46 dB** | P1 0.1 mA, 4k, 19,997 Hz | −136.4 dBFS at 4,106 Hz (resampler) | 609 / 609 |
+
+Smallest margin per setting at 8 V (worst of both rates, every position and tone):
+
+| setting | Eco 8× | Standard 16× | HQ 32× |
+|---|---:|---:|---:|
+| P1 0.1 mA | −31.49 | +18.44 | +18.46 |
+| P1 0.25 mA | −34.06 | +18.91 | +18.93 |
+| P1 0.45 mA | −37.29 | +21.72 | +24.57 |
+| P1 0.6 mA | −41.31 | +17.95 | +25.12 |
+| T 0.1 mA | +28.55 | +28.64 | +28.66 |
+| T 0.25 mA | +24.30 | +24.38 | +24.40 |
+| T 0.35 mA | −41.62 | +9.82 | +23.55 |
+
+- **Standard meets the criterion at every point** (both rates, drives, positions, tones): smallest +9.82 dB (T
+  0.35 mA, 8 V, 44.1 kHz, 4k), internal folding from the grid-current onset. The envelope's T cap is what keeps it
+  there: at 16× T 0.375 / 0.4 / 0.5 mA read +3.7 / −12.4 / −28.6 dB at 48 kHz (PR #146, nominal).
+- **HQ meets the criterion everywhere, with ≥ +18.46 dB to spare.** Its tightest point is P1 0.1 mA, 8 V, 44.1 kHz,
+  4k, 19,997 Hz: the second harmonic folded by the decimator to 4,106 Hz at −136.4 dBFS, i.e. the k140 resampler's
+  stopband floor, which oversampling does not move (Standard reads +18.44 dB at the same point). That is the very
+  point behind PR #146's "32× passes by ≥ +18.5 dB" (its table: "+18.5, 4106, −136.4, resampler"), shown there to
+  one decimal. **The guard therefore holds HQ to +18.5 dB at that stated precision, margin ≥ 18.45 dB
+  (`stage.HQ_BAR_DB`)**, and every HQ point passes it; against a literal 18.50 this one point is 0.04 dB short.
+  **Michael accepted that reading on PR #213 (27 Dec 2026, Option 1):** +18.46 dB satisfies "HQ passes by
+  ≥ +18.5 dB" read at one decimal, and HQ keeps 32× with k140; no stronger 44.1 kHz first stage for this difference.
+- **Eco does not meet the criterion at 8 V**, by up to 41.6 dB (P1 at every bias and T 0.35 mA; internal folding
+  around 3 kHz), and meets it at 2 V everywhere (≥ +26.4 dB) and in T 0.1 / 0.25 mA at 8 V. That is the relaxed
+  bar of decision 4: Eco is held only to its measured margins (the guard's ratchet), not to inaudibility.
+- **Grid-law sensitivity** (#131, estimated, unvalidated): under the published bound RSD-2, Standard with the 4k
+  filter at 44.1 kHz misses T 0.35 mA by 0.4 dB ("Grid-current bounds over T 0.1–0.5 mA under the inaudibility
+  criterion"); with the nominal law used everywhere here it passes by +9.82 dB. The real-tube measurement stays the
+  deferred follow-up on #131.
+
+### Higher host rates (spot check; `highrates`)
+
+P1 0.6 mA and T 0.35 mA (the tightest settings at 8 V), 8 V, every position, tones 1,037 / 3,037 / 7,037 / 9,037 /
+13,037 / 19,037 / 19,997 Hz, at the scaled factors. Smallest margin (dB):
+
+| fs | Eco | Standard | HQ |
+|---:|---:|---:|---:|
+| 44.1 kHz | −26.82 (8×) | +9.82 (16×) | +23.55 (32×) |
+| 48 kHz | −41.62 (8×) | +24.03 (16×) | +25.12 (32×) |
+| 88.2 kHz | −26.72 (4×) | +9.92 (8×) | +25.18 (16×) |
+| 96 kHz | −41.52 (4×) | +24.14 (8×) | +25.18 (16×) |
+| 176.4 kHz | −26.72 (2×) | +9.92 (4×) | +25.19 (8×) |
+| 192 kHz | −41.52 (2×) | +24.13 (4×) | +25.19 (8×) |
+
+At the same internal rate the margins match the 44.1 / 48 kHz family's to 0.1 dB, so scaling the factor by the host
+rate keeps each tier's aliasing. This is a spot check on the same tones, not the full grid; k140 was derived for 44.1
+and 48 kHz and other rates use its 48 kHz first stage (`dk_core.h` `K140_FIR`), and the 6AS6 stage has no ngspice
+comparison at these rates (README, "Not done").
+
+**Other host rates have no claim** (PR #213 review): the first-stage FIR is chosen by an exact match on the rate
+(`dk_core.h` `first_fir_taps`), so an unlisted rate gets the 48 kHz design. Below 48 kHz, that design's transition
+band is too wide for the rate: at 44,101 Hz Standard reads **−74.06 dB** (T 0.35 mA, 8 V, 4k, 19,997 Hz; a resampler
+product at 4,107 Hz), against +9.82 dB at 44,100 Hz and +31.12 dB at 47,999 Hz. Choosing the design for unlisted
+rates (both stages, Python and C++, and the 12AX7 path's identical lookup) is #214.
+
+### The CI guard (`cpp/inaudible_6as6.py guard`, jobs `aliasing (6as6 C++ core, 48000 / 44100 Hz)`)
+
+Per rate, for each tier × setting × drive × post-filter position, the tone with the smallest margin in
+`cpp/inaudible_6as6.json` (126 points per rate), re-measured with the full 1.25 s settle and 1 s window. Standard must
+reach margin ≥ 0, HQ ≥ 18.45 dB (above), Eco nothing absolute; every point must read within 1.5 dB of its committed
+margin (`cpp/inaudible_6as6_baseline[_44100].json`, written from the libm mono path); and any point with a
+non-converged or out-of-law sample fails whatever its margin (as #104's guard; PR #213 review). `--update-baseline`
+refuses a Standard or HQ point under its bar, and any point with such a sample. A second step runs the same keys on the fast law and the two-lane kernel, what
+the plugin runs: locally both rates read the baselines exactly (largest difference 0.0000 dB, 0 failing; 58–60 s per
+rate on 7 workers). It replaces #104's dBc guard in CI (`cpp/aliasing_6as6.py`, whose records and baselines stay).
+The Python stage's dBc guard (`dk6as6/aliasing_guard.py`, jobs `aliasing (6as6, …)`) still runs on its pre-#113 keys,
+T 0.5 mA included as experimental, as a regression ratchet on the model.
+
+### CPU
+
+`cpp/RESULTS-cpu-6as6.md`, "The #113 quality tiers": at 48 kHz on the M1, stereo Fast, 64-sample block, steady state,
+Eco took 27% of the callback, Standard 55% and HQ 109% (1.11 / 2.26 / 4.43 Mcycles per call); HQ ran over the period
+on every call, so it is a render tier there.
+
+### Reproduction
+
+From `prototypes/fullstage`: `python -m cpp.inaudible_6as6 sweep --workers N` (resumable JSONL under
+`.dispatch/scratch`; about 4 h on the loaded M1 with 6 workers), `highrates`, `collect`, `table` (prints the tables
+above), `guard --fs 48000|44100 [--math fast --stereo]`. Tests: `cpp/tests/test_cpp_inaudible_6as6.py` (coverage of
+the grid, each tier's bar on every point, the guard's keys and baselines from the sweep, the comparison's failures on
+synthetic margins, one live point against its baseline); the tier table in `dk6as6/tests/test_dk6as6_stage.py` and
+`cpp/test_core_6as6.cpp` (`test_tiers`).

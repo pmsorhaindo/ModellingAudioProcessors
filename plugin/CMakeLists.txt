@@ -138,7 +138,7 @@ add_custom_command(OUTPUT "${MAP_UI_RESOURCES_CPP}"
     COMMENT "Embedding the web editor page"
     VERBATIM)
 add_library(map_webui STATIC src/ui/map_webui.mm src/ui/map_webui.h "${MAP_UI_RESOURCES_CPP}")
-target_include_directories(map_webui PUBLIC src/ui PRIVATE "${choc_SOURCE_DIR}")
+target_include_directories(map_webui PUBLIC src/ui PRIVATE "${choc_SOURCE_DIR}" "${MAP_CORE_DIR}")
 target_compile_features(map_webui PUBLIC cxx_std_17)
 # manual reference counting (the code releases what it retains); choc's ObjC helpers work either way
 target_compile_options(map_webui PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fno-objc-arc>)
@@ -222,6 +222,15 @@ get_target_property(MAP_VST3_PACKAGE map_vst3 SMTG_PLUGIN_PACKAGE_PATH)
 target_compile_definitions(map_null_vst3 PRIVATE MAP_TEST_VST3_PATH="${MAP_VST3_PACKAGE}")
 add_dependencies(map_null_vst3 map_vst3)
 
+add_executable(map_level_vst3 tests/level_vst3.cpp                 # #181: the paths' levels through the VST 3
+    "${vst3sdk_SOURCE_DIR}/public.sdk/source/vst/hosting/plugprovider.cpp"
+    "${vst3sdk_SOURCE_DIR}/public.sdk/source/common/memorystream.cpp"
+    "${vst3sdk_SOURCE_DIR}/public.sdk/source/vst/hosting/module_mac.mm")
+target_link_libraries(map_level_vst3 PRIVATE sdk_hosting map_engine "-framework CoreFoundation" "-framework Foundation")
+target_compile_features(map_level_vst3 PRIVATE cxx_std_17)
+target_compile_definitions(map_level_vst3 PRIVATE MAP_TEST_VST3_PATH="${MAP_VST3_PACKAGE}")
+add_dependencies(map_level_vst3 map_vst3)
+
 # #105: the web editors of both built plugins in a test window (key focus, parameter bridge, resize, open / close)
 add_executable(map_ui_test tests/ui_test.mm
     "${vst3sdk_SOURCE_DIR}/public.sdk/source/vst/hosting/plugprovider.cpp"
@@ -229,7 +238,7 @@ add_executable(map_ui_test tests/ui_test.mm
 set_source_files_properties(tests/ui_test.mm PROPERTIES COMPILE_FLAGS "-fno-objc-arc")
 set_source_files_properties("${vst3sdk_SOURCE_DIR}/public.sdk/source/vst/hosting/module_mac.mm"
     PROPERTIES COMPILE_FLAGS "-fobjc-arc")
-target_include_directories(map_ui_test PRIVATE src)
+target_include_directories(map_ui_test PRIVATE src "${MAP_CORE_DIR}")
 target_link_libraries(map_ui_test PRIVATE sdk_hosting "-framework Cocoa" "-framework WebKit" "-framework AudioToolbox"
     "-framework CoreFoundation" "-framework Foundation" "-framework OSLog")
 target_compile_features(map_ui_test PRIVATE cxx_std_17)
@@ -238,6 +247,6 @@ add_dependencies(map_ui_test map_vst3 map_au)
 
 # the validator is EXCLUDE_FROM_ALL with the SDK; build it with the default target
 add_custom_target(map_all ALL DEPENDS map_vst3 map_au validator map_engine_test map_rt_hooks map_smoothing_test
-    map_switch_cpu map_null_au map_null_vst3 map_ui_test)
+    map_switch_cpu map_null_au map_null_vst3 map_level_vst3 map_ui_test)
 message(STATUS "[MAP] VST 3 bundle: ${MAP_VST3_PACKAGE}")
 message(STATUS "[MAP] AU bundle:    ${MAP_AU_BUNDLE}")

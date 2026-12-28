@@ -26,6 +26,7 @@
 #import <OSLog/OSLog.h>
 #import <WebKit/WebKit.h>
 
+#include "dk6as6_core.h"   // the 6AS6 tiers' factors (#113), dk_core.h's 12AX7 qualities
 #include "map_identity.h"
 #include "map_meters.h"
 #include "map_params.h"
@@ -1017,6 +1018,8 @@ std::string table_expected() {
     range(kBias6, kBias6Range);
     list(kMode6, kMode6Names, kNumModes6, kMode6Default);
     list(kFilter6, kFilter6Names, kNumFilters6, kFilter6Default);
+    list(kMath6, kMath6Names, kNumMaths6, kMath6Default);
+    static_assert(kNumParams == 10, "a new parameter: add it to table_expected()");
     return e;
 }
 
@@ -1066,6 +1069,23 @@ void editor_checks(Window& w, WKWebView* wk, Probe& probe, const char* fmt) {
                                      "p.items.join(':') : '') + '|').join('')");
     check(table == table_expected(), "the page's parameter table is map_params.h's (ids, kinds, ranges, defaults, names)",
           table == table_expected() ? "" : table);
+    {
+        // the factors the page shows for each Quality item are the cores' (#113: the 6AS6 tiers by host rate)
+        std::string want, got;
+        for (double fs : {22050.0, 44100.0, 48000.0, 88200.0, 96000.0, 176400.0, 192000.0})
+            for (int q = 0; q < kNumQualities; ++q) {
+                const int os12 = (q == kEco ? dkcore::ECO : q == kHQ ? dkcore::HQ : dkcore::STANDARD).os;
+                want += std::to_string(dk6as6::tier_os(dk6as6::Tier(q), fs)) + "/" + std::to_string(os12) + " ";
+                got += js(wk, "gyre.osFactor(" + std::to_string(k6AS6) + "," + std::to_string(q) + "," + std::to_string(fs) +
+                                  ") + '/' + gyre.osFactor(" + std::to_string(k12AX7) + "," + std::to_string(q) + "," +
+                                  std::to_string(fs) + ")") + " ";
+            }
+        check(got == want, "the page's Quality factors are the cores' (6AS6 tier_os at 22.05-192 kHz, 12AX7 fixed)",
+              got == want ? "" : "page " + got + "| cores " + want);
+        const std::string labels = js(wk, "[...document.querySelectorAll('#s-quality b')].map(b => b.textContent).join(',')");
+        check(labels == "Eco 8×,Standard 16×,HQ 32×", "settings: the 6AS6 Quality items at 48 kHz read Eco 8×, Standard 16×, HQ 32×",
+              labels);
+    }
     show_view(wk, "user");
     snapshot(wk, g_snap_dir.empty() ? "" : g_snap_dir + "/" + fmt + "-user.png");
 
@@ -1093,7 +1113,8 @@ void editor_checks(Window& w, WKWebView* wk, Probe& probe, const char* fmt) {
         probe.reset({});
         js(wk, "gyre_set(0, NaN); gyre_set(0, 7); gyre_set(99, 0.5); gyre_set(0, -1); gyre_set(-1, 0.5); "
                "gyre_set(1.5, 0.5); gyre_set(2.9999, 0.1); gyre_set(NaN, 0.5); gyre_set(Infinity, 0.5); gyre_set(1e300, 0.5); "
-               "gyre_set(-0.5, 0.5); gyre_set('0', 0.5); gyre_set(0, '0.5'); gyre_set(0, Infinity); gyre_set(9, 0.5); "
+               "gyre_set(-0.5, 0.5); gyre_set('0', 0.5); gyre_set(0, '0.5'); gyre_set(0, Infinity); gyre_set(" +
+               std::to_string(kNumParams) + ", 0.5); "
                "gyre_set(); gyre_begin(4.5); gyre_end(2.25); gyre_begin(NaN); gyre_begin(1e20); gyre_end(-3); "
                "gyre_focusMode(1.5); gyre_focusMode(NaN); gyre_focusMode(7); gyre_textFocus(NaN); gyre_drag(0.5); 0");
         const std::string rz = js(wk, "gyre_resize(1140.5, 600).then(r => window.__rz = r); 0");
@@ -1130,17 +1151,40 @@ void editor_checks(Window& w, WKWebView* wk, Probe& probe, const char* fmt) {
     // dev view
     show_view(wk, "dev");
     snapshot(wk, g_snap_dir.empty() ? "" : g_snap_dir + "/" + fmt + "-dev.png");
-    // T: the bias knob never goes above the cap (the engine caps it too)
+    // T: the bias knob never goes above the cap (the engine caps it too); from below it (0.25 mA)
     probe.set_norm(kMode6, index_to_norm(kT, kNumModes6));
-    probe.set_norm(kBias6, to_norm(kBias6Range, 0.45));
+    probe.set_norm(kBias6, to_norm(kBias6Range, 0.25));
     spin(0.3);
     drag(w.win, element_point(wk, kFocusKnobSel), 120);
     spin(0.2);
     const double cap = to_norm(kBias6Range, kTBiasCapMa);
-    check(probe.norm(kBias6) <= cap + 1e-9 && probe.norm(kBias6) > to_norm(kBias6Range, 0.45),
-          "T: dragging the 6AS6 Bias up stops at the 0.5 mA cap", fmt_d("bias6 norm %.4f", probe.norm(kBias6)));
+    check(probe.norm(kBias6) <= cap + 1e-9 && probe.norm(kBias6) > to_norm(kBias6Range, 0.25),
+          fmt_d("T: dragging the 6AS6 Bias up stops at the %g mA cap", kTBiasCapMa).c_str(),
+          fmt_d("bias6 norm %.4f", probe.norm(kBias6)));
     probe.set_norm(kMode6, index_to_norm(kP1, kNumModes6));
     spin(0.2);
+
+    // the 6AS6 Maths selector (#192's parameter, in the dev view): a click is one host gesture on Maths; the host's value
+    // is shown
+    {
+        const std::string slot = js(wk, "gyre.state.listening") == "B" ? "b" : "a";
+        probe.reset({kMath6});
+        click(w.win, element_point(wk, ("#" + slot + "-seg-math6 b[data-value=\"1\"]").c_str()));
+        spin(0.2);
+        int bm = 0, pm = 0, em = 0;
+        bool only = true;
+        for (const Ev& x : probe.log) { bm += x.type == 'b'; pm += x.type == 'p'; em += x.type == 'e'; only = only && x.id == kMath6; }
+        const bool exact = index_from_norm(probe.norm(kMath6), kNumMaths6) == kExact;
+        probe.set_norm(kMath6, index_to_norm(kFast, kNumMaths6));
+        const bool shown = wait_for([&] {
+            return js(wk, "document.querySelector('#" + slot + "-seg-math6 b.on').dataset.value") == std::to_string(kFast);
+        }, 1.5);
+        char why[160];
+        std::snprintf(why, sizeof why, "exact %d, begins %d, performs %d, ends %d, only Maths %d, shown %d", exact, bm, pm, em,
+                      only, shown);
+        check(exact && bm == 1 && em == 1 && pm >= 1 && only && pairing_violation(probe.log).empty() && shown,
+              "dev view Maths: Exact is one host gesture on Maths only, and the host's Fast is shown", why);
+    }
 
     // A / B: slots are full parameter snapshots; switching applies the other slot as host edits
     probe.set_norm(kDrive, 0.25);
@@ -1184,7 +1228,7 @@ void editor_checks(Window& w, WKWebView* wk, Probe& probe, const char* fmt) {
         constexpr double kTol = 1e-6;                    // the AU keeps plain values as float32
         probe.set_norm(kValve, index_to_norm(k6AS6, kNumValves));
         probe.set_norm(kMode6, index_to_norm(kP1, kNumModes6));
-        probe.set_norm(kBias6, to_norm(kBias6Range, 0.3));
+        probe.set_norm(kBias6, to_norm(kBias6Range, 0.2));   // below the T cap, with room to move
         spin(0.3);
         click(w.win, element_point(wk, "#copy-ab"));        // listening A; B = A
         // B (standby) 6AS6 bias: drag up; then B's mode T and drag far up: capped by B's own mode
@@ -1194,10 +1238,10 @@ void editor_checks(Window& w, WKWebView* wk, Probe& probe, const char* fmt) {
         seg("b", "mode6", kT);
         drag(w.win, element_point(wk, "#b-bias6 .kbody"), 150);
         const double b6t = slotv("B", kBias6);
-        const bool standby6 = probe.log.empty() && std::abs(probe.norm(kBias6) - to_norm(kBias6Range, 0.3)) < kTol &&
-                              b6 > to_norm(kBias6Range, 0.3) && b6t <= cap + 1e-12 && b6t > b6;
-        check(standby6, "standby slot B: the 6AS6 Bias knob edits B's snapshot only (no host gesture, host value "
-                        "unchanged), and B's own T mode caps it at 0.5 mA",
+        const bool standby6 = probe.log.empty() && std::abs(probe.norm(kBias6) - to_norm(kBias6Range, 0.2)) < kTol &&
+                              b6 > to_norm(kBias6Range, 0.2) && b6t <= cap + 1e-12 && b6t > b6;
+        check(standby6, fmt_d("standby slot B: the 6AS6 Bias knob edits B's snapshot only (no host gesture, host value "
+                              "unchanged), and B's own T mode caps it at %g mA", kTBiasCapMa).c_str(),
               fmt_d("B bias6 %.4f", b6) + fmt_d(" -> %.4f", b6t) + fmt_d(", %.0f host events", double(probe.log.size())));
         click(w.win, element_point(wk, "#ab-b"));
         spin(0.3);
@@ -1205,7 +1249,7 @@ void editor_checks(Window& w, WKWebView* wk, Probe& probe, const char* fmt) {
               "listen to B: the host gets B's 6AS6 Bias and Mode");
         click(w.win, element_point(wk, "#ab-a"));
         spin(0.3);
-        check(std::abs(probe.norm(kBias6) - to_norm(kBias6Range, 0.3)) < kTol && index_from_norm(probe.norm(kMode6), kNumModes6) == kP1,
+        check(std::abs(probe.norm(kBias6) - to_norm(kBias6Range, 0.2)) < kTol && index_from_norm(probe.norm(kMode6), kNumModes6) == kP1,
               "back to A: the host gets A's 6AS6 Bias and Mode back");
 
         // 12AX7 bias: A listening on the 12AX7 path

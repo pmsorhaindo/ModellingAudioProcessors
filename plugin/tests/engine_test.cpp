@@ -5,8 +5,9 @@
  *   1. null against the direct core, each path (exact, the existing convention, after the engine's integer pad from the
  *      stage's latency to the reported one):
  *      12AX7  3 qualities x 44.1 / 48 / 96 kHz, stereo and mono, varying blocks
- *      6AS6   3 qualities (Eco runs Standard) x 44.1 / 48 / 96 kHz, stereo and mono; and at 48 kHz T at 0.6 mA (built
- *             at the 0.5 mA cap), T with the 4k filter, P2 (experimental) with the 7k filter, P1 0.6 mA with 7k
+ *      6AS6   3 qualities (#113: 8x / 16x / 32x at 44.1 / 48 kHz, 4x / 8x / 16x at 96 kHz) x 44.1 / 48 / 96 kHz,
+ *             stereo and mono; and at 48 kHz T at 0.6 mA (built at the 0.35 mA cap), T with the 4k filter, P2
+ *             (experimental) with the 7k filter, P1 0.6 mA with 7k
  *   2. bypass, each path: fully bypassed output == input delayed by the reported latency (exact); crossfade finite
  *   3. live switches through the worker, realtime-paced: 12AX7 quality / bias, valve 12AX7 -> 6AS6, 6AS6 mode / bias /
  *      quality / filter, 6AS6 -> 12AX7. Each is adopted, the reported latency stays the rate's constant (the stage's
@@ -15,6 +16,9 @@
  *   4. after a live path switch, each path nulls against its own core again (after request_reset); a filter-only
  *      change on the running 6AS6 stage nulls against the core switched at the same block; 4d (#183) a 6AS6 mono ->
  *      stereo change without re-activation: the right output nulls against the core reset at the first stereo block
+ *   4a. the reference level (#181): each path's default plays small signals at unity, and after a live valve switch
+ *      the output is at the new path's level 10-20 ms after the adoption (the 5 ms fade-in is over), within 0.5 dB of
+ *      its level 0.3 s later
  *   5. NaN / inf input, each path: output finite
  *   6. NaN / inf and out-of-range parameter values: sanitized, output finite; a host rate the 6AS6 core refuses runs
  *      the 12AX7 path
@@ -103,6 +107,7 @@ static void set_all(mapvs::Engine& e, const Settings& s) {
     e.set_bias6(s.bias6);
     e.set_mode6(s.mode6);
     e.set_filter6(s.filter6);
+    e.set_math6(s.math6);
 }
 
 static bool all_finite(const std::vector<float>& a, const std::vector<float>& b) {
@@ -176,12 +181,12 @@ int main() {
     }
 
     // 0b. the shipping defaults (#143, Michael's decision of 27 Nov 2026): a new instance runs the 6AS6 path at
-    // Standard (8x), P1, 0.45 mA, filter off, Drive and Output 1, not bypassed (cpp/m1_timing/README.md has why).
+    // Standard (16x since #113), P1, 0.45 mA, filter off, Drive and Output 1, not bypassed (cpp/m1_timing/README.md has why).
     // The host-facing defaults, AU plain and VST 3 normalized, must say the same for every parameter.
     {
         using namespace mapvs;
         check(default_plain(kValve) == k6AS6 && default_plain(kQuality) == kStandard && default_plain(kMode6) == kP1 &&
-                  default_plain(kBias6) == 0.45 && default_plain(kFilter6) == kFilterOff &&
+                  default_plain(kBias6) == 0.45 && default_plain(kFilter6) == kFilterOff && default_plain(kMath6) == kFast &&
                   default_plain(kDrive) == 1.0 && default_plain(kOutput) == 1.0 && default_plain(kBypass) == 0.0 &&
                   default_plain(kBias) == 1.0,
               "defaults (#143), plain: 6AS6, Standard, P1, 0.45 mA, filter off, Drive / Output 1, bypass off, 12AX7 Bias 1");
@@ -189,7 +194,7 @@ int main() {
                   default_norm(kQuality) == quality_to_norm(kStandard) &&
                   default_norm(kMode6) == index_to_norm(kP1, kNumModes6) &&
                   default_norm(kBias6) == to_norm(kBias6Range, 0.45) &&
-                  default_norm(kFilter6) == index_to_norm(kFilterOff, kNumFilters6) &&
+                  default_norm(kFilter6) == index_to_norm(kFilterOff, kNumFilters6) && default_norm(kMath6) == 0.0 &&
                   default_norm(kDrive) == to_norm(kDriveRange, 1.0) && default_norm(kOutput) == to_norm(kOutputRange, 1.0) &&
                   default_norm(kBypass) == 0.0 && default_norm(kBias) == to_norm(kBiasRange, 1.0),
               "defaults (#143), normalized: the same values");
@@ -217,7 +222,7 @@ int main() {
                   fresh->active_valve() == k6AS6 && fresh->active_quality() == kStandard &&
                   fresh->active_mode6() == kP1 && fresh->active_bias6() == 0.45 &&
                   fresh->active_latency_samples() == Engine::latency_for(k6AS6, kStandard, d.fs),
-              "a fresh engine, no parameter set, nulls against 6AS6 Standard (8x) P1 0.45 mA filter off",
+              "a fresh engine, no parameter set, nulls against 6AS6 Standard (16x) P1 0.45 mA filter off",
               fmt("max abs diff L %.3g R %.3g, quality %.0f", dl.max_abs, dr.max_abs, double(fresh->active_quality())));
         fresh->release();
     }
@@ -248,14 +253,18 @@ int main() {
             s.output = 0.75;
             s.bias6 = 0.3;
             null_case(e, s, describe(s));
-            check(e.active_quality() == (q == mapvs::kHQ ? mapvs::kHQ : mapvs::kStandard) && !e.active_experimental(),
-                  "  6AS6 runs " + std::string(quality_name(e.active_quality())) + " for " + quality_name(q) + ", supported");
+            const int want_os = quality_6as6(q, fs).os;     // null_common.h's table, written out per rate
+            check(e.active_quality() == q && !e.active_experimental() &&
+                      Engine::core_quality_6as6(q, fs).os == want_os &&
+                      e.active_latency_samples() == int(dkcore::fir_geometry(want_os, fs, dk6as6::DEFAULT_FIR).latency_samples),
+                  "  6AS6 runs " + std::string(quality_name(q)) + fmt(" at %.0fx, supported", double(want_os)));
         }
     }
     {
         struct Case { int mode; double bias; int filter; double want_bias; bool experimental; };
         const Case cases[] = {
-            {mapvs::kT, 0.6, mapvs::kFilterOff, 0.5, false},   // the T cap: 0.6 mA requested, 0.5 mA built
+            {mapvs::kT, 0.6, mapvs::kFilterOff, 0.35, false},  // the T cap (#113): 0.6 mA requested, 0.35 mA built
+            {mapvs::kT, 0.45, mapvs::kFilter4k, 0.35, false},  // 0.45 mA (supported before #113): 0.35 mA built
             {mapvs::kT, 0.25, mapvs::kFilter4k, 0.25, false},
             {mapvs::kP2, 0.45, mapvs::kFilter7k, 0.45, true},  // P2: experimental only
             {mapvs::kP1, 0.6, mapvs::kFilter7k, 0.6, false},
@@ -268,6 +277,7 @@ int main() {
             s.mode6 = c.mode;
             s.bias6 = c.bias;
             s.filter6 = c.filter;
+            s.math6 = mapvs::kExact;
             null_case(e, s, describe(s));
             check(e.active_bias6() == c.want_bias && e.active_mode6() == c.mode && e.active_experimental() == c.experimental,
                   "  built at " + fmt("%.2f mA", c.want_bias) + (c.experimental ? ", experimental" : ", supported"),
@@ -343,7 +353,7 @@ int main() {
         e.set_bias6(0.6);
         ok = run_until(e, L, R, pL, pR, finite, [&] { return e.active_mode6() == mapvs::kT; });
         check(ok && finite && e.active_bias6() == mapvs::kTBiasCapMa && !e.active_experimental(),
-              "live 6AS6 mode -> T, bias -> 0.6 mA: built at the 0.5 mA cap, supported, finite" + at,
+              "live 6AS6 mode -> T, bias -> 0.6 mA: built at the 0.35 mA cap, supported, finite" + at,
               fmt("active bias %.3g mA", e.active_bias6()));
 
         e.set_mode6(mapvs::kP2);
@@ -354,12 +364,12 @@ int main() {
                   e.active_latency_samples() == Engine::latency_for(mapvs::k6AS6, mapvs::kHQ, fs),
               "live 6AS6 mode -> P2 (experimental, 0.6 mA: the cap is T's), quality -> HQ, filter -> 4k, finite" + at);
 
-        // Eco on the 6AS6 path is Standard: a change between them builds nothing (same config)
+        // #113: Eco is a 6AS6 setting of its own (8x at 44.1 / 48 kHz), so the change builds and adopts it
         e.set_quality(mapvs::kEco);
-        ok = run_until(e, L, R, pL, pR, finite, [&] { return e.active_quality() == mapvs::kStandard; });
-        check(ok && finite && e.active_latency_samples() == Engine::latency_for(mapvs::k6AS6, mapvs::kStandard, fs) &&
+        ok = run_until(e, L, R, pL, pR, finite, [&] { return e.active_quality() == mapvs::kEco; });
+        check(ok && finite && e.active_latency_samples() == Engine::latency_for(mapvs::k6AS6, mapvs::kEco, fs) &&
                   e.latency_samples() == Engine::reported_latency_for(fs),
-              "live 6AS6 quality -> Eco runs Standard" + at);
+              "live 6AS6 quality -> Eco (its own factor) adopted, reported constant, finite" + at);
 
         e.set_valve(mapvs::k12AX7);
         e.set_bias(0.5);
@@ -404,6 +414,58 @@ int main() {
         }
     }
 
+    // 4a. (#181) the output map follows the running path: a small 1 kHz sine (0.05 V at the stage) at Drive = Output
+    // = 1 and each path's default setting plays at unity (the reference level, map_params.h) within 0.25 dB, and after a
+    // live valve switch it is at the new path's level 10-20 ms after the adoption (the 5 ms fade-in is over) within
+    // 0.5 dB of 0.3 s later: the Output gain lands on the new map at the switch's silent point. A gain ramped from the
+    // old map over the 20 ms Output ramp instead measured -1.9 dB (to 6AS6) and +8.2 dB (to 12AX7) in that window.
+    for (int to : {mapvs::k6AS6, mapvs::k12AX7}) {
+        Settings s;
+        s.valve = to == mapvs::k6AS6 ? mapvs::k12AX7 : mapvs::k6AS6;
+        s.quality = mapvs::kStandard;
+        s.drive = s.output = 1.0;
+        s.bias = 1.0;
+        s.bias6 = 0.45;
+        s.mode6 = mapvs::kP1;
+        s.filter6 = mapvs::kFilterOff;
+        set_all(e, s);
+        e.set_bypass(false);
+        e.prepare(s.fs);
+        const std::size_t n = std::size_t(3.0 * s.fs), blk = 64, win = 480;   // 480: 10 cycles of 1 kHz
+        std::vector<float> x(n), yL(n, 0.0f), yR(n, 0.0f);
+        for (std::size_t i = 0; i < n; ++i) x[i] = float(0.05 * std::sin(2.0 * dkcore::PI * 1000.0 * double(i) / s.fs));
+        auto rms_db = [&](std::size_t a) {
+            double ss = 0.0, si = 0.0;
+            for (std::size_t i = a; i < a + win; ++i) {
+                ss += double(yL[i]) * double(yL[i]);
+                si += double(x[i]) * double(x[i]);
+            }
+            return 10.0 * std::log10(ss / si);              // output re input, dB (10 whole cycles: phase does not matter)
+        };
+        std::size_t pos = 0, adopted = 0;
+        auto run = [&](std::size_t upto, bool pace) {
+            for (; pos + blk <= upto; pos += blk) {
+                const float* in[2] = {x.data() + pos, x.data() + pos};
+                float* out[2] = {yL.data() + pos, yR.data() + pos};
+                process_armed(e, in, out, 2, int(blk));
+                if (!adopted && e.active_valve() == to) adopted = pos;   // adopt() runs at this block's start
+                if (pace && !adopted) std::this_thread::sleep_for(std::chrono::microseconds(300));
+            }
+        };
+        run(std::size_t(0.4 * s.fs), false);                // settle on the first path
+        const double before = rms_db(pos - win);
+        e.set_valve(to);
+        run(n - std::size_t(0.4 * s.fs), true);
+        const bool ok = adopted > 0 && adopted + std::size_t(0.35 * s.fs) < pos;
+        const double early = ok ? rms_db(adopted + 480) : 0.0;
+        const double late = ok ? rms_db(adopted + std::size_t(0.3 * s.fs)) : 0.0;
+        check(std::fabs(before) <= 0.25, std::string(valve_name(s.valve)) + " default, small signal: unity gain (#181)",
+              fmt("%+.3f dB", before));
+        check(ok && std::fabs(late) <= 0.25 && std::fabs(early - late) <= 0.5,
+              std::string("live valve -> ") + valve_name(to) + ": the new path's level from the end of the fade-in (#181)",
+              fmt("10-20 ms after the switch %+.3f dB, 0.3 s after %+.3f dB", early, late));
+    }
+
     // 4b. a filter-only change on the running 6AS6 stage (no rebuild): fixed 256-sample blocks so the engine's chunks
     // and the reference's blocks coincide; the reference core gets set_lpf before the same block
     for (int to : {mapvs::kFilter7k, mapvs::kFilter4k}) {
@@ -420,9 +482,9 @@ int main() {
         auto ref = std::make_unique<dk6as6::Stage[]>(2);
         const dk6as6::Settings set = settings_6as6(s);
         for (int c = 0; c < 2; ++c) {
-            ref[c].prepare(s.fs, quality_6as6(s.quality), set);
+            ref[c].prepare(s.fs, quality_6as6(s.quality, s.fs), set);
             ref[c].set_drive(s.drive * mapvs::kVoltsPerFullScale);
-            ref[c].set_output(s.output * mapvs::kFullScalePerVolt);
+            ref[c].set_output(s.output * mapvs::kFullScalePerVolt6AS6);
         }
         const std::size_t blk = std::size_t(Engine::kChunk), at = 40 * blk;   // change at 0.21 s, > 15 ms before the end
         std::vector<float> pL(L.size()), pR(R.size()), rL(L.size()), rR(R.size()), uL(L.size()), uR(R.size());
@@ -461,7 +523,8 @@ int main() {
     // 27.5 ms one-voice switch) and ramps the bias (20 ms), so both have landed after 40 ms of audio, whatever the
     // worker does; no allocation, lock or syscall; reset there, the stage nulls (to the line's rounding) against a core
     // stage prepared at the target. Tolerance 1e-6 FS: the core's TOL_BUILT_ABS (1e-5 V) at 1/64 FS per volt, plus
-    // float output rounding.
+    // float output rounding. Since #181 the 6AS6 map is 1/9.772 FS per volt, so 1e-5 V is 1.02e-6 FS; the limit stays
+    // 1e-6 FS, slightly tighter than that (measured 1.19e-7 FS on an M1, float rounding at this output level).
     {
         Settings s;
         s.valve = mapvs::k6AS6;
@@ -487,6 +550,7 @@ int main() {
             const int n = int(std::min<std::size_t>(64, n40 - pos));
             const float* in[2] = {a.data() + pos, b.data() + pos};
             float* out[2] = {oa.data() + pos, ob.data() + pos};
+            e.set_math6((pos / 64) % 2 ? mapvs::kExact : mapvs::kFast);
             process_armed(e, in, out, 2, n);
         }
         const bool landed = e.active_mode6() == mapvs::kT && e.active_bias6() == 0.35 && e.active_valve() == mapvs::k6AS6 &&
@@ -501,6 +565,7 @@ int main() {
         const bool no_build = e.build_count() == builds0;
         e.request_reset();
         Settings t = s;
+        t.math6 = mapvs::kExact;
         t.mode6 = mapvs::kT;
         t.bias6 = 0.35;
         int lat = 0;
@@ -510,7 +575,7 @@ int main() {
         const Diff dl = compare(pL, delayed(rL, pad)), dr = compare(pR, delayed(rR, pad));
         check(landed && rt_clean && no_build && dl.max_abs <= 1e-6 && dr.max_abs <= 1e-6 && dl.nonfinite == 0 &&
                   dr.nonfinite == 0,
-              "live 6AS6 mode P1 -> T and bias 0.45 -> 0.35 mA on the running stage: landed within 40 ms, no build "
+              "live 6AS6 mode P1 -> T and bias 0.45 -> 0.35 mA while toggling Maths: landed within 40 ms, no build "
               "(counted, after the worker has polled), no allocation / lock / syscall; after reset nulls vs the core "
               "prepared there",
               fmt("mode %.0f, bias %.3g mA; max abs diff L %.3g", double(e.active_mode6()), e.active_bias6(), dl.max_abs) +
@@ -557,8 +622,9 @@ int main() {
              "mono from the start, a Standard -> HQ slot built at P1 and adopted on the first stereo block, the same change "
              "after the build"},
         };
-        for (const Case& c : cases) {
+        for (int math : {mapvs::kFast, mapvs::kExact}) for (const Case& c : cases) {
             Settings s;
+            s.math6 = math;
             s.valve = mapvs::k6AS6;
             s.seconds = 0.45;
             s.drive = 4.0;
@@ -633,7 +699,7 @@ int main() {
             check(ref_ok && built && built_other && dr.max_abs <= tol && dr.nonfinite == 0 && dr.peak_ref > 1e-2 &&
                       dl.max_abs == 0.0 && dl.nonfinite == 0 && allocs == 0 && hooked == 0 && e.active_mode6() == t.mode6 &&
                       e.active_quality() == (c.quality_switch ? mapvs::kHQ : mapvs::kStandard),
-                  std::string("6AS6 mono -> stereo without re-activation (#183), ") + c.what +
+                  std::string("6AS6 mono -> stereo without re-activation (#183), ") + mapvs::kMath6Names[math] + ", " + c.what +
                       ": right output == the core reset at the first stereo block, left unchanged, no allocation / lock",
                   fmt("right max abs diff %.3g at sample %.0f after the change (tol %.0g)", dr.max_abs, double(dr.at + skip), tol) +
                       fmt(", reference peak %.3g; left vs stereo throughout %.3g; ", dr.peak_ref, dl.max_abs) +
@@ -703,9 +769,9 @@ int main() {
         e.set_mode6(99);                                // clamped to P2
         e.set_mode6(-1);                                // clamped to P1
         e.set_filter6(42);
-        e.set_quality(-5);
+        e.set_quality(-5);                              // clamped to Eco (a 6AS6 setting of its own since #113)
         const Engine::Config c = e.target_config();
-        check(c.valve == mapvs::k6AS6 && c.mode6 == mapvs::kP1 && c.bias6 == 0.3 && c.quality == mapvs::kStandard,
+        check(c.valve == mapvs::k6AS6 && c.mode6 == mapvs::kP1 && c.bias6 == 0.3 && c.quality == mapvs::kEco,
               "NaN / inf and out-of-range parameter values: the targets stay valid",
               fmt("valve %.0f, mode %.0f, bias %.3g mA", double(c.valve), double(c.mode6), c.bias6));
         bool finite = true;
@@ -713,11 +779,13 @@ int main() {
         check(finite, "  output finite");
     }
 
-    // 6b. a host rate the 6AS6 core refuses (the Steinberg validator's 1234.5678 Hz): the 12AX7 path runs instead
-    {
+    // 6b. a host rate the 6AS6 core refuses: the 12AX7 path runs instead. The core needs an internal rate above twice
+    // the post-filter's 15.7 kHz pre-warp; since #113 Standard runs up to 32x at low host rates, so the Steinberg
+    // validator's 1234.5678 Hz (39.5 kHz internal) builds the 6AS6 path, and 900 Hz (28.8 kHz) is refused.
+    for (double fs : {900.0, 1234.5678}) {
         Settings s;
         s.valve = mapvs::k6AS6;
-        s.fs = 1234.5678;
+        s.fs = fs;
         s.seconds = 0.5;
         std::vector<float> L, R, pL, pR;
         make_signal(s, L, R);
@@ -726,22 +794,31 @@ int main() {
         const bool ok = e.prepare(s.fs);
         bool finite = true;
         run_until(e, L, R, pL, pR, finite, [] { return true; });
-        check(ok && e.active_valve() == mapvs::k12AX7 && e.build_status() != 0 && e.build_status_valve() == mapvs::k6AS6 &&
-                  finite && e.active_latency_samples() == Engine::latency_for(mapvs::k12AX7, s.quality, s.fs),
-              "6AS6 at 1234.5678 Hz (the core refuses the rate): prepare succeeds on the 12AX7 path, finite",
-              fmt("6AS6 status %.0f", double(e.build_status())));
+        if (fs == 900.0)
+            check(ok && e.active_valve() == mapvs::k12AX7 && e.build_status() != 0 &&
+                      e.build_status_valve() == mapvs::k6AS6 && finite &&
+                      e.active_latency_samples() == Engine::latency_for(mapvs::k12AX7, s.quality, s.fs),
+                  "6AS6 at 900 Hz (the core refuses the rate): prepare succeeds on the 12AX7 path, finite",
+                  fmt("6AS6 status %.0f", double(e.build_status())));
+        else
+            check(ok && e.active_valve() == mapvs::k6AS6 && e.build_status() == 0 && finite &&
+                      Engine::core_quality_6as6(s.quality, fs).os == 32,
+                  "6AS6 at 1234.5678 Hz (Standard clamped to 32x, 39.5 kHz internal): the 6AS6 path builds, finite",
+                  fmt("6AS6 status %.0f, active valve %.0f", double(e.build_status()), double(e.active_valve())));
     }
 
     // 6c. the reported latency: one constant per rate, the largest stage latency there (6AS6 HQ), so every stage fits
     {
         bool fits = true;
-        for (double fs : {44100.0, 48000.0, 96000.0, 1234.5678})
+        for (double fs : {44100.0, 48000.0, 96000.0, 1234.5678, 900.0})
             for (int v = 0; v < mapvs::kNumValves; ++v)
                 for (int q = 0; q < mapvs::kNumQualities; ++q)
                     fits = fits && Engine::latency_for(v, q, fs) <= Engine::reported_latency_for(fs);
-        check(fits && Engine::reported_latency_for(48000.0) == 82 && Engine::reported_latency_for(44100.0) == 130 &&
+        // #113: 6AS6 HQ is 32x at 44.1 / 48 kHz (one more half-band stage than 16x: +1 sample) and 16x at 96 kHz
+        check(fits && Engine::reported_latency_for(48000.0) == 83 && Engine::reported_latency_for(44100.0) == 131 &&
+                  Engine::reported_latency_for(96000.0) == 82 &&
                   Engine::reported_latency_for(48000.0) == Engine::latency_for(mapvs::k6AS6, mapvs::kHQ, 48000.0),
-              "reported latency per rate: 82 at 48 kHz, 130 at 44.1 kHz (6AS6 HQ), every stage <= it",
+              "reported latency per rate: 83 at 48 kHz, 131 at 44.1 kHz, 82 at 96 kHz (6AS6 HQ), every stage <= it",
               fmt("12AX7 Eco pad at 48 kHz: %.0f samples", double(Engine::reported_latency_for(48000.0) -
                                                                    Engine::latency_for(mapvs::k12AX7, mapvs::kEco, 48000.0))));
     }
@@ -759,10 +836,13 @@ int main() {
         t.mode = dk6as6::Mode::T;
         t.bias_ma = 0.6;
         auto st = std::make_unique<dk6as6::Stage>();
-        const auto r = st->prepare(48000.0, dk6as6::STANDARD, t);
-        check(known && hi == mapvs::kTBiasCapMa && r == dk6as6::Status::unsupported_setting &&
-                  mapvs::bias6_effective(mapvs::kT, 0.6) == 0.5 && mapvs::bias6_effective(mapvs::kP1, 0.6) == 0.6,
-              "T cap 0.5 mA = the core's T envelope (the core refuses T 0.6 mA unless experimental)",
+        const auto r = st->prepare(48000.0, dk6as6::OS8, t);
+        t.bias_ma = 0.36;
+        const auto r36 = st->prepare(48000.0, dk6as6::OS8, t);
+        check(known && hi == mapvs::kTBiasCapMa && hi == 0.35 && r == dk6as6::Status::unsupported_setting &&
+                  r36 == dk6as6::Status::unsupported_setting && mapvs::bias6_effective(mapvs::kT, 0.6) == 0.35 &&
+                  mapvs::bias6_effective(mapvs::kT, 0.45) == 0.35 && mapvs::bias6_effective(mapvs::kP1, 0.6) == 0.6,
+              "T cap 0.35 mA (#113) = the core's T envelope (the core refuses T 0.36 / 0.6 mA unless experimental)",
               fmt("envelope %.2f-%.2f mA", lo, hi));
         check(!dk6as6::supported(dk6as6::Mode::P2, 0.45) && dk6as6::supported(dk6as6::Mode::P1, 0.6),
               "P2 is outside the supported envelope (experimental only); P1 covers the whole Bias range");

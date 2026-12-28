@@ -15,7 +15,7 @@
  * Exit status 0 only if the null is exact (max abs diff 0) and the live and state checks pass.
  *
  *   map_null_vst3 [path.vst3] [--fs 48000] [--quality 1] [--drive 2] [--bias 1.25] [--output 1.25] [--seconds 2]
- *                 [--valve 1] [--bias6 0.3] [--mode6 0] [--filter6 0]
+ *                 [--valve 1] [--bias6 0.3] [--mode6 0] [--filter6 0] [--math6 0]
  */
 #include "null_common.h"
 
@@ -86,7 +86,7 @@ IPtr<MemoryStream> make_state(int32 version, const double* v, int n_base, int32 
     return st;
 }
 
-// getState, decoded as this build lays it out: head version, 5 values, magic, extension version, 4 values
+// getState, decoded as this build lays it out: head version, 5 values, magic, extension version, 5 values
 bool get_state(IComponent* comp, double (&v)[mapvs::kNumParams]) {
     IPtr<MemoryStream> st = owned(new MemoryStream);
     if (comp->getState(st) != kResultOk) return false;
@@ -157,7 +157,8 @@ int main(int argc, char** argv) {
     comp->activateBus(kAudio, kOutput, 0, true);
 
     // state before activation: version, then the normalized values (map_params.h kStateVersion layout)
-    const double norm[mapvs::kNumParams] = {nd, nb, no, nq, 0.0, nv, nb6, nm6, nf6};
+    const double norm[mapvs::kNumParams] = {nd, nb, no, nq, 0.0, nv, nb6, nm6, nf6,
+                                               mapvs::index_to_norm(s.math6, mapvs::kNumMaths6)};
     {
         IPtr<MemoryStream> st = make_state(mapvs::kStateVersion, norm, mapvs::kNumParamsV1, mapvs::kStateExtVersion,
                                            mapvs::kNumParamsExt);
@@ -215,6 +216,8 @@ int main(int argc, char** argv) {
         ParameterChanges changes;
         int32 idx = 0;
         if (step == 0) {
+            live_norm[mapvs::kMath6] = 1.0 - norm[mapvs::kMath6];
+            if (auto* q = changes.addParameterData(mapvs::kMath6, idx)) q->addPoint(0, live_norm[mapvs::kMath6], idx);
             live_norm[mapvs::kQuality] = mapvs::quality_to_norm(target_q);
             live_norm[mapvs::kBias] = mapvs::to_norm(mapvs::kBiasRange, 1.5);
             if (auto* q = changes.addParameterData(mapvs::kQuality, idx)) q->addPoint(0, live_norm[mapvs::kQuality], idx);
@@ -246,6 +249,7 @@ int main(int argc, char** argv) {
     {   // the switched-to path nulls exactly against its own core (setProcessing resets the running stage)
         Settings t = s;
         t.valve = other_valve;
+        t.math6 = mapvs::index_from_norm(live_norm[mapvs::kMath6], mapvs::kNumMaths6);
         t.quality = target_q;
         t.bias = 1.5;
         proc->setProcessing(false);
@@ -288,7 +292,8 @@ int main(int argc, char** argv) {
         bool agree = true;
         struct ListInfo { ParamID id; int count; const char* const* names; } lists[] = {
             {mapvs::kQuality, mapvs::kNumQualities, mapvs::kQualityNames}, {mapvs::kValve, mapvs::kNumValves, mapvs::kValveNames},
-            {mapvs::kMode6, mapvs::kNumModes6, mapvs::kMode6Names}, {mapvs::kFilter6, mapvs::kNumFilters6, mapvs::kFilter6Names}};
+            {mapvs::kMode6, mapvs::kNumModes6, mapvs::kMode6Names}, {mapvs::kFilter6, mapvs::kNumFilters6, mapvs::kFilter6Names},
+            {mapvs::kMath6, mapvs::kNumMaths6, mapvs::kMath6Names}};
         for (const auto& l : lists)
             for (int k = 0; k <= 100; ++k) {
                 const double n = k / 100.0;
@@ -315,6 +320,15 @@ int main(int argc, char** argv) {
                     "its 5 values from it: %s\n", same ? "yes" : "NO", old_reads ? "yes" : "NO");
         ok = ok && same && old_reads;
 
+        // #114 extension v1 ends at Filter. Both readers must default the missing Maths value.
+        auto old = make_state(1, norm, 5, 1, 4);
+        bool prev = comp->setState(old) == kResultOk && get_state(comp, v);
+        old->seek(0, IBStream::kIBSeekSet, nullptr);
+        prev = prev && ctrl->setComponentState(old) == kResultOk && std::equal(v, v + 9, norm) &&
+               v[mapvs::kMath6] == 0.0 && ctrl->getParamNormalized(mapvs::kMath6) == 0.0;
+        std::printf("extension v1 preserves IDs 0-8 and defaults Maths to Fast: %s\n", prev ? "yes" : "NO");
+        ok = ok && prev;
+
         // a pre-#114 state: version 1, five values and nothing else
         const double v1[mapvs::kNumParamsV1] = {nd, nb, no, nq, 0.0};
         IPtr<MemoryStream> st1 = make_state(mapvs::kStateVersion, v1, mapvs::kNumParamsV1);
@@ -339,7 +353,7 @@ int main(int argc, char** argv) {
         for (int i = 0; i < mapvs::kNumParams; ++i) nan_norm[i] = norm[i];
         nan_norm[mapvs::kValve] = NAN;
         IPtr<MemoryStream> st2 = make_state(2, norm, mapvs::kNumParams);
-        IPtr<MemoryStream> sts = make_state(mapvs::kStateVersion, norm, mapvs::kNumParamsV1, mapvs::kStateExtVersion, 2);
+        IPtr<MemoryStream> sts = make_state(mapvs::kStateVersion, norm, mapvs::kNumParamsV1, mapvs::kStateExtVersion, 4);
         IPtr<MemoryStream> stn = make_state(mapvs::kStateVersion, nan_norm, mapvs::kNumParamsV1, mapvs::kStateExtVersion,
                                             mapvs::kNumParamsExt);
         bool refused = comp->setState(st2) != kResultOk && comp->setState(sts) != kResultOk && comp->setState(stn) != kResultOk;
