@@ -407,8 +407,11 @@ one preset marked experimental.
   program change. The writers themselves take one writer slot (an atomic compare-and-swap), so a restore and a
   block's changes never interleave: `setState` waits for the slot on the UI thread (at most one block's changes),
   and `process()` never waits. If a restore holds the slot, the block's changes are kept in a fixed-size pending set
-  and applied at the next block, after the restore they followed (`setProcessing` applies any left). PR #216 reviews;
-  `map_presets_test` saves, and saves while restoring, on other threads during millions of program changes.
+  and applied at the next block, after the restore they followed (`setProcessing` applies any left). The deferred
+  changes carry that restore's ticket (the slot's value names the restore holding it): if a newer restore has
+  completed by the next block, it was the later complete operation, so it wins and the deferred changes are dropped.
+  PR #216 reviews; `map_presets_test` saves, and saves while restoring, on other threads during millions of program
+  changes, and checks that a change deferred during one restore is never replayed over a newer completed one.
 - AU: `kAudioUnitProperty_FactoryPresets` lists them; a new instance's present preset is 0, Init. Setting
   `kAudioUnitProperty_PresentPreset` sets the preset's values inside the same seqlock as a restore (render takes all of
   them or none), makes it the present preset and notifies the parameter listeners. AUBase saves the preset's name in

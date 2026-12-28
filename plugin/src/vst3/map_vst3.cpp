@@ -188,11 +188,15 @@ public:
     tresult PLUGIN_API process(ProcessData& data) override {
         // The block's parameter changes, applied while holding the writer slot (a restore cannot interleave), all at
         // once for a save (SnapshotWrite). If a restore holds the slot, the audio thread does not wait: the changes
-        // are kept (pending_, fixed size) and applied at the next block, after the restore, which they followed.
+        // are kept (pending_, fixed size), tagged with that restore's ticket, and applied at the next block, after
+        // the restore they followed, unless a newer restore has completed since (then it wins and they are dropped).
         Changes block;
         if (data.inputParameterChanges) collect(data.inputParameterChanges, block);
         if (block.any() || pending_.any()) {
-            if (writer_try_take(kWriterAudio)) {
+            std::uint64_t holder = kWriterFree;
+            if (writer_.compare_exchange_strong(holder, kWriterAudio, std::memory_order_acquire,
+                                                std::memory_order_acquire)) {
+                drop_superseded_pending();
                 {
                     const SnapshotWrite snap(*this);
                     apply_changes(pending_);
@@ -201,7 +205,11 @@ public:
                 pending_.clear();
                 writer_release();
             } else {
+                // holder is the restore's slot value, kWriterRestoreBase + its ticket (only restores contend here)
+                const std::uint64_t ticket = holder - kWriterRestoreBase;
+                if (pending_.any() && pending_ticket_ != ticket) pending_.clear();   // followed an older restore
                 pending_.merge(block);
+                pending_ticket_ = ticket;
             }
         }
         if (data.numSamples <= 0 || data.numInputs < 1 || data.numOutputs < 1) return kResultOk;
@@ -224,13 +232,20 @@ public:
         double norm[kNumParams];
         int program = kPresetDefault;
         if (!state || !read_state(state, norm, program)) return kResultFalse;
-        for (int attempt = 0; !writer_try_take(kWriterRestore); ++attempt)
+        const std::uint64_t ticket = restore_tickets_.fetch_add(1, std::memory_order_relaxed) + 1;   // unique
+        for (int attempt = 0;; ++attempt) {
+            std::uint64_t free = kWriterFree;
+            if (writer_.compare_exchange_strong(free, kWriterRestoreBase + ticket, std::memory_order_acquire,
+                                                std::memory_order_relaxed))
+                break;
             if (attempt >= 64) std::this_thread::yield();
+        }
         {
             const SnapshotWrite snap(*this);
             for (int i = 0; i < kNumParams; ++i) apply(ParamID(i), norm[i]);
             program_.store(program, std::memory_order_relaxed);   // the label only: the values are the state's
         }
+        last_restore_.store(ticket, std::memory_order_relaxed);   // published by the release below
         writer_release();
         return kResultOk;
     }
@@ -358,7 +373,11 @@ private:
     }
     // not concurrently with process() (setProcessing, from either thread): what a restore deferred, if the slot is free
     void flush_pending() {
-        if (!pending_.any() || !writer_try_take(kWriterAudio)) return;
+        std::uint64_t free = kWriterFree;
+        if (!pending_.any() ||
+            !writer_.compare_exchange_strong(free, kWriterAudio, std::memory_order_acquire, std::memory_order_relaxed))
+            return;
+        drop_superseded_pending();
         {
             const SnapshotWrite snap(*this);
             apply_changes(pending_);
@@ -407,15 +426,24 @@ private:
      * interleave. process() only tries (compare-and-swap) and defers its block to pending_ if a restore holds it;
      * setState waits for it on the UI thread. pending_ is the audio thread's (and setProcessing's, which never runs
      * with process()). */
-    enum : int { kWriterFree = 0, kWriterAudio = 1, kWriterRestore = 2 };
-    std::atomic<int> writer_{kWriterFree};
-    static_assert(std::atomic<int>::is_always_lock_free, "lock-free writer slot");
+    /* The slot's value says who holds it: free, the audio thread, or a restore with its ticket (kWriterRestoreBase +
+     * ticket; 64-bit, unique per setState). A block deferred while a restore holds the slot is tagged with that
+     * ticket (read from the slot by the failed compare-and-swap); when it is replayed, it applies only if that restore
+     * is still the last one completed (last_restore_). A newer restore, completed in between, was the later complete
+     * operation: it wins and the deferred changes are dropped (PR #216 review). Tickets need only be unique, not in
+     * slot order: the check is equality with the last restore completed. */
+    static constexpr std::uint64_t kWriterFree = 0, kWriterAudio = 1, kWriterRestoreBase = 2;
+    std::atomic<std::uint64_t> writer_{kWriterFree};
+    std::atomic<std::uint64_t> restore_tickets_{0};   // tickets handed out (setState, UI thread)
+    std::atomic<std::uint64_t> last_restore_{0};      // the ticket of the last restore completed (written in the slot)
+    static_assert(std::atomic<std::uint64_t>::is_always_lock_free, "lock-free writer slot");
     Changes pending_;
-    bool writer_try_take(int who) {
-        int free = kWriterFree;
-        return writer_.compare_exchange_strong(free, who, std::memory_order_acquire, std::memory_order_relaxed);
-    }
+    std::uint64_t pending_ticket_ = 0;                 // the restore pending_ followed (audio thread)
     void writer_release() { writer_.store(kWriterFree, std::memory_order_release); }
+    // holding the slot: deferred changes that a newer completed restore supersedes are dropped
+    void drop_superseded_pending() {
+        if (pending_.any() && pending_ticket_ != last_restore_.load(std::memory_order_relaxed)) pending_.clear();
+    }
     static_assert(std::atomic<std::uint32_t>::is_always_lock_free, "lock-free snapshot counters");
     class SnapshotWrite {
     public:

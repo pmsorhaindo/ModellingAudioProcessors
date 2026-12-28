@@ -13,7 +13,8 @@
  *           makes no allocation, lock or syscall (rt_hooks). In one block, a parameter change before the program
  *           change's offset loses to the preset, one after it wins. A NaN program value is ignored. Saves, and saves
  *           with restores, on other threads during program changes: each saved state is one whole preset with its
- *           index (a restore and a program change never interleave). The program
+ *           index (a restore and a program change never interleave); a change deferred during one restore is not
+ *           replayed over a newer completed restore. The program
  *           parameter is not automatable. The state (extension v3) carries the program last selected: it round trips
  *           byte for byte through a new instance, whose Preset parameter shows that program without re-applying it
  *           (also after an edit); a v2 state loads on Init, an unknown index reads as Init, a NaN or missing one is
@@ -416,6 +417,72 @@ int vst3_checks(const std::string& path) {
     };
     stress(false);
     stress(true);
+    /* A program change deferred during restore A, then restore B completed before the next block (PR #216 review):
+     * the next (empty) block must not replay the older change over B. Each round: a restorer thread repeats restore A
+     * while one program-change block (preset 4) arrives, so it is usually deferred; the restorer stops. With B: B is
+     * restored, an empty block runs, and the state must be B exactly. Control, without B: the empty block applies the
+     * deferred change, so the state is A or preset 4 and some rounds end on preset 4 (the deferral path ran). */
+    {
+        double base[kNumParams];
+        state_norm(a.comp, base);
+        auto state_for = [&](int p) {
+            double v[kNumParams];
+            std::copy(base, base + kNumParams, v);
+            for (std::uint32_t id : kPresetParamIds) v[id] = preset_norm(kPresets[p], id);
+            return make_state(v, kStateExtVersion, double(p));
+        };
+        const int pa = 2, pb = 1, px = 4;
+        const std::vector<char> A = state_for(pa), B = state_for(pb);
+        auto is_preset = [&](int p) {
+            double v[kNumParams], prog = -1.0;
+            bool same = state_norm(a.comp, v, &prog) && prog == double(p);
+            for (std::uint32_t id : kPresetParamIds) same = same && v[id] == preset_norm(kPresets[p], id);
+            return same;
+        };
+        auto run_block = [&](int p) {               // p < 0: an empty block
+            changes.clearQueue();
+            if (p >= 0) {
+                int32 qi = 0, pi = 0;
+                if (IParamValueQueue* q = changes.addParameterData(VParamID(kProgramParamId), qi))
+                    q->addPoint(0, program_to_norm(p), pi);
+            }
+            data.numSamples = 0;
+            data.inputParameterChanges = p >= 0 ? &changes : nullptr;
+            a.proc->process(data);
+            data.inputParameterChanges = nullptr;
+        };
+        int b_wrong = 0, ctl_bad = 0, ctl_x = 0;
+        const int rounds = 400;
+        for (int r = 0; r < 2 * rounds; ++r) {
+            const bool with_b = r % 2 == 0;
+            std::atomic<bool> stop{false};
+            std::atomic<long> n{0};
+            std::thread restorer([&] {
+                while (!stop.load(std::memory_order_relaxed)) {
+                    a.comp->setState(stream_of(A));
+                    n.fetch_add(1);
+                }
+            });
+            while (n.load() < 2) std::this_thread::yield();
+            run_block(px);
+            stop.store(true);
+            restorer.join();
+            if (with_b) {
+                a.comp->setState(stream_of(B));
+                run_block(-1);
+                if (!is_preset(pb)) ++b_wrong;
+            } else {
+                run_block(-1);
+                if (is_preset(px)) ++ctl_x;
+                else if (!is_preset(pa)) ++ctl_bad;
+            }
+        }
+        check(b_wrong == 0 && ctl_bad == 0 && ctl_x > 0,
+              "a program change deferred during restore A, then restore B, then an empty block: B stays in all " +
+                  std::to_string(rounds) + " rounds; without B the deferred change is applied (" + std::to_string(ctl_x) +
+                  " of " + std::to_string(rounds) + " control rounds end on it, the rest on A)",
+              std::to_string(b_wrong) + " rounds lost B, " + std::to_string(ctl_bad) + " control rounds mixed");
+    }
     // round trip through a new instance (processor setState, controller setComponentState), as a host reopens a
     // session: the state's bytes, every value, and the program it was saved on as the host-facing selection, without
     // the preset's values applied over the saved ones (PR #216 review)
