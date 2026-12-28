@@ -3273,11 +3273,68 @@ rate keeps each tier's aliasing. This is a spot check on the same tones, not the
 and 48 kHz and other rates use its 48 kHz first stage (`dk_core.h` `K140_FIR`), and the 6AS6 stage has no ngspice
 comparison at these rates (README, "Not done").
 
-**Other host rates have no claim** (PR #213 review): the first-stage FIR is chosen by an exact match on the rate
-(`dk_core.h` `first_fir_taps`), so an unlisted rate gets the 48 kHz design. Below 48 kHz, that design's transition
-band is too wide for the rate: at 44,101 Hz Standard reads **−74.06 dB** (T 0.35 mA, 8 V, 4k, 19,997 Hz; a resampler
-product at 4,107 Hz), against +9.82 dB at 44,100 Hz and +31.12 dB at 47,999 Hz. Choosing the design for unlisted
-rates (both stages, Python and C++, and the 12AX7 path's identical lookup) is #214.
+**Host rates without their own design: see "Host rates without their own design (#214)"** below. Before #214 an
+unlisted rate ran the 48 kHz first stage, which does not fit a rate below 48 kHz (−74.06 dB at 44,101 Hz, Standard).
+
+### Host rates without their own design (#214)
+
+**The rule.** A host rate runs the first-stage half-band of its highest design rate at or below it
+(`dk/resample.py` `first_stage_rate`, `cpp/dk_core.h` `first_fir_rate`; both resamplers, k140 and the shipped FIR,
+Python and C++). A half-band designed at rate r has its passband edge at 20 kHz × fs / r and its stopband edge at
+(r − 20 kHz) × fs / r, so it fits fs's own edges exactly when fs ≥ r, and the highest such r is the shortest design
+that fits. So 44,100–47,999 Hz run the 44.1 kHz stage (k140 219 taps, shipped 215), 48 kHz and up the 48 kHz stage
+(as before), and below 44.1 kHz the 44.1 kHz stage with its edges scaled (no claim; below). Tests: every k140 stage
+meets k140's own spec (≥ 140 dB one-pass over its folding band, ≤ 0.005 dB to 20 kHz) at 13 rates from 44.1 to
+192 kHz, where the old rule's stage read 43.0 dB at 44,101 Hz; C++/Python parity of the rate, taps and geometry for
+both designs at 21 rates × 5 factors.
+
+**Measured** (`cpp/unlisted_rates.py`, records `cpp/unlisted_rates.json`; C++ core via `test_core_6as6 cli`, libm,
+mono, k140, `dk6as6/inaudible.py` metric 3, 1.25 s settle, 1 s window; every supported setting, drive and position per
+tier, on that key's committed guard tones at 44.1 and 48 kHz plus `HIGH_TONES`; `before` = the same harnesses built
+from the parent commit, on the guard tones plus 19,037 / 19,997 Hz; M1, 28 Dec 2026). 44.1 / 48 kHz rows: the
+committed #113 sweep (their design is unchanged; the CI guards re-measure them on this branch):
+
+| fs | tier (os) | margin | worst product | margin before | latency (before) |
+|---:|---|---:|---|---:|---:|
+| 44,100 | Eco (8×) / Standard (16×) / HQ (32×) | −41.31 / +9.82 / +18.46 | Standard: −123.1 dBFS at 5,705 Hz (internal) | = | 127 / 130 / 131 (2.88–2.97 ms) |
+| 44,101 | Eco / Standard / HQ | −41.32 / **+9.86** / **+18.64** | Standard: −123.1 dBFS at 5,721 Hz (internal) | −78.72 / −78.65 / −78.63 (resampler, 4,107 Hz) | 127 / 130 / 131 (79 / 82 / 83) |
+| 46,000 | Eco / Standard / HQ | −40.06 / **+18.79** / **+23.95** | Standard: −137.6 dBFS at 3,889 Hz (internal) | −40.06 / −32.54 / −32.52 (resampler, 6,006 Hz) | 127 / 130 / 131 (79 / 82 / 83) |
+| 47,999 | Eco / Standard / HQ | −41.63 / **+13.00** / **+23.95** | Standard: −128.9 dBFS at 2,141 Hz (internal) | −41.63 / +13.00 / +23.95 | 127 / 130 / 131 (79 / 82 / 83) |
+| 48,000 | Eco / Standard / HQ | −41.62 / +12.95 / +23.95 | Standard: −128.9 dBFS at 2,157 Hz (internal) | = | 79 / 82 / 83 (1.65–1.73 ms) |
+
+Every unlisted rate in 44.1–48 kHz now meets each tier's bar (Standard ≥ 0, HQ ≥ 18.45 dB) on these tones, and Eco
+reads −40.06 to −41.63 dB, as at 44.1 / 48 kHz (−41.31 / −41.62; it has no absolute bar). Its worst products are internal again, as at the design
+rates; before, the resampler leaked at 44,101 and 46,000 Hz on every tier. 47,999 Hz was within its bars before
+(+13.00), and the 48 kHz stage misses fitting it by 1 Hz of band; it now runs the 44.1 kHz stage, at +48 samples
+(1.0 ms) of latency, by the rule rather than by a threshold. At 88.2–192 kHz the selected design is unchanged, so the
+spot check above stands (parity test: the same geometry). The 12AX7 path, on its C++ core (`test_core cli`, libm, the
+shipped FIR, `dk.aliasing.SWEEP_HZ`, the total-dBc metric of its budget): at 44,101 Hz Standard / HQ 2 V read
+−121.7 / −122.5 dBc against −112.6 / −112.5 before, back under the 44.1 kHz budget (−118.3 / −118.2); at 46,000 Hz
+−124.3 / −124.3 (before −118.8); at 8 V and on Eco the 12AX7 is limited by internal folding, unchanged (within its
+44.1 kHz budget at 44,101–47,999 Hz: Eco −68.2 / −29.7 dBc against −65.9 / −29.6; Standard 8 V −47.5 against −46.8;
+HQ 8 V −64.6 against −63.0). Every point: 0 non-converged, 0 out-of-law samples (6,319 records).
+
+**Below 44.1 kHz (a proposal; Michael may want to revisit it).** No design fits: the band a half-band must protect is
+0–20 kHz with its stopband from fs − 20 kHz, which is below fs / 2 when fs < 40 kHz, and a half-band is −6 dB at fs / 2
+by construction. So a product just above fs / 2 folds to just below it, inside 20 Hz–20 kHz, whatever the length: at
+32 kHz, 8,037 Hz's 2nd harmonic (16,074 Hz) lands at 15,926 Hz, −32.3 dBFS on the 6AS6 (T 0.35 mA, 8 V, Standard
+32×: **−67.68 dB**, before −68.37) and −28.6 dBc on the 12AX7 (identical at 8× and 16×, so not internal). The proposal
+is the claim-free path the rule gives: the sharpest design (44.1 kHz's) with its edges scaled, flat to
+20 kHz × fs / 44.1 kHz (10.0 kHz at 22.05 kHz, 14.5 kHz at 32 kHz), no aliasing claim, documented. Evidence that it is
+the better of the two designs there (6AS6 Eco / Standard, same tones on both builds, plus every `SWEEP_HZ` tone for the
+two tightest settings, filter off): the smallest margin over products below the scaled edge (a diagnostic, not the
+criterion) is +14.74 / +30.35 dB at 32 kHz (before +3.78 / −28.42) and +26.11 / +34.52 dB at 22.05 kHz (before −26.95 / −37.51);
+the criterion itself (every product to fs / 2) reads −67.68 dB at 32 kHz (before −68.37) and −11.27 dB at 22.05 kHz
+(before −37.51). The cost is +48 samples (+1.5 ms at 32 kHz, +2.2 ms at 22.05 kHz). Alternatives for Michael: refuse
+the 6AS6 path or warn below 44.1 kHz, or a first stage that is not a half-band (stopband from fs / 2) for these rates,
+at more latency and CPU; neither is done here.
+
+**CPU** (`cpp/bench_rates.cpp`, record `cpp/unlisted_rates_cpu.json`: the stereo stages Gyre runs, the fast law, vector
+lanes, 64-sample blocks, P1 0.45 mA / 12AX7 bias 1, bench_common's phrase at 2 / 1.4 V peak; thread CPU time / audio
+duration, % of one core, median of 9 round-robin passes; M1 MacBook Air, 1-minute load average 4.5 at the start and 1.2
+at the end, desktop apps open, not pinned): the longer first stage costs the 6AS6 +0.2–0.7 points at 44,101–47,999 Hz
+(44,101 Hz Standard 50.31 % against 50.06 % with the old stage; HQ 97.20 against 96.80; ≤ 1.7 % relative). The
+12AX7 at 44,101 Hz reads as at 44,100 Hz (Standard 12.99 % against 12.98 %), its first stage 215 taps against 127.
 
 ### The CI guard (`cpp/inaudible_6as6.py guard`, jobs `aliasing (6as6 C++ core, 48000 / 44100 Hz)`)
 

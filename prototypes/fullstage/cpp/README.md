@@ -516,7 +516,8 @@ with no C++/Python reproduction failures. Ruff 0.17.3 passes with the unchanged 
 
 ## 44.1 kHz FIR and aliasing policy (#96)
 
-Only at **44,100 Hz**, the shared `first_fir_taps(fs)` rule selects **215 taps** instead of 127.
+At **44,100 Hz** the shared `first_fir_taps(fs)` rule selects **215 taps** instead of 127 (since #214 also at every
+rate from 44.1 up to 48 kHz; below).
 Later stages stay 23 taps, Kaiser β stays 9, and the Python design selects the same geometry. A full
 27-length / 19-tone HQ+standard 2 V sweep selects the shortest length retaining the original 3 dB margin;
 159 taps passes the absolute limits but its worst tone moves to 8,037 Hz and leaves 1.91 dB. See
@@ -526,8 +527,18 @@ Later stages stay 23 taps, Kaiser β stays 9, and the Python design selects the 
 geometry calculation for the resampler and plugin latency reporting; no runtime filter design occurs in a
 latency query. HQ / standard / eco report **117 / 116 / 113 base samples** at 44.1 kHz, **+44 samples
 (0.99773 ms)** versus 127 taps. Elsewhere the original 73 / 72 / 69 remain. The factors and eco pre-warp
-stay 16 / 8 / 4 and 17.3 kHz. Only the measured 44,100 Hz exception is certified; nearby nonstandard and
-lower rates keep historical geometry without an aliasing claim.
+stay 16 / 8 / 4 and 17.3 kHz.
+
+**Rates without their own design (#214).** Before #214 the match was exact, so every rate but 44,100 Hz ran the
+127-tap 48 kHz stage, whose band edges do not fit a rate below 48 kHz. Since #214, `first_fir_rate(fs, design)`
+(`dk/resample.py` `first_stage_rate`, the same rule) picks the highest design rate at or below the host rate: a
+half-band designed at rate r has its passband edge at 20 kHz × fs / r and its stopband edge at (r − 20 kHz) × fs / r,
+so it fits fs's own edges (20 kHz, fs − 20 kHz) exactly when fs ≥ r. So 44,100–47,999 Hz run the 44.1 kHz stage
+(215 taps; k140 219), 48 kHz and up the 48 kHz stage (unchanged), and below 44.1 kHz, where no design fits, the 44.1 kHz
+stage with its edges scaled to the rate (flat to 20 kHz × fs / 44.1 kHz), without an aliasing claim. The rule is the
+same for the 12AX7's `SHIPPED_FIR` and the 6AS6's `K140_FIR`; `test_fir_rate_rule_and_geometry_match_python` checks
+C++ against Python for both at 21 rates × 5 factors. Measurements: `../dk6as6/RESULTS.md`, "Host rates without their
+own design (#214)".
 
 The engine fills an atomic target-latency cache in its constructor and non-RT `prepare()`, and the active
 stage retains its existing latency query. VST3 pre-activation latency/tail queries derive geometry from
