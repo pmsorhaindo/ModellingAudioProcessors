@@ -11,7 +11,8 @@
  *           (controller setParamNormalized, then the change in process()) sets exactly the preset's values in the
  *           processor's state and in the controller, and leaves Quality, Maths and Bypass alone; the process() call
  *           makes no allocation, lock or syscall (rt_hooks). In one block, a parameter change before the program
- *           change's offset loses to the preset, one after it wins. A NaN program value is ignored. The program
+ *           change's offset loses to the preset, one after it wins. A NaN program value is ignored. Saves on another
+ *           thread during program changes are each one whole preset with its index. The program
  *           parameter is not automatable. The state (extension v3) carries the program last selected: it round trips
  *           byte for byte through a new instance, whose Preset parameter shows that program without re-applying it
  *           (also after an edit); a v2 state loads on Init, an unknown index reads as Init, a NaN or missing one is
@@ -50,6 +51,9 @@
 #include <set>
 #include <string>
 #include <tuple>
+#include <thread>
+#include <atomic>
+#include <chrono>
 #include <vector>
 
 extern "C" {
@@ -340,6 +344,47 @@ int vst3_checks(const std::string& path) {
         const bool refused = a.ctrl->setParamNormalized(kProgramParamId, std::nan("")) != kResultOk;
         check(state_bytes(a.comp) == before && refused && a.ctrl->getParamNormalized(kDrive) == c_before,
               "a NaN program value: the processor ignores it, the controller refuses it, nothing changes");
+    }
+    // a save on another thread while process() applies program changes (PR #216 review: the SDK allows getState on
+    // the UI thread during processing): every saved state is one whole preset with its program index, never a mix
+    {
+        const int pa = 3, pb = 4;                       // 6AS6 P1 0.15 mA 4k Drive 6 / 12AX7 Drive 2 Output 0.5
+        std::atomic<bool> stop{false};
+        std::atomic<long> saves{0}, torn{0}, bad{0};
+        std::thread saver([&] {
+            while (!stop.load(std::memory_order_relaxed)) {
+                double v[kNumParams], prog = -1.0;
+                if (!state_norm(a.comp, v, &prog)) { bad.fetch_add(1); continue; }
+                bool whole = false;
+                for (int p : {pa, pb}) {
+                    bool same = prog == double(p);
+                    for (std::uint32_t id : kPresetParamIds) same = same && v[id] == preset_norm(kPresets[p], id);
+                    whole = whole || same;
+                }
+                if (!whole) torn.fetch_add(1);
+                saves.fetch_add(1);
+            }
+        });
+        long blocks = 0;
+        const auto t_end = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
+        while (std::chrono::steady_clock::now() < t_end || saves.load() < 2000) {
+            const double pn = program_to_norm(blocks % 2 ? pb : pa);
+            changes.clearQueue();
+            int32 qi = 0, pi = 0;
+            if (IParamValueQueue* q = changes.addParameterData(VParamID(kProgramParamId), qi)) q->addPoint(0, pn, pi);
+            data.numSamples = 0;                        // parameters only: as many program changes as possible
+            data.inputParameterChanges = &changes;
+            a.proc->process(data);
+            data.inputParameterChanges = nullptr;
+            ++blocks;
+        }
+        stop.store(true);
+        saver.join();
+        check(torn.load() == 0 && bad.load() == 0 && saves.load() >= 2000,
+              "saves on another thread during " + std::to_string(blocks) + " program changes (presets 3 and 4): every one "
+              "of " + std::to_string(saves.load()) + " saved states is a whole preset with its program index",
+              std::to_string(torn.load()) + " torn, " + std::to_string(bad.load()) + " unreadable");
+        a.ctrl->setParamNormalized(kProgramParamId, program_to_norm(pb));
     }
     // round trip through a new instance (processor setState, controller setComponentState), as a host reopens a
     // session: the state's bytes, every value, and the program it was saved on as the host-facing selection, without

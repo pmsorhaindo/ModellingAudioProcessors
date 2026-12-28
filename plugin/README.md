@@ -401,7 +401,10 @@ one preset marked experimental.
   plain index (extension v3), which does not depend on the list's length: a reopened session shows the program it was
   saved on, and the controller restores it as a label without applying the preset over the saved values. An index
   this build does not have reads as Init; a NaN one is refused. A pre-#144 build reads the v3 state's values and
-  ignores the index.
+  ignores the index. A host may save (`getState`, UI thread) while `process()` runs: the processor's parameter
+  writes (each block's changes in `process()`, and `setState`) are bracketed by a lock-free writer count and version,
+  and `getState` re-reads until no writer was inside, so a save holds a whole preset and its index, never half of a
+  program change (PR #216 review; `map_presets_test` saves on a second thread during millions of program changes).
 - AU: `kAudioUnitProperty_FactoryPresets` lists them; a new instance's present preset is 0, Init. Setting
   `kAudioUnitProperty_PresentPreset` sets the preset's values inside the same seqlock as a restore (render takes all of
   them or none), makes it the present preset and notifies the parameter listeners. AUBase saves the preset's name in

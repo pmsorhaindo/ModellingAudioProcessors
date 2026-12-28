@@ -36,6 +36,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace Steinberg;
@@ -185,6 +186,7 @@ public:
 
     tresult PLUGIN_API process(ProcessData& data) override {
         if (IParameterChanges* changes = data.inputParameterChanges) {
+            const SnapshotWrite snap(*this);            // a save sees all of this block's changes or none (#144)
             // The last point of each queue; the engine's 20 ms ramps do the smoothing. A program change (#144) is
             // applied first; a change in the same block to a parameter the preset sets wins only if it comes at or
             // after the program change's offset (the host's order in time), whatever the order of the queues.
@@ -231,15 +233,32 @@ public:
         double norm[kNumParams];
         int program = kPresetDefault;
         if (!state || !read_state(state, norm, program)) return kResultFalse;
+        const SnapshotWrite snap(*this);
         for (int i = 0; i < kNumParams; ++i) apply(ParamID(i), norm[i]);
         program_.store(program, std::memory_order_relaxed);   // the label only: the values are the state's
         return kResultOk;
     }
+    // A coherent snapshot (PR #216 review): the SDK lets a host save on the UI thread while process() runs, and a
+    // program change writes seven values and the program in one block. The values and the program are read until no
+    // writer was inside a SnapshotWrite meanwhile; the writers (process(), setState) never wait.
     tresult PLUGIN_API getState(IBStream* state) override {
         if (!state) return kResultFalse;
         double norm[kNumParams];
-        for (int i = 0; i < kNumParams; ++i) norm[i] = norm_[i].load(std::memory_order_relaxed);
-        write_state(state, norm, program_.load(std::memory_order_relaxed));
+        int program = kPresetDefault;
+        for (int attempt = 0;; ++attempt) {
+            const std::uint32_t v0 = snap_version_.load(std::memory_order_acquire);
+            if (snap_writers_.load(std::memory_order_acquire) == 0) {
+                for (int i = 0; i < kNumParams; ++i) norm[i] = norm_[i].load(std::memory_order_relaxed);
+                program = program_.load(std::memory_order_relaxed);
+                std::atomic_thread_fence(std::memory_order_acquire);
+                // acquire: a 0 read from a leaving writer's decrement makes its version bump visible
+                if (snap_writers_.load(std::memory_order_acquire) == 0 &&
+                    snap_version_.load(std::memory_order_relaxed) == v0)
+                    break;
+            }
+            if (attempt >= 64) std::this_thread::yield();   // a writer is inside (a block's changes): microseconds
+        }
+        write_state(state, norm, program);
         return kResultOk;
     }
 
@@ -312,6 +331,27 @@ private:
     Engine engine_;
     std::atomic<double> norm_[kNumParams]{};
     std::atomic<int> program_{kPresetDefault};          // the program last selected (#144): saved with the state
+    /* The saved-state snapshot's writers (process() with parameter changes, setState): a count of those inside and a
+     * version bumped as each leaves. Lock-free on the audio thread (two atomic increments and a decrement per block
+     * with changes); any number of concurrent writers. getState reads around them. */
+    std::atomic<std::uint32_t> snap_writers_{0}, snap_version_{0};
+    static_assert(std::atomic<std::uint32_t>::is_always_lock_free, "lock-free snapshot counters");
+    class SnapshotWrite {
+    public:
+        explicit SnapshotWrite(Processor& p) : p_(p) {
+            p_.snap_writers_.fetch_add(1, std::memory_order_relaxed);
+            std::atomic_thread_fence(std::memory_order_release);   // the count is visible before any value written
+        }
+        ~SnapshotWrite() {
+            p_.snap_version_.fetch_add(1, std::memory_order_release);
+            p_.snap_writers_.fetch_sub(1, std::memory_order_release);
+        }
+        SnapshotWrite(const SnapshotWrite&) = delete;
+        SnapshotWrite& operator=(const SnapshotWrite&) = delete;
+
+    private:
+        Processor& p_;
+    };
     std::uint64_t meter_window_ = 0;                    // audio thread
 };
 
