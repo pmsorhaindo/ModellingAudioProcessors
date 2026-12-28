@@ -285,9 +285,11 @@ choice of default (#143, 27 Nov 2026). Since #113 (Michael, 25 Dec 2026) the 6AS
 spot-checked; unlisted rates from 44.1 to 48 kHz measured, no claim below 44.1 kHz, #214;
 `prototypes/fullstage/dk6as6/RESULTS.md`, "Quality tiers (#113)"; CI: `aliasing (6as6 C++ core, …)`):
 - **Eco, 8×**: a 1.5 dB regression ratchet on its measured margins only; it does not meet the inaudibility criterion.
-- **Standard, 16×** (the default): meets the criterion everywhere in that envelope.
-- **HQ, 32×**: meets it with ≥ +18.46 dB to spare, which is the decision's +18.5 dB read at one decimal (Michael,
-  PR #213, 27 Dec 2026). A render tier: about twice Standard's CPU.
+- **Standard, 16×** (the default): meets the criterion everywhere in that envelope, on #113's tone grid (20 Hz to
+  19,997 Hz).
+- **HQ, 32×**: meets it on that grid with ≥ +18.46 dB to spare, which is the decision's +18.5 dB read at one decimal
+  (Michael, PR #213, 27 Dec 2026). Above the grid's top tone the margin is smaller: +18.33 dB at 19,999 Hz at 44.1 kHz
+  (#217). A render tier: about twice Standard's CPU.
 - Inputs between 20 kHz and Nyquist are #147, tracked separately.
 Before #113 the default ran 8× (now Eco's factor), so the default's CPU has about doubled: in the CPU records below,
 "Standard" is 8× (today's Eco) and "HQ" 16× (today's Standard). **Per tier (26 Dec 2026, M1, 48 kHz, stereo Fast,
