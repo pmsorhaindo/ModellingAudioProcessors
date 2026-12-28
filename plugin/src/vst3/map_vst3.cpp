@@ -180,39 +180,28 @@ public:
         return AudioEffect::setActive(state);
     }
     tresult PLUGIN_API setProcessing(TBool state) override {
+        flush_pending();                                // changes a restore deferred, if processing stops now
         if (state) engine_.request_reset();
         return kResultOk;
     }
 
     tresult PLUGIN_API process(ProcessData& data) override {
-        if (IParameterChanges* changes = data.inputParameterChanges) {
-            const SnapshotWrite snap(*this);            // a save sees all of this block's changes or none (#144)
-            // The last point of each queue; the engine's 20 ms ramps do the smoothing. A program change (#144) is
-            // applied first; a change in the same block to a parameter the preset sets wins only if it comes at or
-            // after the program change's offset (the host's order in time), whatever the order of the queues.
-            const int32 nq = changes->getParameterCount();
-            int32 prog_offset = -1;
-            for (int32 q = 0; q < nq; ++q) {
-                IParamValueQueue* queue = changes->getParameterData(q);
-                if (!queue || queue->getParameterId() != kProgramParamId) continue;
-                int32 offset = 0;
-                ParamValue v = 0.0;
-                const int32 np = queue->getPointCount();
-                if (np > 0 && queue->getPoint(np - 1, offset, v) == kResultTrue && std::isfinite(v)) {
-                    apply_program(program_from_norm(v));
-                    prog_offset = offset;
+        // The block's parameter changes, applied while holding the writer slot (a restore cannot interleave), all at
+        // once for a save (SnapshotWrite). If a restore holds the slot, the audio thread does not wait: the changes
+        // are kept (pending_, fixed size) and applied at the next block, after the restore, which they followed.
+        Changes block;
+        if (data.inputParameterChanges) collect(data.inputParameterChanges, block);
+        if (block.any() || pending_.any()) {
+            if (writer_try_take(kWriterAudio)) {
+                {
+                    const SnapshotWrite snap(*this);
+                    apply_changes(pending_);
+                    apply_changes(block);
                 }
-            }
-            for (int32 q = 0; q < nq; ++q) {
-                IParamValueQueue* queue = changes->getParameterData(q);
-                if (!queue) continue;
-                const Steinberg::Vst::ParamID id = queue->getParameterId();
-                const int32 np = queue->getPointCount();
-                int32 offset = 0;
-                ParamValue v = 0.0;
-                if (id == kProgramParamId || np <= 0 || queue->getPoint(np - 1, offset, v) != kResultTrue) continue;
-                if (prog_offset >= 0 && offset < prog_offset && preset_sets(id)) continue;   // the preset came later
-                apply(id, v);
+                pending_.clear();
+                writer_release();
+            } else {
+                pending_.merge(block);
             }
         }
         if (data.numSamples <= 0 || data.numInputs < 1 || data.numOutputs < 1) return kResultOk;
@@ -229,18 +218,25 @@ public:
         return kResultOk;
     }
 
+    // A restore is one complete write: it takes the writer slot (waiting, on the UI thread, for at most one block's
+    // changes to finish), so a program change in process() lands wholly before it or wholly after it (#144 review).
     tresult PLUGIN_API setState(IBStream* state) override {
         double norm[kNumParams];
         int program = kPresetDefault;
         if (!state || !read_state(state, norm, program)) return kResultFalse;
-        const SnapshotWrite snap(*this);
-        for (int i = 0; i < kNumParams; ++i) apply(ParamID(i), norm[i]);
-        program_.store(program, std::memory_order_relaxed);   // the label only: the values are the state's
+        for (int attempt = 0; !writer_try_take(kWriterRestore); ++attempt)
+            if (attempt >= 64) std::this_thread::yield();
+        {
+            const SnapshotWrite snap(*this);
+            for (int i = 0; i < kNumParams; ++i) apply(ParamID(i), norm[i]);
+            program_.store(program, std::memory_order_relaxed);   // the label only: the values are the state's
+        }
+        writer_release();
         return kResultOk;
     }
     // A coherent snapshot (PR #216 review): the SDK lets a host save on the UI thread while process() runs, and a
     // program change writes seven values and the program in one block. The values and the program are read until no
-    // writer was inside a SnapshotWrite meanwhile; the writers (process(), setState) never wait.
+    // writer was inside a SnapshotWrite meanwhile; a save never holds up a writer.
     tresult PLUGIN_API getState(IBStream* state) override {
         if (!state) return kResultFalse;
         double norm[kNumParams];
@@ -299,6 +295,78 @@ private:
         put(kMeterWindow, encode_count(m.window));          // a new window number: the editor's timer resends
     }
 
+    /* One block's parameter changes as the processor applies them (#144): the program change first, then each
+     * parameter's last value. A change to a parameter the preset sets wins only if it comes at or after the program
+     * change's offset (the host's order in time), whatever the order of the queues. Fixed size: no allocation. */
+    struct Changes {
+        int program = -1;                               // -1: none
+        bool has[kNumParams] = {};
+        double value[kNumParams] = {};
+        bool any() const {
+            if (program >= 0) return true;
+            for (bool h : has)
+                if (h) return true;
+            return false;
+        }
+        void clear() {
+            program = -1;
+            for (bool& h : has) h = false;
+        }
+        // a later block's changes over these: its program replaces the preset's parameters kept so far
+        void merge(const Changes& later) {
+            if (later.program >= 0) {
+                program = later.program;
+                for (std::uint32_t id : kPresetParamIds) has[id] = false;
+            }
+            for (int i = 0; i < kNumParams; ++i)
+                if (later.has[i]) { has[i] = true; value[i] = later.value[i]; }
+        }
+    };
+    static void collect(IParameterChanges* changes, Changes& c) {
+        // the last point of each queue; the engine's 20 ms ramps do the smoothing
+        const int32 nq = changes->getParameterCount();
+        int32 prog_offset = -1;
+        for (int32 q = 0; q < nq; ++q) {
+            IParamValueQueue* queue = changes->getParameterData(q);
+            if (!queue || queue->getParameterId() != kProgramParamId) continue;
+            int32 offset = 0;
+            ParamValue v = 0.0;
+            const int32 np = queue->getPointCount();
+            if (np > 0 && queue->getPoint(np - 1, offset, v) == kResultTrue && std::isfinite(v)) {
+                c.program = program_from_norm(v);
+                prog_offset = offset;
+            }
+        }
+        for (int32 q = 0; q < nq; ++q) {
+            IParamValueQueue* queue = changes->getParameterData(q);
+            if (!queue) continue;
+            const Steinberg::Vst::ParamID id = queue->getParameterId();
+            const int32 np = queue->getPointCount();
+            int32 offset = 0;
+            ParamValue v = 0.0;
+            if (id >= kNumParams || np <= 0 || queue->getPoint(np - 1, offset, v) != kResultTrue) continue;
+            if (prog_offset >= 0 && offset < prog_offset && preset_sets(id)) continue;   // the preset came later
+            if (!std::isfinite(v)) continue;            // a NaN / inf host value is ignored (apply())
+            c.has[id] = true;
+            c.value[id] = v;
+        }
+    }
+    void apply_changes(const Changes& c) {
+        if (c.program >= 0) apply_program(c.program);
+        for (int i = 0; i < kNumParams; ++i)
+            if (c.has[i]) apply(Steinberg::Vst::ParamID(i), c.value[i]);
+    }
+    // not concurrently with process() (setProcessing, from either thread): what a restore deferred, if the slot is free
+    void flush_pending() {
+        if (!pending_.any() || !writer_try_take(kWriterAudio)) return;
+        {
+            const SnapshotWrite snap(*this);
+            apply_changes(pending_);
+        }
+        pending_.clear();
+        writer_release();
+    }
+
     // a factory preset's values (map_presets.h), through apply(); the audio thread (a program change in process())
     void apply_program(int program) {
         program = clamp_index(program, kNumPresets);
@@ -335,6 +403,19 @@ private:
      * version bumped as each leaves. Lock-free on the audio thread (two atomic increments and a decrement per block
      * with changes); any number of concurrent writers. getState reads around them. */
     std::atomic<std::uint32_t> snap_writers_{0}, snap_version_{0};
+    /* The writer slot (#144 review): one writer of the parameters at a time, so a restore and a block's changes never
+     * interleave. process() only tries (compare-and-swap) and defers its block to pending_ if a restore holds it;
+     * setState waits for it on the UI thread. pending_ is the audio thread's (and setProcessing's, which never runs
+     * with process()). */
+    enum : int { kWriterFree = 0, kWriterAudio = 1, kWriterRestore = 2 };
+    std::atomic<int> writer_{kWriterFree};
+    static_assert(std::atomic<int>::is_always_lock_free, "lock-free writer slot");
+    Changes pending_;
+    bool writer_try_take(int who) {
+        int free = kWriterFree;
+        return writer_.compare_exchange_strong(free, who, std::memory_order_acquire, std::memory_order_relaxed);
+    }
+    void writer_release() { writer_.store(kWriterFree, std::memory_order_release); }
     static_assert(std::atomic<std::uint32_t>::is_always_lock_free, "lock-free snapshot counters");
     class SnapshotWrite {
     public:

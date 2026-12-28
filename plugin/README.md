@@ -404,7 +404,11 @@ one preset marked experimental.
   ignores the index. A host may save (`getState`, UI thread) while `process()` runs: the processor's parameter
   writes (each block's changes in `process()`, and `setState`) are bracketed by a lock-free writer count and version,
   and `getState` re-reads until no writer was inside, so a save holds a whole preset and its index, never half of a
-  program change (PR #216 review; `map_presets_test` saves on a second thread during millions of program changes).
+  program change. The writers themselves take one writer slot (an atomic compare-and-swap), so a restore and a
+  block's changes never interleave: `setState` waits for the slot on the UI thread (at most one block's changes),
+  and `process()` never waits. If a restore holds the slot, the block's changes are kept in a fixed-size pending set
+  and applied at the next block, after the restore they followed (`setProcessing` applies any left). PR #216 reviews;
+  `map_presets_test` saves, and saves while restoring, on other threads during millions of program changes.
 - AU: `kAudioUnitProperty_FactoryPresets` lists them; a new instance's present preset is 0, Init. Setting
   `kAudioUnitProperty_PresentPreset` sets the preset's values inside the same seqlock as a restore (render takes all of
   them or none), makes it the present preset and notifies the parameter listeners. AUBase saves the preset's name in

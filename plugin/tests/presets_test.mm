@@ -11,8 +11,9 @@
  *           (controller setParamNormalized, then the change in process()) sets exactly the preset's values in the
  *           processor's state and in the controller, and leaves Quality, Maths and Bypass alone; the process() call
  *           makes no allocation, lock or syscall (rt_hooks). In one block, a parameter change before the program
- *           change's offset loses to the preset, one after it wins. A NaN program value is ignored. Saves on another
- *           thread during program changes are each one whole preset with its index. The program
+ *           change's offset loses to the preset, one after it wins. A NaN program value is ignored. Saves, and saves
+ *           with restores, on other threads during program changes: each saved state is one whole preset with its
+ *           index (a restore and a program change never interleave). The program
  *           parameter is not automatable. The state (extension v3) carries the program last selected: it round trips
  *           byte for byte through a new instance, whose Preset parameter shows that program without re-applying it
  *           (also after an edit); a v2 state loads on Init, an unknown index reads as Init, a NaN or missing one is
@@ -345,47 +346,76 @@ int vst3_checks(const std::string& path) {
         check(state_bytes(a.comp) == before && refused && a.ctrl->getParamNormalized(kDrive) == c_before,
               "a NaN program value: the processor ignores it, the controller refuses it, nothing changes");
     }
-    // a save on another thread while process() applies program changes (PR #216 review: the SDK allows getState on
-    // the UI thread during processing): every saved state is one whole preset with its program index, never a mix
-    {
-        const int pa = 3, pb = 4;                       // 6AS6 P1 0.15 mA 4k Drive 6 / 12AX7 Drive 2 Output 0.5
-        std::atomic<bool> stop{false};
-        std::atomic<long> saves{0}, torn{0}, bad{0};
-        std::thread saver([&] {
-            while (!stop.load(std::memory_order_relaxed)) {
-                double v[kNumParams], prog = -1.0;
-                if (!state_norm(a.comp, v, &prog)) { bad.fetch_add(1); continue; }
-                bool whole = false;
-                for (int p : {pa, pb}) {
-                    bool same = prog == double(p);
-                    for (std::uint32_t id : kPresetParamIds) same = same && v[id] == preset_norm(kPresets[p], id);
-                    whole = whole || same;
-                }
-                if (!whole) torn.fetch_add(1);
-                saves.fetch_add(1);
-            }
-        });
-        long blocks = 0;
-        const auto t_end = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
-        while (std::chrono::steady_clock::now() < t_end || saves.load() < 2000) {
-            const double pn = program_to_norm(blocks % 2 ? pb : pa);
+    /* Saves, and restores, on other threads while process() applies program changes (PR #216 reviews: the SDK allows
+     * getState and setState on the UI thread during processing). Every saved state is one whole preset with its program
+     * index: one of the two the audio thread alternates, or, with a restorer, the restored one (preset 2). The state is
+     * seeded with a whole preset before the threads start, and the run is bounded: too few saves fail the check. */
+    auto stress = [&](bool with_restore) {
+        const int pa = 3, pb = 4, pr = 2;               // 6AS6 P1 0.15 mA 4k Drive 6 / 12AX7 Drive 2 Output 0.5 / Crunch
+        auto program_block = [&](int p) {
             changes.clearQueue();
             int32 qi = 0, pi = 0;
-            if (IParamValueQueue* q = changes.addParameterData(VParamID(kProgramParamId), qi)) q->addPoint(0, pn, pi);
+            if (IParamValueQueue* q = changes.addParameterData(VParamID(kProgramParamId), qi))
+                q->addPoint(0, program_to_norm(p), pi);
             data.numSamples = 0;                        // parameters only: as many program changes as possible
             data.inputParameterChanges = &changes;
             a.proc->process(data);
             data.inputParameterChanges = nullptr;
-            ++blocks;
-        }
+        };
+        auto whole = [&](const double (&v)[kNumParams], double prog) {
+            for (int p : {pa, pb, pr}) {
+                if (p == pr && !with_restore) continue;
+                bool same = prog == double(p);
+                for (std::uint32_t id : kPresetParamIds) same = same && v[id] == preset_norm(kPresets[p], id);
+                if (same) return true;
+            }
+            return false;
+        };
+        program_block(pa);                              // seed: a whole preset before any save
+        double seed[kNumParams], seed_prog = -1.0;
+        const bool seeded = state_norm(a.comp, seed, &seed_prog) && whole(seed, seed_prog);
+        double rv[kNumParams];
+        std::copy(seed, seed + kNumParams, rv);
+        for (std::uint32_t id : kPresetParamIds) rv[id] = preset_norm(kPresets[pr], id);
+        const std::vector<char> restore_bytes = make_state(rv, kStateExtVersion, double(pr));
+        std::atomic<bool> stop{false};
+        std::atomic<long> saves{0}, torn{0}, bad{0}, restores{0};
+        std::thread saver([&] {
+            while (!stop.load(std::memory_order_relaxed)) {
+                double v[kNumParams], prog = -1.0;
+                if (!state_norm(a.comp, v, &prog)) bad.fetch_add(1);
+                else if (!whole(v, prog)) torn.fetch_add(1);
+                saves.fetch_add(1);
+            }
+        });
+        std::thread restorer([&] {
+            while (with_restore && !stop.load(std::memory_order_relaxed))
+                if (a.comp->setState(stream_of(restore_bytes)) == kResultOk) restores.fetch_add(1);
+        });
+        long blocks = 0;
+        const auto t0 = std::chrono::steady_clock::now();
+        const auto t_min = t0 + std::chrono::milliseconds(1500), t_max = t0 + std::chrono::seconds(10);
+        for (auto t = t0; t < t_min || (saves.load() < 2000 && t < t_max); t = std::chrono::steady_clock::now())
+            program_block(blocks++ % 2 ? pb : pa);
         stop.store(true);
         saver.join();
-        check(torn.load() == 0 && bad.load() == 0 && saves.load() >= 2000,
-              "saves on another thread during " + std::to_string(blocks) + " program changes (presets 3 and 4): every one "
-              "of " + std::to_string(saves.load()) + " saved states is a whole preset with its program index",
-              std::to_string(torn.load()) + " torn, " + std::to_string(bad.load()) + " unreadable");
-        a.ctrl->setParamNormalized(kProgramParamId, program_to_norm(pb));
-    }
+        restorer.join();
+        program_block(pa);                              // a last block (it also applies anything deferred)
+        double v[kNumParams], prog = -1.0;
+        const bool last = state_norm(a.comp, v, &prog) && v[kPresetParamIds[0]] == preset_norm(kPresets[pa], kPresetParamIds[0]) &&
+                          whole(v, prog) && prog == double(pa);
+        const std::string what = std::string("saves") + (with_restore ? " and restores (preset 2)" : "") +
+                                 " on other threads during " + std::to_string(blocks) +
+                                 " program changes (presets 3 and 4): every one of " + std::to_string(saves.load()) +
+                                 " saved states is a whole preset with its program index" +
+                                 (with_restore ? ", after " + std::to_string(restores.load()) + " restores" : "") +
+                                 "; seeded first, and the next block's program change lands whole";
+        check(seeded && last && torn.load() == 0 && bad.load() == 0 && saves.load() >= 2000 &&
+                  (!with_restore || restores.load() >= 100),
+              what, std::to_string(torn.load()) + " torn, " + std::to_string(bad.load()) + " unreadable");
+    };
+    stress(false);
+    stress(true);
     // round trip through a new instance (processor setState, controller setComponentState), as a host reopens a
     // session: the state's bytes, every value, and the program it was saved on as the host-facing selection, without
     // the preset's values applied over the saved ones (PR #216 review)
