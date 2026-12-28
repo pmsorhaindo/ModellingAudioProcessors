@@ -70,7 +70,8 @@ int render(IAudioProcessor* proc, HostProcessData& data, const std::vector<float
     return 0;
 }
 
-// a state stream: head version, the first n_base values, then (if ext_version > 0) the #114 extension with n_ext values
+// a state stream: head version, the first n_base values, then (if ext_version > 0) the #114 extension with n_ext values,
+// and for a complete extension v3 the preset index (#144, Init)
 IPtr<MemoryStream> make_state(int32 version, const double* v, int n_base, int32 ext_version = 0, int n_ext = 0,
                               int32 magic = mapvs::kStateExtMagic) {
     IPtr<MemoryStream> st = owned(new MemoryStream);
@@ -81,12 +82,14 @@ IPtr<MemoryStream> make_state(int32 version, const double* v, int n_base, int32 
         w.writeInt32(magic);
         w.writeInt32(ext_version);
         for (int i = 0; i < n_ext; ++i) w.writeDouble(v[n_base + i]);
+        if (ext_version >= 3 && n_ext == mapvs::kNumParamsExt) w.writeDouble(0.0);
     }
     st->seek(0, IBStream::kIBSeekSet, nullptr);
     return st;
 }
 
-// getState, decoded as this build lays it out: head version, 5 values, magic, extension version, 5 values
+// getState, decoded as this build lays it out: head version, 5 values, magic, extension version, 5 values, the preset
+// index (#144)
 bool get_state(IComponent* comp, double (&v)[mapvs::kNumParams]) {
     IPtr<MemoryStream> st = owned(new MemoryStream);
     if (comp->getState(st) != kResultOk) return false;
@@ -99,7 +102,8 @@ bool get_state(IComponent* comp, double (&v)[mapvs::kNumParams]) {
     if (!r.readInt32(magic) || magic != mapvs::kStateExtMagic || !r.readInt32(ext) || ext != mapvs::kStateExtVersion) return false;
     for (int i = mapvs::kNumParamsV1; i < mapvs::kNumParams; ++i)
         if (!r.readDouble(v[i])) return false;
-    double extra = 0.0;
+    double program = -1.0, extra = 0.0;
+    if (!r.readDouble(program) || !(program >= 0.0)) return false;
     return !r.readDouble(extra);                        // nothing after
 }
 

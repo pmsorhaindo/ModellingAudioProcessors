@@ -26,6 +26,7 @@
 
 #include "map_params.h"
 
+#include <cmath>
 #include <cstdint>
 
 namespace mapvs {
@@ -79,12 +80,24 @@ inline bool preset_sets(std::uint32_t id) {
 }
 
 /* VST 3: the program list of the root unit and its program-change parameter (IUnitInfo). The parameter's ID is outside
- * the plugin's parameters (0 .. kNumParams - 1) and the meters (map_meters.h, 100 ...); it is not in the saved state,
- * whose values already hold the sound (a preset is applied when the program is selected, not on load). */
+ * the plugin's parameters (0 .. kNumParams - 1) and the meters (map_meters.h, 100 ...).
+ * It is not automatable (no kCanAutomate): its normalized value maps to a program through the list's length, so a
+ * recorded value would select a different preset once one is appended (PR #216 review). The host's program menu and
+ * the editor select programs; automation and saved sessions carry the values themselves.
+ * The saved state (extension v3, map_params.h) carries the program last selected as its plain index, which does not
+ * depend on the list's length, so a reopened session shows the program it was saved on; loading a state never applies
+ * a preset's values over the saved ones. */
 inline constexpr std::uint32_t kProgramListId = 1000;
 inline constexpr std::uint32_t kProgramParamId = 1000;
 inline int program_from_norm(double norm) { return index_from_norm(norm, kNumPresets); }
 inline double program_to_norm(int i) { return index_to_norm(i, kNumPresets); }
+// the saved state's preset index: refused (false) if not finite; one that is not a preset of this build (a later
+// build's, or garbage) reads as Init
+inline bool decode_program(double v, int& program) {
+    if (!std::isfinite(v)) return false;
+    program = v >= 0.0 && v < double(kNumPresets) && v == std::floor(v) ? int(v) : kPresetDefault;
+    return true;
+}
 
 }  // namespace mapvs
 #endif

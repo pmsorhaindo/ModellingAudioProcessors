@@ -405,7 +405,9 @@ Factory presets:
     Hosts that show AU presets save the preset's name with your session.
   - VST 3: the presets are the plugin's program list, "Factory Presets",
     shown by hosts that support VST 3 program lists. They are also a host
-    parameter named "Preset".
+    parameter named "Preset", which hosts cannot automate (automate the
+    controls themselves). A session reopens showing the preset it was saved
+    on, with your saved values.
   - Custom editor (#105): click the name in the "< name >" bar for the
     preset menu, or step with the arrows. The bar names the preset your
     settings match, and reads "Custom" once you change anything.

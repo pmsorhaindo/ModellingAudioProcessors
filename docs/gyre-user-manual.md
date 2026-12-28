@@ -286,7 +286,8 @@ Gyre has six factory presets. Every new instance opens on **`Init`**.
   - **AU:** your host's preset menu lists the six presets as factory presets. Hosts that show AU presets save the
     preset's name with your session.
   - **VST 3:** the presets are the plugin's program list, "Factory Presets", shown by hosts that support VST 3 program
-    lists. They are also a host parameter named **`Preset`**.
+    lists. They are also a host parameter named **`Preset`**, which hosts cannot automate (automate the controls
+    themselves). A session reopens showing the preset it was saved on, with your saved values.
   - **Custom editor (#105):** click the name in the `◀ name ▶` bar for the preset menu, or step with the arrows. The
     bar names the preset your settings match, and reads `Custom` once you change anything.
 - **Saving your own:** use your host's preset or session saving as before. A saved preset or session stores every

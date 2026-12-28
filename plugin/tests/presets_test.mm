@@ -11,12 +11,16 @@
  *           (controller setParamNormalized, then the change in process()) sets exactly the preset's values in the
  *           processor's state and in the controller, and leaves Quality, Maths and Bypass alone; the process() call
  *           makes no allocation, lock or syscall (rt_hooks). In one block, a parameter change before the program
- *           change's offset loses to the preset, one after it wins. A NaN program value is ignored. The state round
- *           trips byte for byte through a new instance (processor and controller).
+ *           change's offset loses to the preset, one after it wins. A NaN program value is ignored. The program
+ *           parameter is not automatable. The state (extension v3) carries the program last selected: it round trips
+ *           byte for byte through a new instance, whose Preset parameter shows that program without re-applying it
+ *           (also after an edit); a v2 state loads on Init, an unknown index reads as Init, a NaN or missing one is
+ *           refused.
  *   AU      kAudioUnitProperty_FactoryPresets lists the presets (numbers and names); a new instance is on preset 0,
  *           Init, with every parameter at its default. Each preset set through kAudioUnitProperty_PresentPreset sets
  *           exactly its values, leaves Quality, Maths and Bypass alone, becomes the present preset and notifies a
- *           parameter listener for each value it sets; an unknown number is refused and changes nothing. ClassInfo
+ *           parameter listener for each value it sets; an unknown number is refused and changes nothing. Scheduled
+ *           events: one queued for the coming render applies after the preset, one past it is not replayed. ClassInfo
  *           round trips through a new instance (every value, the data bytes and the preset name).
  *
  *   map_presets_test [path.vst3] [--au-bundle path.component | --au-installed]
@@ -142,8 +146,8 @@ std::vector<char> state_bytes(IComponent* comp) {
     if (comp->getState(st) != kResultOk) return {};
     return std::vector<char>(st->getData(), st->getData() + st->getSize());
 }
-// the state's normalized values (map_params.h layout, extension v2)
-bool state_norm(IComponent* comp, double (&v)[kNumParams]) {
+// the state's normalized values and preset index (map_params.h layout, extension v3)
+bool state_norm(IComponent* comp, double (&v)[kNumParams], double* program = nullptr) {
     IPtr<MemoryStream> st = owned(new MemoryStream);
     if (comp->getState(st) != kResultOk) return false;
     st->seek(0, IBStream::kIBSeekSet, nullptr);
@@ -155,7 +159,29 @@ bool state_norm(IComponent* comp, double (&v)[kNumParams]) {
     if (!r.readInt32(magic) || magic != kStateExtMagic || !r.readInt32(ext) || ext != kStateExtVersion) return false;
     for (int i = kNumParamsV1; i < kNumParams; ++i)
         if (!r.readDouble(v[i])) return false;
+    double p = -1.0, extra = 0.0;
+    if (!r.readDouble(p) || r.readDouble(extra)) return false;   // the preset index, then nothing
+    if (program) *program = p;
     return true;
+}
+IPtr<MemoryStream> stream_of(const std::vector<char>& bytes) {
+    IPtr<MemoryStream> st = owned(new MemoryStream);
+    int32 n = 0;
+    st->write(const_cast<char*>(bytes.data()), int32(bytes.size()), &n);
+    st->seek(0, IBStream::kIBSeekSet, nullptr);
+    return st;
+}
+// a state as this build writes it, with the given extension version (2: no preset index) and preset index field
+std::vector<char> make_state(const double (&v)[kNumParams], int32 ext_version, double program) {
+    IPtr<MemoryStream> st = owned(new MemoryStream);
+    IBStreamer w(st, kLittleEndian);
+    w.writeInt32(kStateVersion);
+    for (int i = 0; i < kNumParamsV1; ++i) w.writeDouble(v[i]);
+    w.writeInt32(kStateExtMagic);
+    w.writeInt32(ext_version);
+    for (int i = kNumParamsV1; i < kNumParams; ++i) w.writeDouble(v[i]);
+    if (ext_version >= 3) w.writeDouble(program);
+    return std::vector<char>(st->getData(), st->getData() + st->getSize());
 }
 
 struct Vst3 {
@@ -209,17 +235,20 @@ int vst3_checks(const std::string& path) {
         for (int32 i = 0; i < a.ctrl->getParameterCount(); ++i)
             if (a.ctrl->getParameterInfo(i, pi) == kResultOk && pi.id == kProgramParamId) { found = true; break; }
         check(found && (pi.flags & ParameterInfo::kIsProgramChange) && (pi.flags & ParameterInfo::kIsList) &&
-                  pi.stepCount == kNumPresets - 1 && pi.unitId == kRootUnitId && pi.defaultNormalizedValue == 0.0,
-              "the program-change parameter: a list of the presets on the root unit, default Init");
+                  !(pi.flags & ParameterInfo::kCanAutomate) && pi.stepCount == kNumPresets - 1 &&
+                  pi.unitId == kRootUnitId && pi.defaultNormalizedValue == 0.0,
+              "the program-change parameter: a list of the presets on the root unit, default Init, not automatable "
+              "(a recorded normalized value would change meaning when a preset is appended)");
     }
     // a new instance is Init: its state is every default
     {
-        double v[kNumParams];
-        bool ok = state_norm(a.comp, v);
+        double v[kNumParams], prog = -1.0;
+        bool ok = state_norm(a.comp, v, &prog) && prog == 0.0;
         for (int i = 0; ok && i < kNumParams; ++i) ok = v[i] == default_norm(std::uint32_t(i)) &&
                                                         a.ctrl->getParamNormalized(VParamID(i)) == default_norm(std::uint32_t(i));
         check(ok && a.ctrl->getParamNormalized(kProgramParamId) == 0.0,
-              "a new instance: the processor's state and the controller are the defaults (= Init), program Init");
+              "a new instance: the processor's state and the controller are the defaults (= Init), program Init "
+              "(also the state's preset index)");
     }
 
     SpeakerArrangement stereo = SpeakerArr::kStereo;
@@ -312,26 +341,65 @@ int vst3_checks(const std::string& path) {
         check(state_bytes(a.comp) == before && refused && a.ctrl->getParamNormalized(kDrive) == c_before,
               "a NaN program value: the processor ignores it, the controller refuses it, nothing changes");
     }
-    // round trip: the state of a recalled preset with Quality / Maths / Bypass of the user's, through a new instance
+    // round trip through a new instance (processor setState, controller setComponentState), as a host reopens a
+    // session: the state's bytes, every value, and the program it was saved on as the host-facing selection, without
+    // the preset's values applied over the saved ones (PR #216 review)
+    auto reload = [&](const std::vector<char>& bytes, Vst3& b) {
+        if (!make_vst3(factory, b) || bytes.empty()) return false;
+        return b.comp->setState(stream_of(bytes)) == kResultOk && b.ctrl->setComponentState(stream_of(bytes)) == kResultOk;
+    };
+    auto same_as_a = [&](Vst3& b) {
+        bool ok = true;
+        for (int i = 0; ok && i < kNumParams; ++i)
+            ok = b.ctrl->getParamNormalized(VParamID(i)) == a.ctrl->getParamNormalized(VParamID(i));
+        return ok;
+    };
     {
         a.ctrl->setParamNormalized(kProgramParamId, program_to_norm(4));
         block({{VParamID(kProgramParamId), 0, program_to_norm(4)}}, false);
         const std::vector<char> bytes = state_bytes(a.comp);
+        double v[kNumParams], prog = -1.0;
         Vst3 b;
-        bool ok = make_vst3(factory, b) && !bytes.empty();
-        if (ok) {
-            IPtr<MemoryStream> st = owned(new MemoryStream);
-            int32 n = 0;
-            st->write(const_cast<char*>(bytes.data()), int32(bytes.size()), &n);
-            st->seek(0, IBStream::kIBSeekSet, nullptr);
-            ok = b.comp->setState(st) == kResultOk;
-            st->seek(0, IBStream::kIBSeekSet, nullptr);
-            ok = ok && b.ctrl->setComponentState(st) == kResultOk && state_bytes(b.comp) == bytes;
-            for (int i = 0; ok && i < kNumParams; ++i)
-                ok = b.ctrl->getParamNormalized(VParamID(i)) == a.ctrl->getParamNormalized(VParamID(i));
-        }
-        check(ok, "state round trip (12AX7 preset, HQ, Exact, Bypass on): a new instance's getState is byte-identical "
-                  "and its controller has every value");
+        const bool ok = state_norm(a.comp, v, &prog) && prog == 4.0 && reload(bytes, b) && state_bytes(b.comp) == bytes &&
+                        same_as_a(b) && b.ctrl->getParamNormalized(kProgramParamId) == program_to_norm(4);
+        check(ok, "state round trip, preset 4 untouched (12AX7, HQ, Exact, Bypass on): a new instance's getState is "
+                  "byte-identical, its controller has every value, and its Preset parameter is 4");
+    }
+    {
+        a.ctrl->setParamNormalized(kProgramParamId, program_to_norm(2));
+        block({{VParamID(kProgramParamId), 0, program_to_norm(2)}}, false);
+        host_set(kDrive, 0.3);                          // edited after the recall: 2.4x, not the preset's 4x
+        const std::vector<char> bytes = state_bytes(a.comp);
+        Vst3 b;
+        double v[kNumParams], prog = -1.0;
+        const bool ok = reload(bytes, b) && state_bytes(b.comp) == bytes && same_as_a(b) &&
+                        b.ctrl->getParamNormalized(kProgramParamId) == program_to_norm(2) &&
+                        state_norm(b.comp, v, &prog) && v[kDrive] == 0.3 && prog == 2.0;
+        check(ok, "state round trip, preset 2 then Drive edited: the new instance keeps the edited Drive (0.3, the "
+                  "preset not re-applied) and shows Preset 2");
+    }
+    {
+        // older and odd states: a v2 state (no index) loads its values on Init; an index this build does not have
+        // (a later build's preset 99, or 2.5) reads as Init; a NaN index is refused by both sides and changes nothing
+        double v[kNumParams];
+        state_norm(a.comp, v);
+        Vst3 b2, b99, bfr;
+        const bool v2 = reload(make_state(v, 2, 0.0), b2) && same_as_a(b2) &&
+                        b2.ctrl->getParamNormalized(kProgramParamId) == 0.0;
+        const bool later = reload(make_state(v, 3, 99.0), b99) && same_as_a(b99) &&
+                           b99.ctrl->getParamNormalized(kProgramParamId) == 0.0 && reload(make_state(v, 3, 2.5), bfr) &&
+                           bfr.ctrl->getParamNormalized(kProgramParamId) == 0.0;
+        const std::vector<char> before = state_bytes(a.comp);
+        const double c_prog = a.ctrl->getParamNormalized(kProgramParamId);
+        const bool nan_refused = a.comp->setState(stream_of(make_state(v, 3, std::nan("")))) != kResultOk &&
+                                 a.ctrl->setComponentState(stream_of(make_state(v, 3, std::nan("")))) != kResultOk &&
+                                 state_bytes(a.comp) == before && a.ctrl->getParamNormalized(kProgramParamId) == c_prog;
+        const std::vector<char> v3 = make_state(v, 3, 1.0);
+        const bool short_refused =
+            a.comp->setState(stream_of(std::vector<char>(v3.begin(), v3.end() - 8))) != kResultOk && state_bytes(a.comp) == before;
+        check(v2 && later && nan_refused && short_refused,
+              "a v2 state (no preset index) loads its values on Init; an unknown index (99, 2.5) reads as Init; a NaN "
+              "index or a v3 state short of it is refused and changes nothing");
     }
     a.proc->setProcessing(false);
     a.comp->setActive(false);
@@ -458,6 +526,49 @@ int au_checks(const std::string& bundle) {
         std::string name;
         ok = ok && au_present(au, n, name) && n == 3;
         check(ok, "an unknown preset number (kNumPresets, 99) is refused: nothing changes");
+    }
+    // scheduled events against a preset (PR #216 review): an event queued for the coming render is applied by it at its
+    // offset, after the preset; one past the render's length (applied by settle() otherwise) is not, the preset wins
+    {
+        UInt32 maxf = 512;
+        AudioUnitSetProperty(au, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, 0, &maxf, sizeof maxf);
+        AURenderCallbackStruct cb{[](void*, AudioUnitRenderActionFlags*, const AudioTimeStamp*, UInt32, UInt32 n,
+                                     AudioBufferList* io) -> OSStatus {
+                                      for (UInt32 b = 0; b < io->mNumberBuffers; ++b)
+                                          std::memset(io->mBuffers[b].mData, 0, n * sizeof(float));
+                                      return noErr;
+                                  },
+                                  nullptr};
+        AudioUnitSetProperty(au, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &cb, sizeof cb);
+        bool ok = AudioUnitInitialize(au) == noErr;
+        std::vector<float> l(512), r(512);
+        struct { UInt32 n; AudioBuffer b[2]; } abl{2, {{1, 512 * 4, l.data()}, {1, 512 * 4, r.data()}}};
+        AudioTimeStamp ts{};
+        ts.mFlags = kAudioTimeStampSampleTimeValid;
+        auto render = [&] {
+            AudioUnitRenderActionFlags fl = 0;
+            abl.b[0].mData = l.data();
+            abl.b[1].mData = r.data();
+            const OSStatus s = AudioUnitRender(au, &fl, &ts, 0, 512, reinterpret_cast<AudioBufferList*>(&abl));
+            ts.mSampleTime += 512;
+            return s == noErr;
+        };
+        ok = ok && render();
+        AudioUnitParameterEvent ev[2]{};
+        ev[0].scope = ev[1].scope = kAudioUnitScope_Global;
+        ev[0].eventType = ev[1].eventType = kParameterEvent_Immediate;
+        ev[0].parameter = kDrive;
+        ev[0].eventValues.immediate = {100, 7.0f};      // inside the next 512-frame render
+        ev[1].parameter = kOut;
+        ev[1].eventValues.immediate = {4096, 3.0f};     // past it: settle() would apply it after the render
+        ok = ok && AudioUnitScheduleParameters(au, ev, 2) == noErr && au_select(au, 2) == noErr && render();
+        const float drive = au_get(au, kDrive), out = au_get(au, kOut);
+        ok = ok && render() && au_get(au, kDrive) == drive && au_get(au, kOut) == out;
+        check(ok && drive == 7.0f && out == float(kPresets[2].output),
+              "AU scheduled events vs a preset: an event queued for the coming render applies at its offset after the "
+              "preset (Drive 7); one past the render's length is not replayed over the preset (Output stays 0.8)",
+              fmt("Drive %g, Output %g", drive, out));
+        AudioUnitUninitialize(au);
     }
     // ClassInfo round trip through a new instance
     {

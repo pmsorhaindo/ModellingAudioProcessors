@@ -244,19 +244,21 @@ inline double param_to_norm(std::uint32_t id, double plain) {
  *     exactly the pre-#114 layout, which a pre-#114 build reads (it checks the version, reads 5 doubles and ignores
  *     what follows), so rolling back keeps those values;
  *   then the #114 extension: int32 kStateExtMagic, int32 kStateExtVersion, and the kNumParamsExt doubles Valve, 6AS6
- *     Bias, Mode, Filter (extension v1), followed by Maths (v2, defaults to Fast when absent).
+ *     Bias, Mode, Filter (extension v1), followed by Maths (v2, defaults to Fast when absent), followed (v3, #144) by
+ *     one double: the factory preset last selected, as its plain index (map_presets.h decode_program; absent: Init).
+ *     It labels the state for the host's program display; loading a state never applies a preset's values.
  * A state that ends after the 5 values, or continues with anything but the magic, is from before #114 (the 12AX7
  * plugin): it loads on the 12AX7 path with the 6AS6 values at their defaults. An extension with a later version is
  * read for the values this build knows. Refused, and nothing changes: another head version, a stream short of the
- * 5 values or of the extension's values, an extension version below 1, any NaN / inf value. A finite value outside 0..1
- * is clamped.
+ * 5 values or of the extension's values (v3: also its preset index), an extension version below 1, any NaN / inf
+ * value. A finite value outside 0..1 is clamped; a preset index that is not one of this build's presets reads as Init.
  * AU: AUBase's ClassInfo dictionary (parameter ID -> value), plus the key kAUStateKey = kAUStateVersion, written by
  * our SaveState (a pre-#114 build ignores both the key and the IDs it does not have). A dictionary without the key is
  * from before #114: it loads on the 12AX7 path. Parameters a preset does not carry take their defaults, and every
  * restored value goes through sanitize_plain(). */
 inline constexpr std::int32_t kStateVersion = 1;
 inline constexpr std::int32_t kStateExtMagic = 0x47595232;   // "GYR2"
-inline constexpr std::int32_t kStateExtVersion = 2;
+inline constexpr std::int32_t kStateExtVersion = 3;
 inline constexpr int kNumParamsExt = int(kNumParams) - kNumParamsV1;
 inline constexpr std::int32_t kAUStateVersion = 3;
 inline constexpr const char* kAUStateKey = "gyre-state-version";

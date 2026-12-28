@@ -8,8 +8,9 @@
  * (IUnitInfo) and its program-change parameter (kProgramParamId). Selecting a program, in the host or in the editor,
  * applies it on both sides, as the VST 3 program-change model has it: the processor sets the preset's values in
  * process() through the same apply() as any parameter change (atomics; one block, so all at once), and the controller
- * sets its own copies and asks the host to re-read them (kParamValuesChanged). The program parameter is not in the
- * saved state: the values are.
+ * sets its own copies and asks the host to re-read them (kParamValuesChanged). The saved state carries the values
+ * and, as a label, the program last selected (extension v3), which a restore puts back without applying it; the
+ * program parameter is not automatable (map_presets.h).
  */
 #include "../map_engine.h"
 #include "../map_identity.h"
@@ -45,9 +46,10 @@ namespace mapvs {
 static const FUID kProcessorUID(MAP_VST3_PROCESSOR_UID);
 static const FUID kControllerUID(MAP_VST3_CONTROLLER_UID);
 
-// state (map_params.h, "saved state"): the pre-#114 head (version 1, 5 values), then the #114 extension if present.
-// Refused (false, norm untouched) for another head version, a short stream or a NaN / inf value.
-static bool read_state(IBStream* s, double (&norm)[kNumParams]) {
+// state (map_params.h, "saved state"): the pre-#114 head (version 1, 5 values), then the #114 extension if present,
+// whose v3 ends with the program last selected (#144; Init when absent). Refused (false, norm and program untouched)
+// for another head version, a short stream or a NaN / inf value.
+static bool read_state(IBStream* s, double (&norm)[kNumParams], int& program) {
     IBStreamer st(s, kLittleEndian);
     int32 version = 0;
     if (!st.readInt32(version) || version != kStateVersion) return false;
@@ -55,23 +57,35 @@ static bool read_state(IBStream* s, double (&norm)[kNumParams]) {
     for (double& v : base)
         if (!st.readDouble(v)) return false;
     int32 magic = 0, ext_version = 0;
-    if (!st.readInt32(magic) || magic != kStateExtMagic) return decode_state(base, nullptr, norm);   // pre-#114
+    if (!st.readInt32(magic) || magic != kStateExtMagic) {                                // pre-#114
+        if (!decode_state(base, nullptr, norm)) return false;
+        program = kPresetDefault;
+        return true;
+    }
     if (!st.readInt32(ext_version) || ext_version < 1) return false;
     // Extension v1 ended at Filter. A truncated v2 must still fail before applying any value.
     const int count = ext_version == 1 ? int(kMath6) - kNumParamsV1 : kNumParamsExt;
     ext[kMath6 - kNumParamsV1] = default_norm(kMath6);
     for (int i = 0; i < count; ++i)
         if (!st.readDouble(ext[i])) return false;
-    return decode_state(base, ext, norm);
+    int prog = kPresetDefault;
+    double pv = 0.0;
+    if (ext_version >= 3 && (!st.readDouble(pv) || !decode_program(pv, prog))) return false;
+    double tmp[kNumParams];
+    if (!decode_state(base, ext, tmp)) return false;
+    std::copy(tmp, tmp + kNumParams, norm);
+    program = prog;
+    return true;
 }
 
-static void write_state(IBStream* s, const double (&norm)[kNumParams]) {
+static void write_state(IBStream* s, const double (&norm)[kNumParams], int program) {
     IBStreamer st(s, kLittleEndian);
     st.writeInt32(kStateVersion);
     for (int i = 0; i < kNumParamsV1; ++i) st.writeDouble(norm[i]);
     st.writeInt32(kStateExtMagic);
     st.writeInt32(kStateExtVersion);
     for (int i = kNumParamsV1; i < int(kNumParams); ++i) st.writeDouble(norm[i]);
+    st.writeDouble(double(program));                    // v3 (#144)
 }
 
 /* A list parameter whose index is the processor's (index_from_norm: rounded to the nearest entry), so the host's
@@ -215,15 +229,17 @@ public:
 
     tresult PLUGIN_API setState(IBStream* state) override {
         double norm[kNumParams];
-        if (!state || !read_state(state, norm)) return kResultFalse;
+        int program = kPresetDefault;
+        if (!state || !read_state(state, norm, program)) return kResultFalse;
         for (int i = 0; i < kNumParams; ++i) apply(ParamID(i), norm[i]);
+        program_.store(program, std::memory_order_relaxed);   // the label only: the values are the state's
         return kResultOk;
     }
     tresult PLUGIN_API getState(IBStream* state) override {
         if (!state) return kResultFalse;
         double norm[kNumParams];
         for (int i = 0; i < kNumParams; ++i) norm[i] = norm_[i].load(std::memory_order_relaxed);
-        write_state(state, norm);
+        write_state(state, norm, program_.load(std::memory_order_relaxed));
         return kResultOk;
     }
 
@@ -266,8 +282,10 @@ private:
 
     // a factory preset's values (map_presets.h), through apply(); the audio thread (a program change in process())
     void apply_program(int program) {
-        const Preset& p = kPresets[clamp_index(program, kNumPresets)];
+        program = clamp_index(program, kNumPresets);
+        const Preset& p = kPresets[program];
         for (std::uint32_t id : kPresetParamIds) apply(Steinberg::Vst::ParamID(id), preset_norm(p, id));
+        program_.store(program, std::memory_order_relaxed);
     }
 
     // any thread; realtime-safe (atomics only). A NaN / inf value from a host is ignored: it is neither applied nor
@@ -293,6 +311,7 @@ private:
 
     Engine engine_;
     std::atomic<double> norm_[kNumParams]{};
+    std::atomic<int> program_{kPresetDefault};          // the program last selected (#144): saved with the state
     std::uint64_t meter_window_ = 0;                    // audio thread
 };
 
@@ -378,9 +397,9 @@ public:
         // so the earlier parameters keep their indices)
         addUnit(new Unit(STR16("Root"), kRootUnitId, kNoParentUnitId, kProgramListId));
         auto* list = new ProgramList(STR16("Factory Presets"), kProgramListId, kRootUnitId);
+        // not automatable (map_presets.h): a recorded normalized value would change meaning when a preset is appended
         auto* prog = new ListParameter(STR16("Preset"), kProgramParamId, kNumPresets,
-                                       ParameterInfo::kCanAutomate | ParameterInfo::kIsList |
-                                           ParameterInfo::kIsProgramChange);
+                                       ParameterInfo::kIsList | ParameterInfo::kIsProgramChange);
         for (const Preset& p : kPresets) {
             String128 s{};
             to_string128(p.name, s);
@@ -396,8 +415,11 @@ public:
 
     tresult PLUGIN_API setComponentState(IBStream* state) override {
         double norm[kNumParams];
-        if (!state || !read_state(state, norm)) return kResultFalse;
+        int program = kPresetDefault;
+        if (!state || !read_state(state, norm, program)) return kResultFalse;
         for (int i = 0; i < kNumParams; ++i) setParamNormalized(Steinberg::Vst::ParamID(i), norm[i]);
+        // the program the state was saved on, as a label: the base class's set, so no preset values are applied
+        EditController::setParamNormalized(kProgramParamId, program_to_norm(program));
         return kResultOk;
     }
 

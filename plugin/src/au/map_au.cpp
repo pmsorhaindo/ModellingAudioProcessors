@@ -23,6 +23,12 @@
  *                          parameters it holds inside the same seqlock as a restore, so render takes all of them or
  *                          none, then notifies the parameter listeners (the host and the editor). A new instance is on
  *                          preset 0, Init, whose values are the defaults.
+ *                          Against scheduled parameters (below), a preset is a host write: an immediate event the host
+ *                          scheduled before it and that is still in AUBase's list for the coming render is applied by
+ *                          that render at its offset, after the preset (the host's timeline for that buffer; AUBase's
+ *                          slices store it from the render thread, as for a SetParameter or a restore). What settle()
+ *                          would apply later for a request from before the preset (an event at or past the render's
+ *                          length, or from a cycle DoRender refused) is not applied: the preset wins (host_writes_).
  *   scheduled parameters   AUBase's own slicing: immediate events take effect at their buffer offsets (the render is
  *                          split there and the store updated per slice). Ours are queued directly (#194), not through
  *                          AUBase::ScheduleParameter, which also writes each event to the store when it is queued and
