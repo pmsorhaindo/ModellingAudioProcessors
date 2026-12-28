@@ -459,6 +459,50 @@ tracking area served first, and 5 cycles.
 
 **Needed:** AU P3 and VST 3 P3 in Live 12 on the new build.
 
+## P4 in Live 12 on `4025def` (observed by Nina, not by the agent): the press stuck down
+
+AU P4 passed. VST 3 P4's drag checklist failed: Drive 6.40× → 7.92× by the drag, held through Space ×2 and Tab ×2,
+but Cmd-Z did not restore it. The Power checklist and the drag variant passed. The drag's gesture stayed open for
+151.9 s, until the next test's click on the title bar ended it ("release (press elsewhere)").
+
+**What the trace shows** (the agent's reading; not observed inside Live):
+
+- **The latch.** The drag's last dragged event was the automation's move to the release point. It came with
+  `pressedMouseButtons`, the CG HID and the session state all still 1. That is the same latch as in P3, but this time
+  nothing moved afterwards, so no further event reached the editor.
+- **The fallback did run.** It runs on every editor tick (about 30 Hz) while a press is open. It needs no mouse event:
+  only 250 ms without one, and the hardware saying up.
+  - It logged "held off" once: that line was once per press.
+  - It never ended the press, so the hardware read "down" at every tick for the 151.9 s. A tick that read up would have
+    logged "release (button up (hardware))".
+  - The timer was always serviced.
+  - The state read up again only after the next click of the automation.
+- **Clean runs.** In the AU drag and the VST 3 variant, the last dragged event already read 0, so the press ended there.
+
+So a release with the button really up ends the press within about 0.3 s with no further mouse event: the fallback
+already polls the hardware. `map_ui_test`'s new P4 checks show it, in both formats. Here the hardware stayed "down".
+With a physical mouse or trackpad, that HID state is the device's own, and a button that is up does not read down.
+
+**Not fixed: it needs a decision.** In this cycle, nothing the editor can see tells the latched state from a button
+held still. The hardware says down, nothing moves, and no event comes. A held button with no motion must stay held. So
+every rule that would have ended this press trades something:
+
+1. **Keep the behaviour.** Treat it as an artifact of posted events, and change the P4 automation so its release
+   registers: a pause before `du`, or checking the HID state after it.
+2. **A key while a press is open, and no mouse event for a while, ends the press.** A non-modifier key, such as
+   Cmd-Z, Space or Tab. A key pressed while holding the mouse still would then end the drag. It is also not yet known
+   whether Live's keys reach the editor or the app at all.
+3. **An idle limit: no mouse event for N seconds ends the press**, whatever the hardware says. A legitimate hold longer
+   than N seconds would lose its drag (the control keeps its value).
+
+**Diagnostics added (opt-in trace) for that decision:**
+
+- The "held off" line repeats once a second while held. It also shows when the HID system and the session last saw a
+  left-button up and down. That tells whether the release ever reached the HID system, and so whether "an up came
+  after the press" could be a safe signal.
+- Key events during an open press are logged where they are seen: dispatched by the app, at the web view, or as key
+  equivalents.
+
 ## Phase 2 smoke in Live 12 (the checklist)
 
 The checklist for the v0.1 editor (Phase 2), run in Live 12 on the target Mac, AU and VST 3; install as in the

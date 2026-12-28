@@ -686,6 +686,68 @@ void smoke_p3_p4_checks(Window& w, WKWebView* wk, Probe& probe) {
               pairing_violation(probe.log));
     }
 
+    // Live 12 VST 3 P4 (28 Dec): a drag whose release reaches nothing, and then no mouse event at all (keys only: Space,
+    // Tab, Cmd-Z). With the button really up, the press ends on the hardware state alone: its gesture closes within a
+    // bounded time with no further mouse event, so the host's undo of the drag applies and is shown. A button held
+    // still (the hardware says down, nothing moves) keeps the drag: no gesture end, and the next move goes on with it.
+    {
+        probe.set_norm(kDrive, 0.5);
+        probe.set_norm(kBypass, 0.0);
+        spin(0.3);
+        probe.reset({kDrive});
+        const NSPoint kd = element_point(wk, kDriveSel);
+        mouse(w.win, NSEventTypeLeftMouseDown, kd);
+        spin(0.05);
+        for (int i = 1; i <= 3; ++i) {
+            mouse(w.win, NSEventTypeLeftMouseDragged, NSMakePoint(kd.x, kd.y + 12.0 * i));
+            spin(0.05);
+        }
+        const double dragged = probe.norm(kDrive);
+        hardware_up();                                  // released; no event says so, and none follows
+        const double t0 = elapsed();
+        double t_end = -1.0;
+        wait_for([&] {
+            for (const Ev& x : probe.log)
+                if (x.type == 'e' && x.id == kDrive) { t_end = elapsed() - t0; return true; }
+            return false;
+        }, 2.0);
+        for (auto it = probe.undo.rbegin(); it != probe.undo.rend(); ++it) probe.set_norm(it->id, it->before);   // Cmd-Z
+        const bool undone = wait_for([&] { return drive_text(wk) == norm_text(0.5); }, 1.5) &&
+                            std::abs(probe.norm(kDrive) - 0.5) < kTol;
+        char buf2[300];
+        std::snprintf(buf2, sizeof buf2, "P4: release lost, then no mouse event: the drag's gesture ends on the hardware "
+                                         "state in %.0f ms (bound 500), the host's undo restores Drive and the page shows it "
+                                         "(dragged %.4f, after undo %s)", t_end * 1000.0, dragged, drive_text(wk).c_str());
+        check(dragged > 0.5 + 0.01 && t_end >= 0.0 && t_end <= 0.5 && probe.undo.size() == 1 && undone &&
+                  pairing_violation(probe.log).empty(), buf2, pairing_violation(probe.log));
+
+        // held still: hardware down, nothing moves for 1.5 s (six fallback windows), then the drag goes on
+        probe.set_norm(kDrive, 0.5);
+        spin(0.3);
+        probe.reset({kDrive});
+        mouse(w.win, NSEventTypeLeftMouseDown, kd);
+        spin(0.05);
+        mouse(w.win, NSEventTypeLeftMouseDragged, NSMakePoint(kd.x, kd.y + 12.0));
+        spin(1.5);
+        bool ended = false;
+        for (const Ev& x : probe.log) ended = ended || (x.type == 'e' && x.id == kDrive);
+        const bool still = js(wk, "String(gyre.dragging())") == "true";
+        const double mid = probe.norm(kDrive);
+        mouse(w.win, NSEventTypeLeftMouseDragged, NSMakePoint(kd.x, kd.y + 36.0));
+        spin(0.1);
+        const double later = probe.norm(kDrive);
+        mouse(w.win, NSEventTypeLeftMouseUp, NSMakePoint(kd.x, kd.y + 36.0));
+        spin(0.2);
+        int ends = 0;
+        for (const Ev& x : probe.log) ends += x.type == 'e' && x.id == kDrive;
+        std::snprintf(buf2, sizeof buf2, "P4: a button held still for 1.5 s keeps the drag (no gesture end, still dragging %s), "
+                                         "the next move goes on (Drive %.4f -> %.4f), the release ends it once",
+                      still ? "yes" : "no", mid, later);
+        check(!ended && still && later > mid + 0.01 && ends == 1 && pairing_violation(probe.log).empty(), buf2,
+              pairing_violation(probe.log));
+        spin(0.2);
+    }
+
     // Live 12 VST 3 P3: the release reaches nothing (no event anywhere), then the pointer goes to Power, then the
     // Power click. Five cycles as in the runs (+/-36 pt in 12 pt steps). Drive must keep its dragged value through the
     // move and the click. How the move reaches the editor:
