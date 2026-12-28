@@ -3,11 +3,19 @@
  * Thin glue over mapvs::Engine (../map_engine.h): parameters in, audio through, latency out. The editor is our own
  * IPlugView around the shared web editor (../ui/map_webui.h, #105). Built directly against the Steinberg VST 3 SDK
  * (MIT, 3.8.x); no VSTGUI.
+ *
+ * Factory presets (#144, map_presets.h): the controller is an EditControllerEx1 with one program list on the root unit
+ * (IUnitInfo) and its program-change parameter (kProgramParamId). Selecting a program, in the host or in the editor,
+ * applies it on both sides, as the VST 3 program-change model has it: the processor sets the preset's values in
+ * process() through the same apply() as any parameter change (atomics; one block, so all at once), and the controller
+ * sets its own copies and asks the host to re-read them (kParamValuesChanged). The program parameter is not in the
+ * saved state: the values are.
  */
 #include "../map_engine.h"
 #include "../map_identity.h"
 #include "../map_meters.h"
 #include "../map_params.h"
+#include "../map_presets.h"
 #include "../ui/map_webui.h"
 
 #include "base/source/fstreamer.h"
@@ -72,20 +80,28 @@ static void write_state(IBStream* s, const double (&norm)[kNumParams]) {
  * keeps the rounding the processor has always used, so a pre-#114 session sounds as it did. */
 class ListParameter : public StringListParameter {
 public:
-    ListParameter(const char16* title, Steinberg::Vst::ParamID id, int count)
-        : StringListParameter(title, id, nullptr, ParameterInfo::kCanAutomate | ParameterInfo::kIsList), count_(count) {}
+    ListParameter(const char16* title, Steinberg::Vst::ParamID id, int count,
+                  int32 flags = ParameterInfo::kCanAutomate | ParameterInfo::kIsList, UnitID unit = kRootUnitId)
+        : StringListParameter(title, id, nullptr, flags, unit), count_(count) {}
     ParamValue toPlain(ParamValue n) const override { return ParamValue(index_from_norm(n, count_)); }
 
 private:
     int count_;
 };
 
+static void to_string128(const char* ascii, String128& s) {
+    s[0] = 0;
+    int i = 0;
+    for (; ascii[i] && i < 127; ++i) s[i] = char16(ascii[i]);   // ASCII names
+    s[i] = 0;
+}
+
 static void add_list(ParameterContainer& params, const char16* title, Steinberg::Vst::ParamID id,
                      const char* const* names, int count, int def) {
     auto* p = new ListParameter(title, id, count);
     for (int k = 0; k < count; ++k) {
         String128 s{};
-        for (int i = 0; names[k][i] && i < 127; ++i) s[i] = char16(names[k][i]);   // ASCII names
+        to_string128(names[k], s);
         p->appendString(s);
     }
     p->getInfo().defaultNormalizedValue = index_to_norm(def, count);
@@ -155,15 +171,32 @@ public:
 
     tresult PLUGIN_API process(ProcessData& data) override {
         if (IParameterChanges* changes = data.inputParameterChanges) {
+            // The last point of each queue; the engine's 20 ms ramps do the smoothing. A program change (#144) is
+            // applied first; a change in the same block to a parameter the preset sets wins only if it comes at or
+            // after the program change's offset (the host's order in time), whatever the order of the queues.
             const int32 nq = changes->getParameterCount();
+            int32 prog_offset = -1;
+            for (int32 q = 0; q < nq; ++q) {
+                IParamValueQueue* queue = changes->getParameterData(q);
+                if (!queue || queue->getParameterId() != kProgramParamId) continue;
+                int32 offset = 0;
+                ParamValue v = 0.0;
+                const int32 np = queue->getPointCount();
+                if (np > 0 && queue->getPoint(np - 1, offset, v) == kResultTrue && std::isfinite(v)) {
+                    apply_program(program_from_norm(v));
+                    prog_offset = offset;
+                }
+            }
             for (int32 q = 0; q < nq; ++q) {
                 IParamValueQueue* queue = changes->getParameterData(q);
                 if (!queue) continue;
+                const Steinberg::Vst::ParamID id = queue->getParameterId();
                 const int32 np = queue->getPointCount();
                 int32 offset = 0;
                 ParamValue v = 0.0;
-                // the last point of the block; the engine's 20 ms ramps do the smoothing
-                if (np > 0 && queue->getPoint(np - 1, offset, v) == kResultTrue) apply(queue->getParameterId(), v);
+                if (id == kProgramParamId || np <= 0 || queue->getPoint(np - 1, offset, v) != kResultTrue) continue;
+                if (prog_offset >= 0 && offset < prog_offset && preset_sets(id)) continue;   // the preset came later
+                apply(id, v);
             }
         }
         if (data.numSamples <= 0 || data.numInputs < 1 || data.numOutputs < 1) return kResultOk;
@@ -229,6 +262,12 @@ private:
         put(kMeterFs, encode_count(std::uint64_t(std::llround(m.fs))));
         put(kMeterRunning, m.running ? 1.0 : 0.0);
         put(kMeterWindow, encode_count(m.window));          // a new window number: the editor's timer resends
+    }
+
+    // a factory preset's values (map_presets.h), through apply(); the audio thread (a program change in process())
+    void apply_program(int program) {
+        const Preset& p = kPresets[clamp_index(program, kNumPresets)];
+        for (std::uint32_t id : kPresetParamIds) apply(Steinberg::Vst::ParamID(id), preset_norm(p, id));
     }
 
     // any thread; realtime-safe (atomics only). A NaN / inf value from a host is ignored: it is neither applied nor
@@ -302,12 +341,12 @@ private:
 
 // ---- controller --------------------------------------------------------------------------------------------------
 
-class Controller : public EditController {
+class Controller : public EditControllerEx1 {
 public:
     static FUnknown* createInstance(void*) { return static_cast<IEditController*>(new Controller); }
 
     tresult PLUGIN_API initialize(FUnknown* context) override {
-        const tresult r = EditController::initialize(context);
+        const tresult r = EditControllerEx1::initialize(context);
         if (r != kResultOk) return r;
         // ParamID order (map_params.h); the 6AS6 / 12AX7 prefix says which path a control acts on (README)
         parameters.addParameter(new RangeParameter(STR16("Drive"), kDrive, STR16("x"), kDriveRange.min,
@@ -321,7 +360,7 @@ public:
         parameters.addParameter(STR16("Bypass"), nullptr, 1, 0.0,
                                 ParameterInfo::kCanAutomate | ParameterInfo::kIsBypass, kBypass);
         add_list(parameters, STR16("Valve"), kValve, kValveNames, kNumValves, kValveDefault);
-        // T caps the built bias at kTBiasCapMa (0.5 mA): above it, T runs 0.5 mA
+        // T caps the built bias at kTBiasCapMa (0.35 mA, #113): above it, T runs 0.35 mA
         parameters.addParameter(new RangeParameter(STR16("6AS6 Bias"), kBias6, STR16("mA"), kBias6Range.min,
                                                    kBias6Range.max, kBias6Range.def, 0, ParameterInfo::kCanAutomate));
         add_list(parameters, STR16("6AS6 Mode"), kMode6, kMode6Names, kNumModes6, kMode6Default);
@@ -335,6 +374,23 @@ public:
             parameters.addParameter(t, nullptr, 0, 0.0, ParameterInfo::kIsReadOnly | ParameterInfo::kIsHidden,
                                     Steinberg::Vst::ParamID(kMeterParamBase + i));
         }
+        // #144: the factory presets, as the root unit's program list and its program-change parameter (after the meters,
+        // so the earlier parameters keep their indices)
+        addUnit(new Unit(STR16("Root"), kRootUnitId, kNoParentUnitId, kProgramListId));
+        auto* list = new ProgramList(STR16("Factory Presets"), kProgramListId, kRootUnitId);
+        auto* prog = new ListParameter(STR16("Preset"), kProgramParamId, kNumPresets,
+                                       ParameterInfo::kCanAutomate | ParameterInfo::kIsList |
+                                           ParameterInfo::kIsProgramChange);
+        for (const Preset& p : kPresets) {
+            String128 s{};
+            to_string128(p.name, s);
+            list->addProgram(s);
+            prog->appendString(s);
+        }
+        addProgramList(list);
+        prog->getInfo().defaultNormalizedValue = program_to_norm(kPresetDefault);
+        prog->setNormalized(program_to_norm(kPresetDefault));
+        parameters.addParameter(prog);
         return kResultOk;
     }
 
@@ -353,7 +409,13 @@ public:
             return EditController::setParamNormalized(tag, value);
         }
         const tresult r = EditController::setParamNormalized(tag, value);
-        if (r == kResultOk) {
+        if (r == kResultOk && tag == kProgramParamId) {
+            // a program selected (the host, or the editor through ui_preset): the controller's copies of the preset's
+            // values, which the processor applies itself when the program change reaches it; then the host re-reads
+            const Preset& p = kPresets[program_from_norm(value)];
+            for (std::uint32_t id : kPresetParamIds) setParamNormalized(Steinberg::Vst::ParamID(id), preset_norm(p, id));
+            if (componentHandler) componentHandler->restartComponent(kParamValuesChanged);
+        } else if (r == kResultOk) {
             std::lock_guard<std::mutex> lk(views_mu_);  // controller side only, never the audio thread
             for (EditorView* v : views_) v->param_changed(tag, getParamNormalized(tag));
         }
@@ -376,6 +438,15 @@ public:
     }
     void ui_end(int id) {
         if (id >= 0 && id < kNumParams) endEdit(Steinberg::Vst::ParamID(id));
+    }
+    // the editor's preset selector (#144): a program change, one gesture on the program parameter
+    void ui_preset(int i) {
+        if (i < 0 || i >= kNumPresets) return;
+        const double n = program_to_norm(i);
+        beginEdit(kProgramParamId);
+        setParamNormalized(kProgramParamId, n);
+        performEdit(kProgramParamId, n);
+        endEdit(kProgramParamId);
     }
     double ui_norm(int id) {
         return id >= 0 && id < kNumParams ? getParamNormalized(Steinberg::Vst::ParamID(id)) : 0.0;
@@ -450,6 +521,7 @@ tresult PLUGIN_API EditorView::attached(void* parent, FIDString type) {
     cb.begin_edit = [c](int id) { c->ui_begin(id); };
     cb.perform_edit = [c](int id, double n) { c->ui_perform(id, n); };
     cb.end_edit = [c](int id) { c->ui_end(id); };
+    cb.select_preset = [c](int i) { c->ui_preset(i); };
     cb.get_norm = [c](int id) { return c->ui_norm(id); };
     cb.poll_meters = [c](Meters& m) { return c->ui_meters(m); };
     cb.get_ui_state = [c] { return c->ui_state_; };

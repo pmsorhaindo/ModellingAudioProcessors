@@ -5,13 +5,15 @@
  * (index_from_norm), booleans are >= 0.5. Nothing here is a new parameter: every id, range, default and name comes from
  * map_params.h, so the page cannot drift from what the plugin exposes. The oversampling factors the page shows come from
  * the cores (dk_core.h, dk6as6_core.h): the 12AX7 qualities' factors, and the 6AS6 tiers' target rates (#113), from
- * which the page works out the factor at the host rate as dk6as6::tier_os does.
+ * which the page works out the factor at the host rate as dk6as6::tier_os does. The factory presets (#144) come from
+ * map_presets.h: each one's name, whether it is experimental, and the normalized value of every parameter it sets.
  */
 #ifndef MAP_UI_PARAMS_H
 #define MAP_UI_PARAMS_H
 
 #include "../map_identity.h"
 #include "../map_params.h"
+#include "../map_presets.h"
 #include "dk6as6_core.h"   // includes dk_core.h
 
 #include <cstdio>
@@ -76,7 +78,19 @@ inline std::string params_json() {
                        ",\"modeP1\":" + std::to_string(kP1) + ",\"modeT\":" + std::to_string(kT) +
                        ",\"modeP2\":" + std::to_string(kP2) + ",\"os12AX7\":" + os12 + ",\"tierOs48k\":" + tiers +
                        ",\"tierBaseFs\":" + num(dk6as6::TIER_BASE_FS) + ",\"maxOs\":" + std::to_string(dkcore::MAX_OS) + "}";
-    return "{\"params\":" + p + ",\"meta\":" + meta + "}";
+    // the factory presets (map_presets.h): the page shows the one the current values match and selects them by index
+    std::string presets = "[";
+    for (int i = 0; i < kNumPresets; ++i) {
+        const Preset& pr = kPresets[i];
+        std::string vals = "{";
+        for (int k = 0; k < kNumPresetParams; ++k)
+            vals += (k ? ",\"" : "\"") + std::to_string(kPresetParamIds[k]) + "\":" + num(preset_norm(pr, kPresetParamIds[k]));
+        presets += std::string(i ? "," : "") + "{\"name\":" + str(pr.name) + ",\"experimental\":" +
+                   (pr.experimental ? "true" : "false") + ",\"values\":" + vals + "}}";
+    }
+    presets += "]";
+    return "{\"params\":" + p + ",\"meta\":" + meta + ",\"presets\":" + presets + ",\"presetDefault\":" +
+           std::to_string(kPresetDefault) + "}";
 }
 
 }  // namespace mapvs::ui

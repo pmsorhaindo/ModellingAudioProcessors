@@ -2,8 +2,9 @@
 # run_checks.sh -- the plugin checks (#22), after `cmake --build plugin/build`.
 #
 #   plugin/tests/run_checks.sh [build-dir]            engine and smoothing tests, VST 3 validator (normal +
-#                                                     extensive), VST 3 null, the paths' levels (#181), VST 3 web
-#                                                     editor test
+#                                                     extensive), VST 3 null, the paths' levels (#181), the factory
+#                                                     presets in both formats (#144; the AU registered in-process from
+#                                                     the build, nothing installed), VST 3 web editor test
 #   plugin/tests/run_checks.sh [build-dir] --au       also: install the AU into ~/Library/Audio/Plug-Ins/Components
 #                                                     (the user's own folder), auval, AU null (arm64, and x86_64
 #                                                     under Rosetta when it is installed), AU web editor test
@@ -55,6 +56,9 @@ echo "== VST 3 null, 6AS6 path (48 kHz standard 16x P1; 44.1 kHz eco 8x, T at th
 
 echo "== levels through the VST 3 (#181: the reference level; the two paths' defaults matched at small signals)"
 "$BIN/map_level_vst3" "$VST3"
+
+echo "== factory presets (#144: the table, VST 3 program change, AU factory presets, state round trips)"
+"$BIN/map_presets_test" "$VST3" --au-bundle "$COMPONENT" | grep -E "FAIL|PASS|info"
 UI_ARGS=("$VST3")
 [[ $AU == 1 ]] && UI_ARGS+=(--au)
 

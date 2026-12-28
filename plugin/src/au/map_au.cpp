@@ -18,6 +18,11 @@
  *                          #114 and loads on the 12AX7 path; every value is sanitized (NaN, out of range). Render
  *                          never takes parameter values from a restore in progress (restore_seq_, a seqlock), and a
  *                          restore that fails or throws puts the previous values back and ends the seqlock (RAII).
+ *   factory presets        map_presets.h (#144): kAudioUnitProperty_FactoryPresets lists them; setting
+ *                          kAudioUnitProperty_PresentPreset to one (the host's preset menu, or the editor) sets the
+ *                          parameters it holds inside the same seqlock as a restore, so render takes all of them or
+ *                          none, then notifies the parameter listeners (the host and the editor). A new instance is on
+ *                          preset 0, Init, whose values are the defaults.
  *   scheduled parameters   AUBase's own slicing: immediate events take effect at their buffer offsets (the render is
  *                          split there and the store updated per slice). Ours are queued directly (#194), not through
  *                          AUBase::ScheduleParameter, which also writes each event to the store when it is queued and
@@ -49,8 +54,10 @@
 #include "../map_identity.h"
 #include "../map_meters.h"
 #include "../map_params.h"
+#include "../map_presets.h"
 
 #include <AudioUnitSDK/AUEffectBase.h>
+#include <AudioToolbox/AudioUnitUtilities.h>   // AUParameterListenerNotify
 
 #include <atomic>
 #include <cmath>
@@ -71,6 +78,7 @@ public:
         Globals()->UseIndexedParameters(kNumParams);
         for (AudioUnitParameterID id = 0; id < kNumParams; ++id)
             Globals()->SetParameter(id, AudioUnitParameterValue(default_plain(id)));
+        SetAFactoryPresetAsCurrent(factory_presets()[kPresetDefault]);   // Init: the defaults just set
     }
     ~GyreAU() override { engine_.release(); }
 
@@ -187,7 +195,7 @@ public:
         case kQuality: fill_list(info, CFSTR("Quality"), kNumQualities, kQualityDefault); break;
         case kBypass: fill(info, CFSTR("Bypass"), kAudioUnitParameterUnit_Boolean, Range{0.0, 1.0, 0.0}); break;
         case kValve: fill_list(info, CFSTR("Valve"), kNumValves, kValveDefault); break;
-        // T caps the built bias at kTBiasCapMa (0.5 mA): above it, T runs 0.5 mA
+        // T caps the built bias at kTBiasCapMa (0.35 mA, #113): above it, T runs 0.35 mA
         case kBias6: fill(info, CFSTR("6AS6 Bias (mA)"), kAudioUnitParameterUnit_Generic, kBias6Range); break;
         case kMode6: fill_list(info, CFSTR("6AS6 Mode"), kNumModes6, kMode6Default); break;
         case kFilter6: fill_list(info, CFSTR("6AS6 Filter"), kNumFilters6, kFilter6Default); break;
@@ -310,6 +318,37 @@ public:
         return r;
     }
 
+    // ---- factory presets (#144, map_presets.h) ---------------------------------------------------------------
+    OSStatus GetPresets(CFArrayRef* outData) const override {
+        if (!outData) return noErr;                     // asking whether there are any
+        // the array holds pointers to the static AUPresets (no callbacks: nothing is retained or released)
+        CFMutableArrayRef a = CFArrayCreateMutable(kCFAllocatorDefault, kNumPresets, nullptr);
+        for (int i = 0; i < kNumPresets; ++i) CFArrayAppendValue(a, &factory_presets()[i]);
+        *outData = a;
+        return noErr;
+    }
+    // main thread (a property set). The parameters change as one, like a restore: render publishes all of them at its
+    // next slice, or none while this runs (restore_seq_). Quality, Maths and Bypass keep their values.
+    OSStatus NewFactoryPresetSet(const AUPreset& preset) override {
+        const SInt32 n = preset.presetNumber;
+        if (n < 0 || n >= kNumPresets) return kAudioUnitErr_InvalidPropertyValue;
+        {
+            RestoreScope scope(*this);
+            for (std::uint32_t id : kPresetParamIds) {
+                Globals()->SetParameter(id, AudioUnitParameterValue(preset_plain(kPresets[n], id)));
+                host_writes_[id].fetch_add(1, std::memory_order_release);   // the preset wins over a pending request
+            }
+            scope.commit();
+        }
+        SetAFactoryPresetAsCurrent(factory_presets()[n]);
+        // listeners (the host's controls, the editor) learn of the new values; AUBase then announces PresentPreset
+        for (std::uint32_t id : kPresetParamIds) {
+            AudioUnitParameter p{GetComponentInstance(), id, kAudioUnitScope_Global, 0};
+            AUParameterListenerNotify(nullptr, nullptr, &p);
+        }
+        return noErr;
+    }
+
     // ---- bypass and render -----------------------------------------------------------------------------------
     void SetBypassEffect(bool flag) override {
         Base::SetBypassEffect(flag);
@@ -336,6 +375,17 @@ public:
     }
 
 private:
+    // the factory presets as AUPresets: built once (main thread, the first instance), never released
+    static const AUPreset* factory_presets() {
+        static const AUPreset* const presets = [] {
+            static AUPreset p[kNumPresets];
+            for (int i = 0; i < kNumPresets; ++i)
+                p[i] = AUPreset{SInt32(i), CFStringCreateWithCString(kCFAllocatorDefault, kPresets[i].name,
+                                                                     kCFStringEncodingUTF8)};
+            return p;
+        }();
+        return presets;
+    }
     static void fill(AudioUnitParameterInfo& info, CFStringRef name, AudioUnitParameterUnit unit, const Range& r) {
         FillInParameterName(info, name, false);
         info.unit = unit;
