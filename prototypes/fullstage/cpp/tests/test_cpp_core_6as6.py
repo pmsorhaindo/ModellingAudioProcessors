@@ -595,3 +595,22 @@ def test_aliasing_records():
             for t in ts:
                 b = base["values"][k]["tones"][str(t)]
                 assert b["total_dbc"] <= AQ.guard_limits(fs)[k], (k, t)
+
+
+def test_unlisted_rate_records():
+    """#214's committed measurement (cpp/unlisted_rates.json, cpp/unlisted_rates.py): at 44,101 / 46,000 / 47,999 Hz,
+    this tree's 6AS6 Standard and HQ meet their bars on every point and the old rule did not at 44,101 / 46,000 Hz;
+    below 44.1 kHz the rule makes no claim, and every point converged inside the law."""
+    from cpp import unlisted_rates as U
+    from dk6as6 import stage as S
+    recs = U.committed()
+    assert all(r["nonconverged"] == 0 and r.get("out_of_law", 0) == 0 for r in recs)
+    for fs in U.UNLISTED:
+        for tier, bar in (("standard", 0.0), ("hq", S.HQ_BAR_DB)):
+            sel = [r for r in recs if r["path"] == "6as6" and r["fs"] == fs and r["tier"] == tier]
+            this = [r["margin_db"] for r in sel if r["build"] == "this"]
+            before = [r["margin_db"] for r in sel if r["build"] == "before"]
+            assert this and before and min(this) >= bar, (fs, tier, min(this))
+            if fs < 47000:
+                assert min(before) < bar, (fs, tier, min(before))
+            assert all(r["fir"] == "k140" and r["os"] == S.tier_os(tier, fs) for r in sel)
