@@ -2,10 +2,11 @@
 # run_checks.sh -- the plugin checks (#22), after `cmake --build plugin/build`.
 #
 #   plugin/tests/run_checks.sh [build-dir]            engine and smoothing tests, VST 3 validator (normal +
-#                                                     extensive), VST 3 null, the paths' levels (#181)
+#                                                     extensive), VST 3 null, the paths' levels (#181), VST 3 web
+#                                                     editor test
 #   plugin/tests/run_checks.sh [build-dir] --au       also: install the AU into ~/Library/Audio/Plug-Ins/Components
 #                                                     (the user's own folder), auval, AU null (arm64, and x86_64
-#                                                     under Rosetta when it is installed)
+#                                                     under Rosetta when it is installed), AU web editor test
 #   PLUGINVAL=/path/to/pluginval                      also: validate each requested format at strictness 10
 #
 # Exits non-zero at the first failure. No signing identity is used (only ad-hoc signatures: the linker's, and the
@@ -54,6 +55,8 @@ echo "== VST 3 null, 6AS6 path (48 kHz standard 16x P1; 44.1 kHz eco 8x, T at th
 
 echo "== levels through the VST 3 (#181: the reference level; the two paths' defaults matched at small signals)"
 "$BIN/map_level_vst3" "$VST3"
+UI_ARGS=("$VST3")
+[[ $AU == 1 ]] && UI_ARGS+=(--au)
 
 if [[ $AU == 1 ]]; then
     DEST="$HOME/Library/Audio/Plug-Ins/Components/$BUNDLE_FILE.component"
@@ -93,5 +96,14 @@ if [[ -n "${PLUGINVAL:-}" ]]; then
         echo "== pluginval AU, strictness 10"
         "$PLUGINVAL" --strictness-level 10 --validate "$COMPONENT"
     fi
+fi
+# #105: both editors in a test window (needs a window server, i.e. a logged-in GUI session; MAP_SKIP_UI_TEST=1 skips)
+if [[ "${MAP_SKIP_UI_TEST:-0}" == 1 ]]; then
+    echo "== web editor test: skipped (MAP_SKIP_UI_TEST=1)"
+else
+    echo "== web editor test (VST 3$([[ $AU == 1 ]] && echo " + AU"): page, parameter bridge, key focus, resize, open / close)"
+    # the full per-check listing is long; show the summary lines (pipefail keeps the test's exit status)
+    # --quick: key focus in the default mode 3 only (the full baseline of modes 0-2: map_ui_test without --quick)
+    "$BIN/map_ui_test" "${UI_ARGS[@]}" --quick --cycles 10 | grep -E "FAIL|PASS|info|^==|-> mode"
 fi
 echo "== all plugin checks passed"

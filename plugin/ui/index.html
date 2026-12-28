@@ -1,0 +1,168 @@
+<!doctype html>
+<!-- Gyre editor (#105): user view, dev view, settings, about. Served from memory by the plugin (choc fetchResource);
+     gyre.js builds the controls from the parameter table the plugin injects (window.gyreTable, from map_params.h).
+     Opens in a desktop browser too, with a mock host (no plugin): gyre.js says which. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Gyre</title>
+<link rel="stylesheet" href="gyre.css">
+</head>
+<body>
+<div id="root">
+<div class="plugin user" id="plugin">
+  <div class="cheek l"></div>
+  <div class="plate">
+    <span class="screw" style="left:8px;top:8px;--r:20deg"></span><span class="screw" style="right:8px;top:8px;--r:-35deg"></span>
+    <span class="screw" style="left:8px;bottom:8px;--r:70deg"></span><span class="screw" style="right:8px;bottom:8px;--r:5deg"></span>
+    <div class="head">
+      <div class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffd08a"/><stop offset="1" stop-color="#b8701f"/></linearGradient></defs><circle cx="16" cy="16" r="14.5" fill="none" stroke="rgba(234,219,189,.25)" stroke-width="1"/><path d="M16 16 m0 -1.6 a1.6 1.6 0 1 1 -1.6 1.6 a3.6 3.6 0 0 1 3.6 -3.6 a5.6 5.6 0 0 1 5.6 5.6 a7.6 7.6 0 0 1 -7.6 7.6 a9.6 9.6 0 0 1 -9.6 -9.6 a11.4 11.4 0 0 1 11.4 -11.4" fill="none" stroke="url(#lg)" stroke-width="2.1" stroke-linecap="round"/></svg><div class="col"><span class="name">Gyre</span><span class="tag" id="tagline">Valve distortion</span></div></div>
+      <div class="spacer"></div>
+      <div class="preset" title="Presets come with #144"><span class="arr">◀</span><span class="pname" id="pname">Init <small>· code defaults (presets: #144)</small></span><span class="arr">▶</span></div>
+      <div class="spacer"></div>
+      <div class="seg" id="viewseg"><b data-view="user">User</b><b data-view="dev">Dev</b></div>
+      <div class="ibtn" id="gear" title="Settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v2.6M12 18.6v2.6M21.2 12h-2.6M5.4 12H2.8M18.5 5.5l-1.8 1.8M7.3 16.7l-1.8 1.8M18.5 18.5l-1.8-1.8M7.3 7.3 5.5 5.5"/></svg></div>
+      <div class="power" id="power" title="Power: off = bypass"><span class="lamp" id="lamp"></span>POWER</div>
+    </div>
+
+    <!-- ===================== user view ===================== -->
+    <div class="view user" id="userview">
+      <div class="abs" style="left:30px;top:30px"><div class="vu-bezel"><div class="vu" id="vu" data-w="292" data-h="170"></div></div></div>
+      <div class="cap-under" style="left:30px;top:232px;width:310px">
+        <div style="display:flex;align-items:center;gap:12px"><span class="eng sm">Meter</span><div class="seg" id="u-msrc"></div></div>
+        <span class="tbd" id="u-vucal">0 VU = −18 dBFS RMS</span>
+      </div>
+
+      <div class="abs knob" id="u-drive" style="left:362px;top:10px"></div>
+      <div class="cap-under" style="left:362px;top:240px;width:226px">
+        <span class="eng" style="font-size:16px;letter-spacing:.36em">Drive</span>
+        <span class="val" id="u-drive-val"></span>
+      </div>
+
+      <div class="abs selector" id="u-char" style="left:640px;top:30px"></div>
+      <div class="cap-under" style="left:640px;top:212px;width:246px">
+        <span class="eng" style="font-size:14px;letter-spacing:.34em">Character</span>
+        <span class="tbd" id="u-char-note"></span>
+      </div>
+
+      <div class="strip well">
+        <div class="cell" id="u-bias-cell" style="left:30px;width:200px">
+          <div class="knob dark" id="u-bias" style="margin-top:8px"></div>
+          <span class="eng sm" style="margin-top:2px">Bias</span>
+          <span class="val" id="u-bias-val"></span>
+        </div>
+        <div class="div" style="left:250px"></div>
+        <div class="cell" id="u-filter-cell" style="left:262px;width:240px">
+          <div class="selector" id="u-filter"></div>
+          <span class="eng sm" style="margin-top:-6px">Filter</span>
+          <span class="tbd" id="u-filter-note">12 dB/oct low-pass · 6AS6 path</span>
+        </div>
+        <div class="div" style="left:514px"></div>
+        <div class="cell" style="left:526px;width:200px">
+          <div class="knob dark" id="u-output" style="margin-top:8px"></div>
+          <span class="eng sm" style="margin-top:2px">Output</span>
+          <span class="val" id="u-output-val"></span>
+        </div>
+        <div class="div" style="left:738px"></div>
+        <div class="cell" style="left:750px;width:150px;justify-content:center;gap:10px">
+          <div class="ladder" id="ladder" style="height:96px;align-items:flex-end"></div>
+          <span class="sub">Peak L R</span>
+          <span class="val" id="u-peak-val"></span>
+        </div>
+      </div>
+    </div>
+
+    <!-- ===================== dev view ===================== -->
+    <div class="view dev" id="devview">
+      <div class="toolbar">
+        <div class="abbtn a" id="ab-a"><span class="L">A</span><span class="t"><b>Slot A</b><small id="ab-a-sum"></small></span></div>
+        <div class="abbtn b" id="ab-b"><span class="L">B</span><span class="t"><b>Slot B</b><small id="ab-b-sum"></small></span></div>
+        <div class="vsep"></div>
+        <div class="tbtn" id="copy-ab">Copy A → B</div><div class="tbtn" id="copy-ba">Copy B → A</div><div class="tbtn" id="swap">Swap</div>
+        <div class="vsep"></div>
+        <div class="tbtn dim dis"><span class="lamp off" style="width:9px;height:9px"></span>Level-match <span class="badge plan">planned</span></div>
+        <div class="spacer"></div>
+        <div class="listen">Listening <span class="big" id="listen-l">A</span><span style="font:400 9.5px var(--mono);color:#786d5b;letter-spacing:0;text-transform:none">switch: engine rebuild + crossfade</span></div>
+      </div>
+      <div class="dev-body">
+        <div class="slot a" id="slot-a"></div>
+        <div class="slot b" id="slot-b"></div>
+        <div class="diag">
+          <div class="card"><h4>Levels<span class="src">peak / RMS dBFS, this window</span></h4><div class="lvl" id="lvl"></div></div>
+          <div class="card"><h4>Solver<span class="src" id="solver-src">since the stage's reset</span></h4><div class="kv" id="solver"></div></div>
+          <div class="card"><h4>Engine<span class="src">running now</span></h4><div class="kv" id="engine"></div>
+            <div class="prow" style="margin-top:6px"><span class="k" style="width:auto">Key focus</span><div class="seg sm" id="focusseg"></div></div>
+            <div class="cap-note">key focus: 3 = default (keys go to the host unless a text field is in use)</div>
+          </div>
+          <div class="card" style="flex:1"><h4>Coming later<span class="src">greyed until built</span></h4>
+            <div class="later-grid">
+              <div>WDF solver<small>planned</small></div><div>ADAA<small>#136</small></div>
+              <div>Level-match<small>planned</small></div><div>Mix<small>not in core</small></div>
+              <div>Instant A/B<small>two engines</small></div><div>CPU meter<small>planned</small></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="foot">
+      <span><span class="dot" id="f-dot"></span><b id="f-path"></b></span>
+      <span>Quality <b id="f-q"></b></span>
+      <span>Resampler <b id="f-rs"></b></span>
+      <span id="f-rate"></span>
+      <div class="spacer"></div>
+      <span id="f-ver"></span>
+    </div>
+
+    <div class="scrim" id="scrim"></div>
+    <div class="pop" id="pop">
+      <div class="pop-arrow"></div>
+      <h5>Settings</h5>
+      <div class="prow"><span class="k">Quality</span><div class="seg sm" id="s-quality"></div></div>
+      <div class="pnote" id="s-quality-note"></div>
+      <div class="prow"><span class="k">Engine</span><div class="seg sm" id="s-valve"></div><span class="pn">v0.1 only</span></div>
+      <div class="pnote">The legacy 12AX7 engine is here for the v0.1 test build only and goes away once the 6AS6 path is
+        complete. With it, Character and Filter are inactive and Bias sets the 12AX7 cathode resistor.</div>
+      <div class="prow"><span class="k">Window</span><div class="seg sm" id="s-zoom"></div></div>
+      <div class="prow"><span class="k">Meter</span><div class="seg sm" id="s-msrc"></div><span class="pn">display only</span></div>
+      <div class="prow"><span class="k">Resampler</span><span class="pv" id="s-rs"></span></div>
+      <div class="prow"><span class="k">Latency</span><span class="pv" id="s-lat"></span></div>
+      <div class="psep"></div>
+      <div class="plink" id="s-dev">Open dev view <span>same as DEV in the header</span></div>
+      <div class="plink" id="s-about">About &amp; licences <span>Gyre MIT · VST 3 SDK MIT · AudioUnitSDK Apache-2.0 · CHOC ISC</span></div>
+    </div>
+
+    <div class="about" id="about">
+      <div class="tbtn x" id="about-x">Close</div>
+      <h5>Gyre <span id="about-ver"></span></h5>
+      <div>Valve distortion, test build. Inspired by classic valve distortion units; not a copy of any product.
+        Nothing here is calibrated to a hardware unit.</div>
+      <h6>Gyre</h6>
+      <div>MIT licence. Copyright (c) 2026 Paul-Michael Sorhaindo.</div>
+      <h6>Steinberg VST 3 SDK</h6>
+      <div>This product includes the Steinberg VST 3 SDK, Copyright (c) 2026, Steinberg Media Technologies GmbH, licensed
+        under the MIT License. VST is a registered trademark of Steinberg Media Technologies GmbH.</div>
+      <h6>Apple AudioUnitSDK</h6>
+      <div>This product includes Apple's AudioUnitSDK, Copyright (C) 2023 Apple Inc., licensed under the Apache License,
+        Version 2.0.</div>
+      <h6>CHOC (Tracktion)</h6>
+      <div>The editor uses CHOC's WebView, under the ISC licence:</div>
+      <pre>Copyright (c) 2025 Tracktion Corporation
+
+Permission to use, copy, modify, and/or distribute this software for any purpose with or without fee is hereby
+granted, provided that the above copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN
+AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+PERFORMANCE OF THIS SOFTWARE.</pre>
+      <div style="margin-top:10px">Full texts: THIRD_PARTY_NOTICES.md in the source repository.</div>
+    </div>
+  </div>
+  <div class="cheek r"></div>
+</div>
+</div>
+<script src="gyre.js"></script>
+</body>
+</html>
