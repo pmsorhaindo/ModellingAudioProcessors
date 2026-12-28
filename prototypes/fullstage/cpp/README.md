@@ -526,7 +526,8 @@ Later stages stay 23 taps, Kaiser β stays 9, and the Python design selects the 
 `ResamplerT::prepare(os, fs_base)` requires an explicit rate. `fir_geometry(os, fs_base)` is the single pure
 geometry calculation for the resampler and plugin latency reporting; no runtime filter design occurs in a
 latency query. HQ / standard / eco report **117 / 116 / 113 base samples** at 44.1 kHz, **+44 samples
-(0.99773 ms)** versus 127 taps. Elsewhere the original 73 / 72 / 69 remain. The factors and eco pre-warp
+(0.99773 ms)** versus 127 taps. Since #214 the same 117 / 116 / 113 apply at every rate below 48 kHz (each runs the
+215-tap stage; below); at 48 kHz and above the original 73 / 72 / 69 remain. The factors and eco pre-warp
 stay 16 / 8 / 4 and 17.3 kHz.
 
 **Rates without their own design (#214).** Before #214 the match was exact, so every rate but 44,100 Hz ran the

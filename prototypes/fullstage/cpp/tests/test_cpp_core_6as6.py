@@ -614,3 +614,20 @@ def test_unlisted_rate_records():
             if fs < 47000:
                 assert min(before) < bar, (fs, tier, min(before))
             assert all(r["fir"] == "k140" and r["os"] == S.tier_os(tier, fs) for r in sel)
+
+
+@pytest.mark.parametrize("fs, tier, mode, bias", [(44101, "standard", "T", 0.35), (44101, "hq", "P1", 0.1),
+                                                  (46000, "standard", "P1", 0.1), (46000, "hq", "P1", 0.1)])
+def test_unlisted_rate_live(fs, tier, mode, bias):
+    """#214, live on the C++ core (PR #215 review): at host rates without their own design, the tightest points of the
+    committed record (8 V, 4k filter, 19,997 Hz) meet their tier's bar. The old rule read -78.65 / -78.63 dB (44,101 Hz)
+    and -32.54 / -32.52 dB (46,000 Hz) here (the 48 kHz stage's leak); each point must also read within the ratchet
+    (inaudible_6as6.TOLERANCE_DB, 1.5 dB) of the committed record."""
+    from cpp import inaudible_6as6 as I6, unlisted_rates as U
+    from dk6as6 import stage as S
+    U.EXE[("this", "6as6")] = _exe()
+    r = U.measure("6as6", "this", fs, tier, mode, bias, 8.0, "4k", 19997)
+    rec = next(x for x in U.committed() if U.pkey(x) == U.pkey(r))
+    bar = 0.0 if tier == "standard" else S.HQ_BAR_DB
+    assert r["nonconverged"] == 0 and r["out_of_law"] == 0 and r["fir"] == "k140", r
+    assert r["margin_db"] >= bar and r["margin_db"] >= rec["margin_db"] - I6.TOLERANCE_DB, (r["margin_db"], rec)

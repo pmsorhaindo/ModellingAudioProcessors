@@ -3302,9 +3302,14 @@ committed #113 sweep (their design is unchanged; the CI guards re-measure them o
 | 47,999 | Eco / Standard / HQ | −41.63 / **+13.00** / **+23.95** | Standard: −128.9 dBFS at 2,141 Hz (internal) | −41.63 / +13.00 / +23.95 | 127 / 130 / 131 (79 / 82 / 83) |
 | 48,000 | Eco / Standard / HQ | −41.62 / +12.95 / +23.95 | Standard: −128.9 dBFS at 2,157 Hz (internal) | = | 79 / 82 / 83 (1.65–1.73 ms) |
 
-Every unlisted rate in 44.1–48 kHz now meets each tier's bar (Standard ≥ 0, HQ ≥ 18.45 dB) on these tones, and Eco
-reads −40.06 to −41.63 dB, as at 44.1 / 48 kHz (−41.31 / −41.62; it has no absolute bar). Its worst products are internal again, as at the design
-rates; before, the resampler leaked at 44,101 and 46,000 Hz on every tier. 47,999 Hz was within its bars before
+The measured unlisted rates (44,101 / 46,000 / 47,999 Hz) now meet each tier's bar (Standard ≥ 0, HQ ≥ 18.45 dB) on
+these tones, the same tone-grid claim #113 makes at 44.1 / 48 kHz; other rates in 44.1–48 kHz rest on the rule's
+band-edge argument (and the k140 spec test), not on a measurement. The claim does not extend past the grid's top tone (19,997 Hz): between it and 20 kHz HQ reads under its bar
+at 44.1 kHz itself (+18.33 dB at 19,999 Hz, P1 0.1 mA, 8 V, 4k; +18.35 at 44,100.5 Hz and +18.50 at 44,101 Hz on the
+same design, PR #215 review), which is #113's grid and is tracked in #217. A live regression
+(`test_unlisted_rate_live`, CI) re-measures Standard and HQ at 44,101 and 46,000 Hz, where the old rule failed. Eco
+reads −40.06 to −41.63 dB, as at 44.1 / 48 kHz (−41.31 / −41.62; it has no absolute bar). Its worst products are
+internal again, as at the design rates; before, the resampler leaked at 44,101 and 46,000 Hz on every tier. 47,999 Hz was within its bars before
 (+13.00), and the 48 kHz stage misses fitting it by 1 Hz of band; it now runs the 44.1 kHz stage, at +48 samples
 (1.0 ms) of latency, by the rule rather than by a threshold. At 88.2–192 kHz the selected design is unchanged, so the
 spot check above stands (parity test: the same geometry). The 12AX7 path, on its C++ core (`test_core cli`, libm, the
@@ -3332,8 +3337,9 @@ at more latency and CPU; neither is done here.
 **CPU** (`cpp/bench_rates.cpp`, record `cpp/unlisted_rates_cpu.json`: the stereo stages Gyre runs, the fast law, vector
 lanes, 64-sample blocks, P1 0.45 mA / 12AX7 bias 1, bench_common's phrase at 2 / 1.4 V peak; thread CPU time / audio
 duration, % of one core, median of 9 round-robin passes; M1 MacBook Air, 1-minute load average 4.5 at the start and 1.2
-at the end, desktop apps open, not pinned): the longer first stage costs the 6AS6 +0.2–0.7 points at 44,101–47,999 Hz
-(44,101 Hz Standard 50.31 % against 50.06 % with the old stage; HQ 97.20 against 96.80; ≤ 1.7 % relative). The
+at the end, desktop apps open, not pinned; one run): the longer first stage costs the 6AS6 +0.25–0.66 points of one
+core at 44,101–47,999 Hz, 0.31–2.30 % relative; the largest is Eco at 46,000 Hz, 28.76 → 29.42 % (+0.66 points,
++2.30 %; PR #215 review). Standard reads 50.06 → 50.31 % at 44,101 Hz and HQ 96.80 → 97.20 %. The
 12AX7 at 44,101 Hz reads as at 44,100 Hz (Standard 12.99 % against 12.98 %), its first stage 215 taps against 127.
 
 ### The CI guard (`cpp/inaudible_6as6.py guard`, jobs `aliasing (6as6 C++ core, 48000 / 44100 Hz)`)
