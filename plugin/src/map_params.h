@@ -72,7 +72,8 @@ inline constexpr double kTBiasCapMa = 0.35;
  *   6AS6   #113 (Michael, 25 Dec 2026): target internal rates, Eco 8x, Standard 16x, HQ 32x at 44.1 / 48 kHz, halved
  *          per doubling of the host rate (88.2 / 96 kHz: 4x / 8x / 16x; 176.4 / 192 kHz: 2x / 4x / 8x), always with
  *          the k140 resampler (dk6as6::tier_os). Standard meets the inaudibility criterion for inputs below 20 kHz
- *          over the supported envelope, HQ meets it by >= 18.5 dB, and Eco is held only to its measured baseline
+ *          over the supported envelope, HQ meets it by >= 18.5 dB (read at one decimal, HQ_BAR_DB 18.45) on the
+ *          measured tone grid GRID_HZ up to 19,997 Hz (#217), and Eco is held only to its measured baseline
  *          (prototypes/fullstage/dk6as6/RESULTS.md, "Quality tiers (#113)").
  * The index of a saved state keeps its name: a pre-#113 6AS6 session on Eco ran Standard 8x and now runs Eco 8x (the
  * same factor); Standard and HQ run at twice their old factor.

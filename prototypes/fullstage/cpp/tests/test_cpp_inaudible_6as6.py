@@ -39,9 +39,10 @@ def test_the_settings_are_the_supported_envelope():
 
 
 @pytest.mark.parametrize("tier", ["standard", "hq"])
-def test_standard_and_hq_meet_their_bar_everywhere(tier):
+def test_standard_and_hq_meet_their_bar_on_the_tone_grid(tier):
     """Standard: every product under the criterion (margin >= 0); HQ: margin >= HQ_BAR_DB (the decision's 18.5 dB at its
-    one-decimal precision), on every point of the sweep at 44.1 and 48 kHz (inputs below 20 kHz)."""
+    one-decimal precision), on every point of the sweep at 44.1 and 48 kHz: the measured tone grid GRID_HZ, up to
+    19997 Hz. HQ's claim is stated on that grid only (#217: +18.33 dB at 19999 Hz at 44.1 kHz)."""
     sel = [r for r in MAIN if r["tier"] == tier]
     worst = min(sel, key=lambda r: r["margin_db"])
     assert worst["margin_db"] >= I.bar_db(tier), worst

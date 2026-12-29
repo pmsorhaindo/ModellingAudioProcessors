@@ -202,8 +202,8 @@ inline constexpr Quality HQ = OS16;
  *   Eco       8x at 44.1 / 48 kHz (352.8 / 384 kHz). Not held to the inaudibility criterion: a measured-baseline
  *             ratchet (1.5 dB) instead (cpp/inaudible_6as6.py).
  *   Standard  16x (705.6 / 768 kHz), k140: the inaudibility criterion (dk6as6/inaudible.py) for inputs below 20 kHz.
- *   HQ        32x (1411.2 / 1536 kHz), k140: the criterion with at least HQ_MARGIN_DB to spare; heavy CPU (a render
- *             tier).
+ *   HQ        32x (1411.2 / 1536 kHz), k140: the criterion with at least HQ_MARGIN_DB to spare (stage.HQ_BAR_DB) on
+ *             the measured tone grid GRID_HZ up to 19997 Hz (#217); heavy CPU (a render tier).
  * tier_os(t, fs) is the power of two nearest the target in log2 (fs * os within a factor sqrt 2 of it), in
  * [2, MAX_OS]: 88.2 / 96 kHz run 4x / 8x / 16x, 176.4 / 192 kHz 2x / 4x / 8x. 0 for a rate that is not finite and
  * positive. Measured at 44.1 and 48 kHz (and spot-checked at the higher rates, dk6as6/RESULTS.md, #113); at a host
@@ -212,7 +212,8 @@ enum class Tier : std::uint8_t { eco = 0, standard = 1, hq = 2 };
 inline constexpr int N_TIERS = 3;
 inline constexpr int TIER_OS_48K[N_TIERS] = {8, 16, 32};     // stage.TIER_OS
 inline constexpr double TIER_BASE_FS = 48000.0;
-// HQ's required criterion margin (#113, decision 4), held at its stated one-decimal precision (stage.HQ_BAR_DB)
+// HQ's required criterion margin (#113, decision 4), held at its stated one-decimal precision (stage.HQ_BAR_DB) on the
+// measured tone grid GRID_HZ up to 19997 Hz (#217: +18.33 dB at 19999 Hz at 44.1 kHz, outside the claim)
 inline constexpr double HQ_MARGIN_DB = 18.5;
 constexpr int tier_os(Tier t, double fs) {
     const int k = int(t);

@@ -268,7 +268,8 @@ jobs:
   # supported setting (P1 0.1-0.6 mA, T 0.1-0.35 mA, grid current on) x 2 / 8 V x post-filter off / 4k / 7k, each at
   # the tone with the smallest margin in the committed sweep (cpp/inaudible_6as6.json), full 1 s windows after the
   # 1.25 s settle. Bars (dk6as6/inaudible.py): Standard every product under the inaudibility criterion, HQ with
-  # >= 18.5 dB to spare, Eco only its baseline ratchet; every point within 1.5 dB of its committed margin
+  # >= 18.5 dB to spare (margin >= stage.HQ_BAR_DB, on the GRID_HZ tones up to 19,997 Hz, #217), Eco only its
+  # baseline ratchet; every point within 1.5 dB of its committed margin
   # (cpp/inaudible_6as6_baseline[_44100].json). The job name is unchanged (the ci gate and branch rules use it).
   # To update intentionally: python -m cpp.inaudible_6as6 guard --fs N --update-baseline --reason "..."
   aliasing-6as6-cpp:

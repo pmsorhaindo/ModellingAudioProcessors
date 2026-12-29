@@ -10,8 +10,11 @@ runs): Eco 8x, Standard 16x, HQ 32x at 44.1 / 48 kHz, halving per doubling of th
             Terhardt's threshold of hearing, 0 dBFS = the output peak, a 0 dBFS sine = 105 dB SPL), plus the ratchet.
   hq        the criterion with at least stage.HQ_MARGIN_DB (18.5 dB) to spare, at the one-decimal precision the
             decision states it in (margin >= stage.HQ_BAR_DB, 18.45 dB: its tightest point, which PR #146 reported as
-            +18.5, reads +18.46), plus the ratchet.
-The bars cover inputs below 20 kHz (inputs between 20 kHz and Nyquist are #147, tracked separately).
+            +18.5, reads +18.46), plus the ratchet. HQ's bar is stated on the measured tone grid GRID_HZ up to
+            19997 Hz: between that tone and 20 kHz it reads +18.33 dB at 19999 Hz at 44.1 kHz (#217; Michael,
+            29 Dec 2026: the claim stays on the grid and k140 stays as is).
+The bars cover inputs below 20 kHz as GRID_HZ samples them (inputs between 20 kHz and Nyquist are #147, tracked
+separately).
 
 Settings: the supported envelope with the default grid current (dk6as6.stage.SUPPORTED_MA since #113): P1 at 0.1 /
 0.25 / 0.45 / 0.6 mA and T at 0.1 / 0.25 / 0.35 mA (0.35 = the top of T's envelope, Michael's cap). P2 is experimental

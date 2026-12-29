@@ -60,7 +60,10 @@ HQ_MARGIN_DB = 18.5                                 # HQ's required criterion ma
 # The decision states it to one decimal, from PR #146's record of HQ's tightest point, which reads +18.46 dB (44.1 kHz,
 # P1 0.1 mA, 8 V, filter 4k, 19997 Hz: the k140 resampler's floor at 4106 Hz, the same at 16x). The guard holds HQ to
 # that figure at its stated precision: margin >= HQ_BAR_DB (dk6as6/RESULTS.md, "Quality tiers (#113)"). Michael
-# accepted this one-decimal reading on PR #213 (27 Dec 2026, Option 1), keeping 32x and k140.
+# accepted this one-decimal reading on PR #213 (27 Dec 2026, Option 1), keeping 32x and k140. The bar holds on the
+# measured tone grid (grid_bounds_inaudible.GRID_HZ, up to 19997 Hz), not between its top tone and 20 kHz: at 44.1 kHz
+# HQ reads +18.33 dB at 19999 Hz (#217). Michael (29 Dec 2026, #217) states the claim on GRID_HZ up to 19997 Hz and
+# keeps k140 as is.
 HQ_MARGIN_PRECISION_DB = 0.05
 HQ_BAR_DB = HQ_MARGIN_DB - HQ_MARGIN_PRECISION_DB
 
