@@ -3247,7 +3247,8 @@ Smallest margin per setting at 8 V (worst of both rates, every position and tone
   **Michael accepted that reading on PR #213 (27 Dec 2026, Option 1):** +18.46 dB satisfies "HQ passes by
   ≥ +18.5 dB" read at one decimal, and HQ keeps 32× with k140; no stronger 44.1 kHz first stage for this difference.
 - **HQ's claim is stated on the measured tone grid, `GRID_HZ` (`dk6as6.grid_bounds_inaudible`), up to 19,997 Hz.**
-  Between the grid's top tone and 20 kHz the bar does not hold at 44.1 kHz. #217 measured, on the C++ core
+  Above the grid's top tone there is a counterexample at 44.1 kHz, one tone at 19,999 Hz; the rest of 19,997 Hz to
+  20 kHz is not measured, and nothing is claimed there. #217 measured, on the C++ core
   (`test_core_6as6 cli`, libm, mono, k140, HQ 32×, 8 V, 4k, 1.25 s settle, 1 s window; Apple M1, 28 Dec 2026),
   P1 0.1 mA at +18.46 dB at 19,997 Hz and **+18.33 dB at 19,999 Hz** (the k140 resampler's floor at 4,102 Hz), 0.12 dB
   under the bar; 48 kHz reads +23.95 dB at both. **Michael decided on #217 (29 Dec 2026):** state the claim up to
