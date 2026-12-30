@@ -146,8 +146,10 @@ Shared controls (both paths):
       (strongly driven high notes can leave audible aliasing). Standard (the
       default) keeps every alias product inaudible for inputs below 20 kHz
       across the supported P1 and T settings (as measured: see below). HQ
-      meets the same target with about 18.5 dB to spare (at least 18.46 dB
-      measured), at heavy CPU: a mixdown / render setting.
+      meets the same target with about 18.5 dB to spare on the test tones up
+      to 19.997 kHz (at least 18.46 dB measured there; above them it is not
+      claimed: at 44.1 kHz, 19.999 kHz reads 18.33 dB, #217), at heavy CPU:
+      a mixdown / render setting.
       "Inaudible" is a stated, measured target, not a listening test: every
       alias product below -100 dBFS and at least 10 dB under the threshold
       of hearing, with a full-scale sine at 105 dB SPL (details in

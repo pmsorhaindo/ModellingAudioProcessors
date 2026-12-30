@@ -50,8 +50,9 @@ from .pentode import DUAL_CONTROL, HARDNESS, GRID_SHAPE, grid as grid_law
 QUALITY = {"hq": (16, None), "standard": (8, None)}   # (os, prewarp_hz): the pre-#113 record names (module docstring)
 # The offered tiers (#113, Michael's decision of 25 Dec 2026): target internal rates TIER_OS[tier] x TIER_BASE_FS, so
 # the factor halves as the host rate doubles. Eco is held to a measured-baseline ratchet, Standard to the inaudibility
-# criterion (dk6as6/inaudible.py) for inputs below 20 kHz, HQ to the criterion with HQ_MARGIN_DB to spare
-# (cpp/inaudible_6as6.py, dk6as6/RESULTS.md "Quality tiers (#113)"). cpp/dk6as6_core.h TIER_OS_48K / tier_os mirror it.
+# criterion (dk6as6/inaudible.py) for inputs below 20 kHz, HQ to the criterion with HQ_MARGIN_DB to spare on the
+# measured tone grid grid_bounds_inaudible.GRID_HZ up to 19997 Hz (#217) (cpp/inaudible_6as6.py, dk6as6/RESULTS.md
+# "Quality tiers (#113)"). cpp/dk6as6_core.h TIER_OS_48K / tier_os mirror it.
 TIERS = ("eco", "standard", "hq")
 TIER_OS = {"eco": 8, "standard": 16, "hq": 32}       # at 44.1 / 48 kHz
 TIER_BASE_FS = 48000.0
@@ -60,7 +61,10 @@ HQ_MARGIN_DB = 18.5                                 # HQ's required criterion ma
 # The decision states it to one decimal, from PR #146's record of HQ's tightest point, which reads +18.46 dB (44.1 kHz,
 # P1 0.1 mA, 8 V, filter 4k, 19997 Hz: the k140 resampler's floor at 4106 Hz, the same at 16x). The guard holds HQ to
 # that figure at its stated precision: margin >= HQ_BAR_DB (dk6as6/RESULTS.md, "Quality tiers (#113)"). Michael
-# accepted this one-decimal reading on PR #213 (27 Dec 2026, Option 1), keeping 32x and k140.
+# accepted this one-decimal reading on PR #213 (27 Dec 2026, Option 1), keeping 32x and k140. The bar is claimed on
+# the measured tone grid (grid_bounds_inaudible.GRID_HZ, up to 19997 Hz) only. Above it there is a measured
+# counterexample: at 44.1 kHz HQ reads +18.33 dB at 19999 Hz (#217); the rest of 19997 Hz-20 kHz is not measured.
+# Michael (29 Dec 2026, #217) states the claim on GRID_HZ up to 19997 Hz and keeps k140 as is.
 HQ_MARGIN_PRECISION_DB = 0.05
 HQ_BAR_DB = HQ_MARGIN_DB - HQ_MARGIN_PRECISION_DB
 
