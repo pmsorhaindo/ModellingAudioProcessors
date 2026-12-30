@@ -335,3 +335,28 @@ def test_tiers_are_target_internal_rates():
     assert "inline constexpr int TIER_OS_48K[N_TIERS] = {8, 16, 32};" in src
     assert "inline constexpr double HQ_MARGIN_DB = 18.5;" in src
     assert "if (m == Mode::T && hardness == HARDNESS) { lo = 0.1; hi = 0.35; return true; }" in src
+
+
+@pytest.mark.parametrize("fs", (44100, 44101, 45000, 46000, 47000, 47999, 48000, 48001, 50000, 88200, 96000, 176400,
+                                192000))
+def test_k140_meets_its_spec_at_every_rate_from_44100(fs):
+    """#214: at any host rate from 44.1 kHz, every stage of the k140 cascade that fir_design picks meets k140's own
+    derivation spec (>= 140 dB one-pass over the band its decimation folds onto 0-20 kHz, <= 0.005 dB ripple to
+    20 kHz; resampler_study.design_for). Before #214, 44,101-47,999 Hz ran the 48 kHz first stage: 43.0 dB at 44,101 Hz
+    and 81.1 dB at 46,000 Hz, the -74 dB criterion failure of issue #214."""
+    from dk.resample import halfband_spec as stage_spec
+    from dk6as6.stage import fir_design, K140
+    (n0, b0), (n1, b1) = fir_design("k140", fs)
+    for i, (n, b) in enumerate(((n0, b0), (n1, b1), (n1, b1))):
+        rip, stop = stage_spec(n, b, fs, i)
+        assert stop >= 140.0 and rip <= 0.005, (fs, i, n, stop, rip)
+    if 44100 < fs <= 47000:
+        assert stage_spec(*K140[48000.0][0], fs)[1] < 140.0         # the old rule's choice here
+
+
+def test_k140_below_44100_is_the_44100_design():
+    """#214's proposal for host rates below 44.1 kHz (no design rate fits; Michael may revisit): the 44.1 kHz design,
+    its band edges scaled to the rate (flat to 20 kHz fs / 44.1 kHz), without an aliasing claim."""
+    from dk6as6.stage import fir_design, K140
+    for fs in (22050, 32000, 40000, 44099):
+        assert fir_design("k140", fs) == K140[44100.0]

@@ -150,7 +150,9 @@ The core default remains libm. Gyre defaults to Fast. See [measurements](RESULTS
 The stage uses `dk_core.h`'s resampler. Its design is a parameter (`FirDesign`): `SHIPPED_FIR` is `dk/resample.py`'s
 (Kaiser β 9; first stage 127 taps, 215 at 44.1 kHz; later stages 23), the resampler of every committed Python result
 and of the 12AX7 core, whose vectors still pass bit for bit. `K140_FIR` is #113's recommendation (PR #129): β 14.47,
-123 / 219 first-stage taps (48 / 44.1 kHz), 47 later, re-derived from #113's rule by `test_k140_derivation`.
+123 / 219 first-stage taps (48 / 44.1 kHz), 47 later, re-derived from #113's rule by `test_k140_derivation`. Another
+host rate runs the first stage of its highest design rate at or below it (`first_fir_rate`, #214; `README.md`, "44.1 kHz
+FIR and aliasing policy").
 `dk/resample.py` gained the same `fir=` option as PR #129 (byte-identical hunk), so the exporter writes k140 vectors.
 An invalid or oversized design (not 4m + 3 taps, longer than the instance holds, or an overflowing delay) gives no
 geometry and `prepare()` returns `bad_argument` (`test_fir_design_rejected`).

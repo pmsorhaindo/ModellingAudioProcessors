@@ -123,18 +123,19 @@ inline constexpr int MAX_OS = 32;                       // fixed buffers: os = 2
 // The 12AX7 qualities above are unchanged; MAX_OS only sizes the fixed buffers and the resampler's stage storage.
 
 inline constexpr int FIR_FIRST_TAPS = 127, FIR_LATER_TAPS = 23;   // resample.FIR_FIRST / FIR_LATER, Kaiser beta 9
-inline constexpr int FIR_FIRST_44100_TAPS = 215;         // resample.FIR_FIRST_44100 (#96); other rates unchanged
+inline constexpr int FIR_FIRST_44100_TAPS = 215;         // resample.FIR_FIRST_44100 (#96)
 inline constexpr double FIR_BETA = 9.0;
 
-// Validated exceptions only. Unmeasured rates retain the historical geometry, without an aliasing claim.
+// The first stage's length per design rate (resample.FIRST_FIR_TAPS_BY_RATE): FIR_FIRST_TAPS was designed at 48 kHz,
+// FIR_FIRST_44100_TAPS at 44.1 kHz. A host rate runs the design first_fir_rate picks (#214).
 struct FirRate { double fs; int taps; };
-inline constexpr FirRate FIRST_FIR_BY_RATE[] = {{44100.0, FIR_FIRST_44100_TAPS}};
+inline constexpr FirRate FIRST_FIR_BY_RATE[] = {{44100.0, FIR_FIRST_44100_TAPS}, {48000.0, FIR_FIRST_TAPS}};
 template <std::size_t N> constexpr int max_first_fir_taps(const FirRate (&rates)[N], int fallback = FIR_FIRST_TAPS) {
     int taps = fallback;
     for (const auto& row : rates) if (row.taps > taps) taps = row.taps;
     return taps;
 }
-// Size the first filter from every registered geometry, including the unlisted-rate fallback.
+// Size the first filter from every registered geometry, including the no-rates fallback (FirDesign::first_taps).
 inline constexpr int FIR_MAX_TAPS = max_first_fir_taps(FIRST_FIR_BY_RATE);
 
 /* A half-band FIR cascade design (#104): Kaiser-window half-bands, stage 0 (next to the base rate) per host rate,
@@ -143,12 +144,12 @@ inline constexpr int FIR_MAX_TAPS = max_first_fir_taps(FIRST_FIR_BY_RATE);
  * dk6as6/resampler_study.py CANDIDATES["k140"]): Kaiser's beta for a 140 dB stopband, 0.1102 (140 - 8.7) = 14.47
  * (Oppenheim & Schafer 3rd ed. eq. 7.75), and per stage the shortest 4m + 3 length whose one-pass stopband over its
  * folding band is >= 140 dB with <= 0.005 dB passband ripple to 20 kHz: 123 taps (48 kHz) / 219 (44.1 kHz), later
- * stages 47. It was derived for 48 and 44.1 kHz only; other rates use the 48 kHz first stage, without a claim.
+ * stages 47. It was derived for 48 and 44.1 kHz; another host rate runs the first stage first_fir_rate picks (#214).
  * cpp/tests/test_cpp_core_6as6.py re-derives both lengths. */
 struct FirDesign {
-    int first_taps; double first_beta;      // stage 0 at a rate not listed in `rates`
+    int first_taps; double first_beta;      // stage 0 when `rates` is empty (test designs); else the rows decide
     int later_taps; double later_beta;      // stages 1, 2, ...
-    const FirRate* rates; int n_rates;      // stage-0 length per validated host rate
+    const FirRate* rates; int n_rates;      // stage-0 length per design rate
 };
 template <class T, std::size_t N> constexpr int count_of(const T (&)[N]) { return int(N); }
 inline constexpr FirDesign SHIPPED_FIR{FIR_FIRST_TAPS, FIR_BETA, FIR_LATER_TAPS, FIR_BETA, FIRST_FIR_BY_RATE,
@@ -158,10 +159,30 @@ inline constexpr FirRate K140_FIRST_BY_RATE[] = {{48000.0, 123}, {44100.0, 219}}
 inline constexpr FirDesign K140_FIR{123, K140_BETA, 47, K140_BETA, K140_FIRST_BY_RATE, count_of(K140_FIRST_BY_RATE)};
 inline constexpr int K140_FIRST_MAX_TAPS = max_first_fir_taps(K140_FIRST_BY_RATE, 123), K140_LATER_TAPS = 47;
 
+/* The row of d.rates whose first stage runs at host rate fs (#214; dk/resample.py first_stage_rate, the same rule):
+ * the highest design rate at or below fs, else (fs below every one, or not a number) the lowest; -1 for no rows. A
+ * half-band designed at rate r for 0-20 kHz has its band edges at fixed fractions of the rate, so at fs its passband
+ * ends at 20 kHz fs / r and its stopband starts at (r - 20 kHz) fs / r: both fit fs's own (20 kHz, fs - 20 kHz) exactly
+ * when fs >= r. The lower a design rate, the sharper its design, so the highest that fits is the shortest that fits.
+ * Below every design rate nothing fits; the lowest (the sharpest) runs with its edges scaled, without an aliasing
+ * claim. Before #214 the match was exact and every other rate ran the 48 kHz stage (aliasing at 44,101 Hz). */
+constexpr int first_fir_row(double fs, const FirDesign& d) {
+    if (!d.rates) return -1;
+    int at = -1, lowest = -1;
+    for (int i = 0; i < d.n_rates; ++i) {
+        const double r = d.rates[i].fs;
+        if (lowest < 0 || r < d.rates[lowest].fs) lowest = i;
+        if (r <= fs && (at < 0 || r > d.rates[at].fs)) at = i;
+    }
+    return at >= 0 ? at : lowest;
+}
+constexpr double first_fir_rate(double fs, const FirDesign& d) {   // 0 for no rows
+    const int i = first_fir_row(fs, d);
+    return i < 0 ? 0.0 : d.rates[i].fs;
+}
 constexpr int first_fir_taps(double fs, const FirDesign& d) {
-    if (d.rates)
-        for (int i = 0; i < d.n_rates; ++i) if (fs == d.rates[i].fs) return d.rates[i].taps;
-    return d.first_taps;
+    const int i = first_fir_row(fs, d);
+    return i < 0 ? d.first_taps : d.rates[i].taps;
 }
 // a half-band length the cascade can run: 4m + 3 (both end taps non-zero, dk/resample.py's _FirHB)
 constexpr bool halfband_taps_ok(int nt) { return nt >= 3 && nt % 4 == 3; }

@@ -821,6 +821,16 @@ int main() {
               "reported latency per rate: 83 at 48 kHz, 131 at 44.1 kHz, 82 at 96 kHz (6AS6 HQ), every stage <= it",
               fmt("12AX7 Eco pad at 48 kHz: %.0f samples", double(Engine::reported_latency_for(48000.0) -
                                                                    Engine::latency_for(mapvs::k12AX7, mapvs::kEco, 48000.0))));
+        // #214: a rate between 44.1 and 48 kHz runs the 44.1 kHz first stage (whose band edges fit it), not 48 kHz's,
+        // on both paths, so each stage's latency is 44.1 kHz's
+        bool same = true;
+        for (double fs : {44101.0, 46000.0, 47999.0})
+            for (int v = 0; v < mapvs::kNumValves; ++v)
+                for (int q = 0; q < mapvs::kNumQualities; ++q)
+                    same = same && Engine::latency_for(v, q, fs) == Engine::latency_for(v, q, 44100.0);
+        check(same && Engine::reported_latency_for(47999.0) == 131 && Engine::reported_latency_for(48001.0) == 83,
+              "#214: at 44,101 / 46,000 / 47,999 Hz every stage's latency is 44.1 kHz's (131 reported); 48,001 Hz is "
+              "48 kHz's (83)");
     }
 
     // 7. the 12AX7 Bias range ends; the T cap is the core's supported envelope

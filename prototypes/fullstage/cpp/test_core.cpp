@@ -1717,13 +1717,16 @@ static int cli(int argc, char** argv) {
 }
 
 int main(int argc, char** argv) {
-    if (argc > 1 && std::string(argv[1]) == "fir-geometry") {
+    if (argc > 1 && std::string(argv[1]) == "fir-geometry") {   // [shipped | k140]: the design (default shipped)
+        const bool k140 = argc > 2 && std::string(argv[2]) == "k140";
+        const FirDesign& des = k140 ? K140_FIR : SHIPPED_FIR;
         double fs; int os;
         while (std::scanf("%lf %d", &fs, &os) == 2) {
-            Resampler r;
-            if (!r.prepare(os, fs)) return 2;
-            std::printf("{\"first_taps\":%d,\"latency\":%d,\"pad\":%d,\"up_delay\":%d,\"macs\":%d}\n",
-                        first_fir_taps(fs), r.latency_samples(), r.pad(), r.up_delay_internal(), r.macs());
+            ResamplerT<double, K140_FIRST_MAX_TAPS, K140_LATER_TAPS> r;     // holds either design
+            if (!r.prepare(os, fs, des)) return 2;
+            std::printf("{\"first_rate\":%.17g,\"first_taps\":%d,\"latency\":%d,\"pad\":%d,\"up_delay\":%d,"
+                        "\"macs\":%d}\n", first_fir_rate(fs, des), first_fir_taps(fs, des), r.latency_samples(), r.pad(),
+                        r.up_delay_internal(), r.macs());
         }
         return 0;
     }

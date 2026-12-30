@@ -41,7 +41,7 @@ import warnings
 import numpy as np
 from scipy.optimize import brentq
 from dk.stage import Stage as _Stage12AX7, OperatingPointError, NonConvergenceWarning
-from dk.resample import Resampler
+from dk.resample import Resampler, first_stage_rate
 from dk.solver import MAX_IT, TOL_V, TOL_F
 from . import circuit
 from .solver import solve, solve_grid, solve_grid_restarts
@@ -87,9 +87,10 @@ def tier_quality(tier, fs):
 
 # #113's k140 half-band FIR design (dk6as6/resampler_study.py CANDIDATES["k140"], which derives it: Kaiser's beta for a
 # 140 dB stopband, 0.1102 (140 - 8.7) = 14.47, and per stage the shortest 4m + 3 length with >= 140 dB over its
-# folding band and <= 0.005 dB ripple): ((first-stage taps, beta), (later taps, beta)) per host rate. Derived for 48 and
-# 44.1 kHz only; another rate uses the 48 kHz design, as the C++ core (dk_core.h K140_FIR) does, without a claim.
-# test_dk6as6_stage.py checks it against resampler_study.CANDIDATES and cpp/dk_core.h.
+# folding band and <= 0.005 dB ripple): ((first-stage taps, beta), (later taps, beta)) per design rate. Derived for 48
+# and 44.1 kHz; another host rate runs the design of dk.resample.first_stage_rate (#214: the highest design rate at or
+# below it, whose band edges fit; below 44.1 kHz the 44.1 kHz design, without a claim), as the C++ core (dk_core.h
+# K140_FIR, first_fir_rate) does. test_dk6as6_stage.py checks it against resampler_study.CANDIDATES and cpp/dk_core.h.
 K140 = {48000.0: ((123, 14.47), (47, 14.47)), 44100.0: ((219, 14.47), (47, 14.47))}
 FIRS = ("k140", "shipped")
 FIR = "k140"                       # the default design
@@ -99,7 +100,7 @@ def fir_design(fir, fs):
     """dk.resample's fir= argument for a design name: the k140 table at fs, or None (the shipped FIR)."""
     if fir not in FIRS:
         raise ValueError(f"fir must be one of {FIRS}, got {fir!r}")
-    return K140.get(float(fs), K140[48000.0]) if fir == "k140" else None
+    return K140[first_stage_rate(float(fs), K140)] if fir == "k140" else None
 BIAS_MA = 0.45                     # default target cathode current, mA (S6's default; #102)
 BIAS_RANGE_MA = (0.6, 0.1)         # target Ik at the knob's two ends, mA (#110; knob_bias)
 KNOB = (1.0, 11.0)                 # the panel's Bias scale (SOS 2003: "calibrated from one to 11")

@@ -109,17 +109,18 @@ Testing is in Ableton Live only; other hosts are out of scope for now (#182, clo
   decision ([#113][i113]; Michael settled it on 25 Dec 2026, and the quality tiers, the 0.35 mA T cap and the tier
   guard implement it).
 - **Open v0.1 pull requests** (drafts, not merged): the v0.1 WebView editor, [PR #149][p149] (#105).
-- **Aliasing.** On the 6AS6 path, at 44.1 and 48 kHz (88.2–192 kHz spot-checked; no claim at other rates, #214),
-  Standard (the default) meets #113's inaudibility criterion over the supported envelope for inputs below 20 kHz, HQ
-  meets it with ≥ +18.46 dB to spare on #113's tone grid (`GRID_HZ`, 29 tones from 1,037 to 19,997 Hz), and Eco does
-  not (it is held to a measured-baseline ratchet); `prototypes/fullstage/dk6as6/RESULTS.md`, "Quality tiers (#113)".
+- **Aliasing.** On the 6AS6 path, at 44.1 and 48 kHz (88.2–192 kHz spot-checked; unlisted rates from 44.1 to 48 kHz
+  measured; no claim below 44.1 kHz, #214), Standard (the default) meets #113's inaudibility criterion over the
+  supported envelope for inputs below 20 kHz, HQ meets it with ≥ +18.46 dB to spare on #113's tone grid (`GRID_HZ`,
+  29 tones from 1,037 to 19,997 Hz), and Eco does not (it is held to a measured-baseline ratchet);
+  `prototypes/fullstage/dk6as6/RESULTS.md`, "Quality tiers (#113)".
   Above the grid's top tone HQ is not claimed: at 44.1 kHz, 19,999 Hz reads +18.33 dB (#217). Inputs between 20 kHz
   and Nyquist image into the audio band on both stages (#147).
-- **Sample rates still untested:** the 6AS6 stage against ngspice at any rate but 48 kHz, apart from the T-mode
-  checks at 44.1 kHz above, and its aliasing at any rate but 44.1 and 48 kHz; rates other than the six listed above
-  (the 12AX7 core's `prepare()` accepts any positive rate; the 6AS6 core's refuses host rates below about 1 kHz,
-  where every tier is clamped to 32× and the plugin runs the 12AX7 path instead, `plugin/README.md`); and a live change of the host rate.
-  The plugin's nulls ran at 44.1, 48 and 96 kHz.
+- **Sample rates still untested:** the 6AS6 stage against ngspice at any rate but 48 kHz, apart from the T-mode checks
+  at 44.1 kHz above, and its aliasing at any rate but 44.1 and 48 kHz (and #214's 44,101 / 46,000 / 47,999 Hz); rates
+  other than the six listed above (the 12AX7 core's `prepare()` accepts any positive rate; the 6AS6 core's refuses host
+  rates below about 1 kHz, where every tier is clamped to 32× and the plugin runs the 12AX7 path instead,
+  `plugin/README.md`); and a live change of the host rate. The plugin's nulls ran at 44.1, 48 and 96 kHz.
 - A working name, after which the IDs change (#75).
 - P2 has no real-valve measurement behind it (#178).
 - Octatrack effect-slot port: a cut-down table model (#23, open PR #92) and a DSP56300 cycle count (#24). Nothing has
