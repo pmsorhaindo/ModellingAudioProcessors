@@ -51,6 +51,7 @@ EXPECTED = [
     "aliasing (6as6 C++ core, 48000 Hz)",
     "aliasing (6as6 C++ core, 44100 Hz)",
     "ruff",
+    "release publish test",
 ]
 
 
