@@ -5,8 +5,9 @@
 #   plugin/release/test_publish.sh
 #
 # Checks that the draft is created only when the tag is right and no release exists, that both uploads precede the
-# publish request, and that a moved or deleted tag (before the draft or during the upload), a failed upload, an
-# existing release or a bad checksum prevents publication and leaves no draft behind.
+# publish request, that both requests pin target_commitish to the built commit, and that a moved or deleted tag (before
+# the draft or during the upload), a failed upload, an existing release or a bad checksum prevents publication, deletes
+# nothing, and names any draft it leaves.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
@@ -80,12 +81,16 @@ run() {
         [[ $patch == $(wc -l <<< "$calls" | tr -d ' ') ]] || problems+=("the publish request must be the last call")
         grep -q -- '-F draft=true -F prerelease=true' <<< "$calls" || problems+=("not created as a pre-release draft")
         grep -q -- '-F draft=false -F prerelease=true' <<< "$calls" || problems+=("not published as a pre-release")
-        [[ $delete == 0 ]] || problems+=("deleted a release")
+        [[ $(grep -E -- '-X (POST repos/|PATCH)' <<< "$calls" | grep -c -- "target_commitish=$SHA ") == 2 ]] ||
+            problems+=("create and publish must both pin target_commitish to the built commit")
     else
         [[ $status != 0 ]] || problems+=("exit 0")
         [[ -z "$patch" ]] || problems+=("sent a publish request")
-        [[ $delete == "$create" ]] || problems+=("a draft was left behind ($create created, $delete deleted)")
+        if [[ $create != 0 ]] && ! grep -q "release 42 (v0.1.0) was left as it is" "$FAKE_DIR/out"; then
+            problems+=("the log does not name the draft it left")
+        fi
     fi
+    [[ $delete == 0 ]] || problems+=("deleted a release")
     if (( ${#problems[@]} )); then
         failures=$((failures + 1))
         printf 'FAIL %s: %s\n' "$label" "$(IFS=';'; echo "${problems[*]}")"

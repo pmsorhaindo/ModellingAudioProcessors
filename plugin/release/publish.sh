@@ -10,9 +10,11 @@
 #   3. create a draft with prerelease set, and upload the zip and the .sha256 to it;
 #   4. check both assets are on the draft, and resolve the tag again (it must still be GITHUB_SHA);
 #   5. publish the draft as a pre-release.
-# Any failure in steps 3-4 deletes the draft (never public), so the run can simply be re-run. If that delete fails, the
-# log names the draft: delete it under Releases, then re-run. The tag is resolved again right before step 5; a move in
-# the one API round trip between that check and the publish request is not caught.
+# Both requests pin target_commitish to GITHUB_SHA: if the tag vanished between the last check and the publish request,
+# GitHub would otherwise recreate it from the default branch; pinned, it can only come back at the built commit.
+# Nothing is ever deleted. A failure after step 3 leaves the release in place and logs its id: a draft is not public,
+# and someone may have published it by hand meanwhile. To recover, inspect it under Releases, delete it if it is still
+# a draft, then re-run (step 2 refuses while it exists).
 set -euo pipefail
 
 fail() {
@@ -45,20 +47,18 @@ if grep -Fxq -- "$TAG" <<< "$tags"; then
 fi
 
 release=$(gh api -X POST "repos/$GH_REPO/releases" \
-    -f tag_name="$TAG" -f name="Gyre $TAG (pre-release)" -F body=@"$dist/release-notes.md" \
-    -F draft=true -F prerelease=true --jq .id)
+    -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" -f name="Gyre $TAG (pre-release)" \
+    -F body=@"$dist/release-notes.md" -F draft=true -F prerelease=true --jq .id)
 [[ "$release" =~ ^[0-9]+$ ]] || fail "unexpected release id: $release"
-publishing=0
-discard_draft() {
+report_release() {
     local status=$?
-    # Not once the publish request is sent: a failed response does not prove the release stayed a draft.
-    if [[ $status != 0 && $publishing == 0 ]]; then
-        gh api -X DELETE "repos/$GH_REPO/releases/$release" ||
-            printf '::error::could not delete draft release %s; delete it under Releases, then re-run\n' "$release" >&2
+    if [[ $status != 0 ]]; then
+        printf '::error::release %s (%s) was left as it is: inspect it under Releases, delete it if it is still a draft, then re-run\n' \
+            "$release" "$TAG" >&2
     fi
     exit "$status"
 }
-trap discard_draft EXIT
+trap report_release EXIT
 
 for file in "${assets[@]}"; do
     case $file in *.zip) type=application/zip ;; *) type=text/plain ;; esac
@@ -69,7 +69,5 @@ uploaded=$(gh api "repos/$GH_REPO/releases/$release/assets" --jq '.[].name' | LC
 [[ "$uploaded" == "$(printf '%s\n' "${assets[@]}" | LC_ALL=C sort)" ]] || fail "the draft's assets are: $uploaded"
 check_tag
 
-publishing=1
-gh api -X PATCH "repos/$GH_REPO/releases/$release" -F draft=false -F prerelease=true \
-    --jq '"published \(.html_url) (prerelease: \(.prerelease), assets: \(.assets | length))"' ||
-    fail "the publish request for draft release $release failed; check it under Releases before re-running"
+gh api -X PATCH "repos/$GH_REPO/releases/$release" -f target_commitish="$GITHUB_SHA" -F draft=false -F prerelease=true \
+    --jq '"published \(.html_url) (prerelease: \(.prerelease), assets: \(.assets | length))"'

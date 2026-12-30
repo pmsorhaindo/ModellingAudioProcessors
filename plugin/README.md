@@ -65,8 +65,9 @@ plugin/tests/run_checks.sh plugin/build --au     # + installs the AU to ~/Librar
   `v` + `MAP_VERSION_STRING`, optionally with a `-suffix`), packages the zip with `release/package.sh` (both bundles,
   the user manual, `release/INSTALL.txt`, the licences) and publishes it with its `.sha256` file as a GitHub
   pre-release with `release/publish.sh`, with `release/release-notes.md` as the notes. It publishes nothing if a
-  release for the tag already exists or the tag stops pointing at the built commit. A failed publish deletes its
-  draft, so the run can be re-run (if that delete fails, the log names the draft to delete by hand).
+  release for the tag already exists or the tag stops pointing at the built commit. Both requests pin the release to
+  the built commit. A failed publish deletes nothing and logs the release it left: delete it under Releases if it is
+  still a draft, then re-run.
   `release/test_publish.sh` tests that sequence offline against a stub `gh` (CI job `release publish test`). A
   manual dispatch is a dry run: the same files as a seven-day Actions artifact, and no release.
 - Output: `plugin/build/VST3/Release/Gyre.vst3` and `plugin/build/AU/Gyre.component`. The build is universal

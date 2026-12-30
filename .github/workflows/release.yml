@@ -91,7 +91,8 @@ jobs:
       # A draft first, the assets uploaded to it, then published as a pre-release, so it is never public without its
       # files. Fails, publishing nothing, if a release for the tag exists (draft or published) or the tag no longer
       # points at the built commit (checked before the draft and again right before publishing). A failed run deletes
-      # its draft, so it can be re-run; publish.sh documents each step, and test_publish.sh tests them offline.
+      # nothing and logs the draft it left (delete it under Releases, then re-run); publish.sh documents each step, and
+      # test_publish.sh tests them offline.
       - name: Create the pre-release
         env:
           GH_TOKEN: ${{ github.token }}
