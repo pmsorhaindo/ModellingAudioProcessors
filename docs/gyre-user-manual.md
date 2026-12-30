@@ -15,7 +15,9 @@ Gyre is a macOS Audio Unit (AU v2) and VST® 3 valve saturator plugin, **inspire
 
 Quit your DAW before installing.
 
-- **From a pre-release archive:** Extract `Gyre.vst3.tar.gz` and `Gyre.component.tar.gz` (for example with `tar -xzf`
+- **From a GitHub pre-release:** Download the `.zip` and its `.sha256` file and follow `INSTALL.txt` in the zip
+  (checksum, install folders, and macOS Gatekeeper for these ad-hoc signed, non-notarised builds).
+- **From a CI test-build archive:** Extract `Gyre.vst3.tar.gz` and `Gyre.component.tar.gz` (for example with `tar -xzf`
   or Archive Utility so bundle executable permissions are preserved), then either:
   - run the installer from a repository checkout:
     ```bash

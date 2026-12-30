@@ -134,8 +134,10 @@ Testing is in Ableton Live only; other hosts are out of scope for now (#182, clo
   PRs to save macOS minutes (#99). Open PRs as drafts while iterating; mark a PR ready for review to run the macOS
   jobs.
 
-Nothing is signed with a developer identity, notarised, published or released; the builds carry ad-hoc signatures
-only (`plugin/README.md`).
+Nothing is signed with a developer identity or notarised; the builds carry ad-hoc signatures only
+(`plugin/README.md`). The only publishing path is `.github/workflows/release.yml` (#141): pushing a `v*` tag builds and
+checks both bundles as the plugin CI job does and publishes the zip and its SHA-256 file as a GitHub pre-release. A
+manual dispatch of it is a dry run that keeps the files as a seven-day Actions artifact.
 
 [m1]: https://github.com/pmsorhaindo/ModellingAudioProcessors/milestone/1
 [i105]: https://github.com/pmsorhaindo/ModellingAudioProcessors/issues/105

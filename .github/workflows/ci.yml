@@ -137,6 +137,10 @@ jobs:
       - uses: actions/checkout@v4
       # Build, ad-hoc sign and strictly verify, then the checks; release.yml runs the same action (#141).
       - uses: ./.github/actions/plugin-build-check
+      # The release zip from the bundles just checked (#141), so a packaging fault shows here before a tag is pushed.
+      # Not uploaded: the release workflow publishes it, and manual runs upload the archives below.
+      - name: Package check (release zip, not uploaded)
+        run: plugin/release/package.sh plugin/build "$RUNNER_TEMP/release-check" Gyre-ci-check
       # Archive first so GitHub's artifact ZIP preserves the bundle executables' modes inside the tarball.
       # Manual runs make the validated test builds available for seven days.
       - name: Archive validated bundles with licenses and manual

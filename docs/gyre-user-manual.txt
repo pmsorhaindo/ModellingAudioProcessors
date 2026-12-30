@@ -17,7 +17,11 @@ QUICK START
 1. Install (macOS)
    Quit your DAW before installing.
 
-   From a pre-release archive: extract Gyre.vst3.tar.gz and
+   From a GitHub pre-release: download the .zip and its .sha256 file and
+   follow INSTALL.txt in the zip (checksum, install folders, and macOS
+   Gatekeeper for these ad-hoc signed, non-notarised builds).
+
+   From a CI test-build archive: extract Gyre.vst3.tar.gz and
    Gyre.component.tar.gz (for example with "tar -xzf" or Archive Utility so
    bundle executable permissions are preserved), then either:
      - run the installer from a repository checkout:
