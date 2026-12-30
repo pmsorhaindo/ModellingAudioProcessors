@@ -12,8 +12,8 @@ feedback, not a finished product.
 - `@NAME@.zip.sha256`: its SHA-256 checksum.
 
 Both plugins passed the project's CI checks before upload: the Audio Unit validator (`auval`), the VST 3 SDK's
-validator, pluginval at strictness 10, the null and level tests through both formats, and
-`codesign --verify --deep --strict`.
+validator, pluginval at strictness 10, the null tests through both formats, the reference-level test through the
+VST 3, and `codesign --verify --deep --strict`.
 
 ## Install
 

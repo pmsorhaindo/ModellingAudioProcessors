@@ -43,7 +43,7 @@ these, so a renamed plugin looks like a new plugin to them, and old sessions wil
 | `tests/presets_test.mm` | #144: the preset table's rules (Init = the defaults, T cap, P2 only when marked experimental), then each preset through the built plugins: the VST 3 program list and program change (processor state and controller, Quality / Maths / Bypass untouched, no allocation / lock / syscall in `process()`, same-block ordering, NaN), the AU factory presets and PresentPreset (values, listener notifications, refused numbers, scheduled events), and both formats' state round trip through a new instance (VST 3: the program it was saved on, not re-applied; v2 and odd indices) |
 | `tests/run_checks.sh` | runs the tests, the Steinberg validator, auval with `--au`, and strictness-10 pluginval when `PLUGINVAL` points to the external executable |
 | `install.sh` | installs both macOS bundles for a local smoke test |
-| `release/` | the pre-release zip (`package.sh`, also run by the plugin CI job as a check), its `INSTALL.txt` and the release notes (#141) |
+| `release/` | the pre-release zip (`package.sh`, also run by the plugin CI job as a check), its `INSTALL.txt`, the release notes, and the publish step (`publish.sh`, tested offline by `test_publish.sh`) (#141) |
 
 ## Build and check (macOS)
 
@@ -64,7 +64,10 @@ plugin/tests/run_checks.sh plugin/build --au     # + installs the AU to ~/Librar
 - Releases (#141): `.github/workflows/release.yml` runs the same action on a pushed `v*` tag (which must be
   `v` + `MAP_VERSION_STRING`, optionally with a `-suffix`), packages the zip with `release/package.sh` (both bundles,
   the user manual, `release/INSTALL.txt`, the licences) and publishes it with its `.sha256` file as a GitHub
-  pre-release, with `release/release-notes.md` as the notes. It fails if a release for the tag already exists. A
+  pre-release with `release/publish.sh`, with `release/release-notes.md` as the notes. It publishes nothing if a
+  release for the tag already exists or the tag stops pointing at the built commit. A failed publish deletes its
+  draft, so the run can be re-run (if that delete fails, the log names the draft to delete by hand).
+  `release/test_publish.sh` tests that sequence offline against a stub `gh` (CI job `release publish test`). A
   manual dispatch is a dry run: the same files as a seven-day Actions artifact, and no release.
 - Output: `plugin/build/VST3/Release/Gyre.vst3` and `plugin/build/AU/Gyre.component`. The build is universal
   (`arm64;x86_64`) with a macOS 11.0 deployment target (AudioUnitSDK's minimum). Use

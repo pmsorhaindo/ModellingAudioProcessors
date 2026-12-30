@@ -79,38 +79,23 @@ jobs:
     permissions:
       contents: write
     steps:
+      # Only for plugin/release/publish.sh, at the tagged commit; nothing is built here.
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: plugin/release
       - uses: actions/download-artifact@v4
         with:
           name: gyre-release
           path: dist
-      # A draft first, the assets uploaded to it, then published as a pre-release, so it is never public without
-      # its files. An existing release on the tag (draft or published) fails the job; nothing is overwritten.
+      # A draft first, the assets uploaded to it, then published as a pre-release, so it is never public without its
+      # files. Fails, publishing nothing, if a release for the tag exists (draft or published) or the tag no longer
+      # points at the built commit (checked before the draft and again right before publishing). A failed run deletes
+      # its draft, so it can be re-run; publish.sh documents each step, and test_publish.sh tests them offline.
       - name: Create the pre-release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
           NAME: ${{ needs.build.outputs.name }}
-        run: |
-          [[ "$TAG" =~ ^v[0-9A-Za-z._-]+$ && "$NAME" == "Gyre-$TAG-macOS" ]] ||
-            { echo "::error::unexpected tag or package name"; exit 1; }
-          (cd dist && shasum -a 256 -c "$NAME.zip.sha256")
-          # the tag must still point at the commit that was built
-          tagged=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)
-          [[ "$tagged" == "$GITHUB_SHA" ]] || { echo "::error::$TAG now points at $tagged, not $GITHUB_SHA"; exit 1; }
-          # every release's tag, drafts included (not a pipe into grep -q: an early exit there could mask a match)
-          tags=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[].tag_name')
-          if grep -Fxq -- "$TAG" <<< "$tags"; then
-            echo "::error::a release for $TAG already exists; not overwriting it"
-            exit 1
-          fi
-          release=$(gh api -X POST "repos/$GH_REPO/releases" \
-            -f tag_name="$TAG" -f name="Gyre $TAG (pre-release)" -F body=@dist/release-notes.md \
-            -F draft=true -F prerelease=true --jq .id)
-          for file in "$NAME.zip" "$NAME.zip.sha256"; do
-            case $file in *.zip) type=application/zip ;; *) type=text/plain ;; esac
-            gh api -X POST "https://uploads.github.com/repos/$GH_REPO/releases/$release/assets?name=$file" \
-              -H "Content-Type: $type" --input "dist/$file" --jq .name
-          done
-          gh api -X PATCH "repos/$GH_REPO/releases/$release" -F draft=false -F prerelease=true \
-            --jq '"published \(.html_url) (prerelease: \(.prerelease), assets: \(.assets | length))"'
+        run: plugin/release/publish.sh dist

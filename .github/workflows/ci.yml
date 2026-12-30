@@ -307,6 +307,17 @@ jobs:
       - name: Ruff (pyflakes + pycodestyle, settings from ruff.toml)
         run: ruff check --output-format github prototypes
 
+  # The pre-release publish step (#141) offline: plugin/release/publish.sh against a stub gh (draft, both uploads, then
+  # publish; a moved or deleted tag, a failed upload or an existing release publishes nothing and leaves no draft).
+  release-publish-test:
+    name: release publish test
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: publish.sh scenarios
+        run: plugin/release/test_publish.sh
+
   # Merge gate (#113 review). One stable check name for main's branch protection: .github/scripts/ci_gate.py reads every
   # job of this run from the API and fails unless each expected job (its list, by name, every matrix leg) is present and
   # passed (the fullstage macOS matrix may be skipped on drafts and main, and the plugin job on drafts), and no
@@ -318,7 +329,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    needs: [test, test-macos, plugin-macos, aliasing, aliasing-6as6, aliasing-6as6-cpp, lint]
+    needs: [test, test-macos, plugin-macos, aliasing, aliasing-6as6, aliasing-6as6-cpp, lint, release-publish-test]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
