@@ -8,7 +8,10 @@ latest attempt started before the PR was closed:
      longer links to a closed PR) it lists none and its head repository and branch are the PR's; a run that lists
      only other PRs is left alone;
   3. its latest attempt started before the PR's `closed_at`, so a PR closed and quickly reopened keeps the runs the
-     reopen started even if this job runs after them.
+     reopen started even if this job runs after them;
+  4. no other open PR has the same head (repository and branch), for example one into another base branch. A run
+     records only its head, and GitHub links a run to every open PR with that head, not to the PR that started it,
+     so with a shared head neither rule 2 test tells the PRs' runs apart: nothing is cancelled (PR #195 review).
 
 Env: GITHUB_REPOSITORY, GITHUB_TOKEN (actions: write), GITHUB_EVENT_PATH, GITHUB_RUN_ID.
   python .github/scripts/cancel_closed_pr.py                    cancel (in CI)
@@ -30,8 +33,11 @@ def when(s):
     return datetime.fromisoformat(s.replace("Z", "+00:00"))
 
 
-def to_cancel(runs, pr, own_run_id=None):
-    """runs: workflow runs from the API; pr: the event's pull_request. Returns the runs to cancel, oldest first."""
+def to_cancel(runs, pr, own_run_id=None, shared_head=()):
+    """runs: workflow runs from the API; pr: the event's pull_request; shared_head: the numbers of the other open PRs
+    with the PR's head. Returns the runs to cancel, oldest first."""
+    if shared_head:
+        return []
     head_repo = (pr["head"].get("repo") or {}).get("full_name")
     closed = when(pr["closed_at"])
     picked = {}
@@ -58,6 +64,15 @@ def api(method, path, token):
     with urllib.request.urlopen(req, timeout=30) as resp:
         body = resp.read()
     return json.loads(body) if body else None
+
+
+def open_prs_with_head(repo, pr, token):
+    """The numbers of the other open PRs whose head is the PR's (repository owner and branch)."""
+    owner = ((pr["head"].get("repo") or {}).get("owner") or pr["head"].get("user") or {}).get("login")
+    if not owner:
+        return []
+    q = urllib.parse.urlencode(dict(state="open", head=f"{owner}:{pr['head']['ref']}", per_page=100))
+    return [p["number"] for p in api("GET", f"/repos/{repo}/pulls?{q}", token) if p["number"] != pr["number"]]
 
 
 def unfinished_runs(repo, branch, token):
@@ -107,9 +122,18 @@ def self_test():
          [run(1, pull_requests=[], head_repository=None)], []),
         ("a run listed under two statuses is cancelled once", pr, [run(1), run(1)], [1]),
     ]
+    # Another open PR (8) has the same head, e.g. the same branch into another base: no run can be told apart.
+    shared = [
+        ("shared head: unlinked runs of both PRs are left", pr,
+         [run(1, pull_requests=[]), run(2, pull_requests=[], created_at="2026-12-24T23:21:00Z")], []),
+        ("shared head: a run linked to both PRs is left", pr,
+         [run(1, pull_requests=[dict(number=7), dict(number=8)])], []),
+        ("shared head: a run linked to this PR only is left", pr, [run(1)], []),
+    ]
+    cases = [c + ((),) for c in cases] + [c + ((8,),) for c in shared]
     fails = []
-    for name, p, runs, want in cases:
-        got = [r["id"] for r in to_cancel(runs, p, own_run_id=99)]
+    for name, p, runs, want, others in cases:
+        got = [r["id"] for r in to_cancel(runs, p, own_run_id=99, shared_head=others)]
         if got != want:
             fails.append((name, got, want))
     for name, got, want in fails:
@@ -132,6 +156,11 @@ def main(argv):
             pr = json.load(f)["pull_request"]
     if not pr.get("closed_at"):
         sys.exit(f"cancel closed PR: #{pr['number']} is not closed")
+    shared = open_prs_with_head(repo, pr, token)
+    if shared:
+        print(f"#{pr['number']}: open PR(s) {', '.join(f'#{n}' for n in shared)} have the same head; their runs cannot"
+              " be told apart from this PR's, so nothing is cancelled")
+        return 0
     runs = to_cancel(unfinished_runs(repo, pr["head"]["ref"], token), pr, os.environ.get("GITHUB_RUN_ID"))
     print(f"#{pr['number']} closed at {pr['closed_at']}: {len(runs)} unfinished run(s) started before it")
     for r in runs:
