@@ -662,6 +662,15 @@ WebEditor::WebEditor(Callbacks cb, int w, int h, const char* format) : impl_(std
         if (arg_int(a, 0, 0, kLastId, id)) sp->g_end(id);
         return {};
     });
+    // a factory preset (#144, map_presets.h): the format's own preset mechanism, after any open gesture ends
+    s.web->bind("gyre_preset", [sp](const choc::value::ValueView& a) -> choc::value::Value {
+        int i = 0;
+        if (!arg_int(a, 0, 0, kNumPresets - 1, i)) return {};
+        if (sp->open_id >= 0) sp->g_end(sp->open_id);
+        GYRE_LOG("preset %d", i);
+        if (sp->cb.select_preset) sp->cb.select_preset(i);
+        return {};
+    });
     s.web->bind("gyre_ready", [sp](const choc::value::ValueView&) -> choc::value::Value {
         if (sp->open_id >= 0) sp->g_end(sp->open_id);   // a reloaded page cannot end what the old one began
         if (sp->cb.get_norm)

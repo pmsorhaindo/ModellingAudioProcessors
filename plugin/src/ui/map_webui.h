@@ -14,6 +14,9 @@
  *                                                              Callbacks (VST 3 begin/perform/endEdit,
  *                                                              AU AUParameterSet + gesture events)
  *   gyre_ready()                                               page loaded: resend every parameter and the meters
+ *   gyre_preset(i)                                             select factory preset i (map_presets.h, #144) through
+ *                                                              Callbacks::select_preset (VST 3 program change, AU
+ *                                                              PresentPreset); an open gesture is ended first
  *   gyre_textFocus(bool)                                       a text input took or lost focus (key-focus policy)
  *   gyre_focusMode(int)                                        pick the key-focus mitigation level (dev view)
  *   gyre_resize(w, h)                                          the page asks for a new editor size
@@ -74,6 +77,9 @@ struct Callbacks {                  // all called on the main thread
     std::function<void(int id, double norm)> perform_edit;
     std::function<void(int id)> end_edit;
     std::function<double(int id)> get_norm;         // current normalized value, for gyre_ready()
+    // select factory preset i (0 .. kNumPresets - 1; map_presets.h): VST 3 a program change, AU kAudioUnitProperty_
+    // PresentPreset. The new values reach the page like any host change.
+    std::function<void(int i)> select_preset;
     // the page asks for a new size (logical points); return true if the host accepted it. The host then calls
     // set_size() (VST 3 onSize) or the view frame changes (AU).
     std::function<bool(int w, int h)> request_resize;

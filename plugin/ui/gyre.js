@@ -3,8 +3,8 @@
  * The plugin injects, before this runs:
  *   window.gyreTable       the parameter table, built from map_params.h (map_ui_params.h): ids, ranges, lists, defaults
  *   window.gyreHostFormat  "VST3" or "AU"
- *   gyre_begin / gyre_set / gyre_end / gyre_ready / gyre_textFocus / gyre_focusMode / gyre_resize / gyre_uiState /
- *   gyre_setUiState        bound native functions (map_webui.h)
+ *   gyre_begin / gyre_set / gyre_end / gyre_preset / gyre_ready / gyre_textFocus / gyre_focusMode / gyre_resize /
+ *   gyre_uiState / gyre_setUiState   bound native functions (map_webui.h)
  * and calls gyre.onHost({p: [[id, normalized]...], m: {...meters}, keys: {...}}) about 30 times a second.
  * Without the plugin (a desktop browser) a mock host stands in, so the page can be reviewed without a DAW.
  *
@@ -45,6 +45,13 @@
     ],
     meta: { product: "Gyre", version: "0.1.0", tBiasCapMa: 0.35, numParams: 10, valve6AS6: 0, valve12AX7: 1, modeP1: 0, modeT: 1,
             modeP2: 2, os12AX7: [4, 8, 16], tierOs48k: [8, 16, 32], tierBaseFs: 48000, maxOs: 32 },
+    // map_presets.h, as plain values [valve, bias12, bias6, mode6, filter6, drive, output] (the plugin sends normalized ones)
+    mockPresets: [
+      ["Init", false, [0, 1, 0.45, 0, 0, 1, 1]], ["Warm Triode Glue", false, [0, 1, 0.35, 1, 2, 2, 1.2]],
+      ["Pentode Crunch", false, [0, 1, 0.3, 0, 0, 4, 0.8]], ["Low-Bias Dark", false, [0, 1, 0.15, 0, 1, 6, 1]],
+      ["12AX7 Triode (legacy)", false, [1, 1, 0.45, 0, 0, 2, 0.5]], ["P2 Extreme (experimental)", true, [0, 1, 0.25, 2, 1, 5, 1]],
+    ],
+    presetDefault: 0,
   };
   const native = typeof window.gyre_set === "function";
   const TABLE = window.gyreTable || MOCK_TABLE;
@@ -63,6 +70,14 @@
     },
   });
   const byId = id => PARAMS.find(p => p.id === id);
+  /* The factory presets (#144, map_presets.h): {name, experimental, values: {id: normalized}} for the parameters each
+     one sets. The page shows the preset the current values match ("Custom" if none) and selects one through the host
+     (gyre_preset: the VST 3 program change, the AU's PresentPreset), so the plugin, not the page, applies it. */
+  const PRESETS = TABLE.presets || TABLE.mockPresets.map(([name, experimental, v]) => ({
+    name, experimental,
+    values: Object.fromEntries([5, 1, 6, 7, 8, 0, 2].map((id, k) => [id, toNorm(byId(id), v[k])])),
+  }));
+  const PRESET_DEFAULT = TABLE.presetDefault || 0;
 
   // the same rules as map_params.h: ranges linear, lists to the nearest entry, booleans at 0.5
   function clamp01(n) { return n > 0 ? (n < 1 ? n : 1) : 0; }
@@ -103,6 +118,7 @@
     return {
       begin() {}, end() {},
       set(id, n) { norm[id] = n; send({ p: [[id, n]] }); },
+      preset(i) { for (const [id, n] of Object.entries(PRESETS[i].values)) norm[+id] = n; send({ p: norm.map((n, i) => [i, n]) }); },
       ready() { send({ p: norm.map((n, i) => [i, n]), keys: { forwarded: 0, mode: 3, text: false } }); },
       textFocus() {}, drag() {}, log() {}, trace() {}, focusMode(m) { send({ keys: { forwarded: 0, mode: m, text: false } }); },
       resize: async () => false,
@@ -110,7 +126,7 @@
     };
   })();
   const host = native ? {
-    begin: id => gyre_begin(id), set: (id, n) => gyre_set(id, n), end: id => gyre_end(id),
+    begin: id => gyre_begin(id), set: (id, n) => gyre_set(id, n), end: id => gyre_end(id), preset: i => gyre_preset(i),
     ready: () => gyre_ready(), textFocus: f => gyre_textFocus(f ? 1 : 0), focusMode: m => gyre_focusMode(m),
     drag: on => gyre_drag(on ? 1 : 0), log: m => gyre_log(String(m)), trace: m => gyre_trace(String(m)),
     resize: (w, h) => gyre_resize(w, h), uiState: () => gyre_uiState(), setUiState: s => gyre_setUiState(s),
@@ -127,6 +143,7 @@
     view: "user", zoom: 1, msrc: "out",
     slots: { A: null, B: null }, listening: "A", notes: { A: "", B: "" },
     applying: false,
+    preset: PRESET_DEFAULT,                             // the last preset selected or matched (the arrows step from it)
   };
   /* Meters are live while windows keep arriving: a host that stops rendering (transport stopped and suspended,
      deactivated, offline) sends none, and then the level displays fall to silence instead of holding the last window.
@@ -530,7 +547,7 @@
     uChar.set(leg ? -1 : mode === META.modeT ? 0 : mode === META.modeP1 ? 1 : -1);
     $("u-char").classList.toggle("off", leg);
     $("u-char-note").textContent = leg ? "inactive: legacy 12AX7 engine (Settings)"
-      : mode === META.modeP2 ? "P2 set in the dev view (experimental)" : "6AS6 wiring";
+      : mode === META.modeP2 ? "P2 (experimental): from a preset or the dev view" : "6AS6 wiring";
     uFilter.set(leg ? -1 : FILTER_ORDER.indexOf(plain("filter6")));
     $("u-filter-cell").classList.toggle("off", leg);
     const byp = S.norm[ID.bypass] >= 0.5;
@@ -585,6 +602,57 @@
     $("s-rs").innerHTML = `${resamplerText(plain("valve"))} <small>(fixed in v0.1: 6AS6 k140, 12AX7 shipped)</small>`;
     const m = S.meters;
     $("s-lat").innerHTML = m ? `${m.a.lat} samples <small>reported to the host at ${(m.a.fs / 1000).toFixed(1)} kHz</small>` : "— <small>(not processing)</small>";
+  });
+
+  // ---- presets (#144) -------------------------------------------------------------------------------------------------
+  // the preset whose values the parameters have now (lists and the bool by index, ranges within 1e-6 of the range:
+  // the AU keeps its values as float32), or -1
+  function presetMatch() {
+    return PRESETS.findIndex(pr => Object.entries(pr.values).every(([id, n]) => {
+      const p = byId(+id);
+      return p.kind === "range" ? Math.abs(S.norm[+id] - n) < 1e-6 : toPlain(p, S.norm[+id]) === toPlain(p, n);
+    }));
+  }
+  function selectPreset(i) {
+    i = ((i % PRESETS.length) + PRESETS.length) % PRESETS.length;
+    S.preset = i;
+    openPresets(false);
+    endActiveDrag("preset");
+    host.preset(i);
+  }
+  const expBadge = '<span class="badge exp">experimental</span>';
+  const plistRoot = $("pmenu-list");
+  const pitems = PRESETS.map((pr, i) => {
+    const it = document.createElement("div");
+    it.className = "pitem";
+    it.dataset.preset = String(i);
+    plistRoot.appendChild(it);
+    it.innerHTML = `<span class="n"></span>${pr.experimental ? expBadge : ""}`;
+    it.firstChild.textContent = pr.name;
+    it.addEventListener("click", () => selectPreset(i));
+    return it;
+  });
+  function openPresets(on) {
+    $("pmenu").classList.toggle("open", on);
+    $("scrim").classList.toggle("open", on || $("pop").classList.contains("open") || $("about").classList.contains("open"));
+  }
+  $("pname").addEventListener("click", () => { openPop(false); openPresets(!$("pmenu").classList.contains("open")); });
+  $("preset-prev").addEventListener("click", () => selectPreset(S.preset - 1));
+  $("preset-next").addEventListener("click", () => selectPreset(S.preset + 1));
+  $("scrim").addEventListener("click", () => openPresets(false));
+  $("gear").addEventListener("click", () => openPresets(false));
+  onChange(() => {
+    const m = presetMatch();
+    if (m >= 0) S.preset = m;
+    const pn = $("pname");
+    if (m >= 0) {
+      pn.innerHTML = '<span class="n"></span>' + (PRESETS[m].experimental ? expBadge : "");
+      pn.firstChild.textContent = PRESETS[m].name;
+    } else {
+      pn.innerHTML = 'Custom <small>· not a preset</small>';
+    }
+    pn.dataset.preset = String(m);
+    pitems.forEach((it, i) => it.classList.toggle("on", i === m));
   });
 
   // ---- dev view: A/B slots --------------------------------------------------------------------------------------------
@@ -846,7 +914,6 @@
     plugin.classList.toggle("dev", v === "dev");
     viewSeg.querySelectorAll("b").forEach(b => b.classList.toggle("on", b.dataset.view === v));
     $("tagline").textContent = v === "dev" ? "Valve distortion · lab bench" : "Valve distortion";
-    $("pname").innerHTML = v === "dev" ? "Dev session <small>· A/B scratch, not a preset</small>" : "Init <small>· code defaults (presets: #144)</small>";
     layout();
     requestSize();
     changed();
@@ -918,6 +985,7 @@
     setTrace(on) { tracing = !!on; },
     // for tests and the inspector
     state: S, param: id => S.norm[id], setView, plain, metersLive, dragging: () => !!activeDrag, osFactor,
+    presets: PRESETS, presetMatch, selectPreset,
   };
 
   // ---- start ----------------------------------------------------------------------------------------------------------
@@ -936,10 +1004,11 @@
     setTimeout(() => {
       if (!S.slots.A || !S.slots.B) S.slots = { A: snapshot(), B: snapshot() };
       S.slots[S.listening] = snapshot();
-      // a browser review can open a view or panel by URL hash (#dev, #settings, #about); the plugin never navigates
+      // a browser review can open a view or panel by URL hash (#dev, #settings, #presets, #about); the plugin never navigates
       const hash = native ? "" : location.hash.slice(1);
       setView(hash === "dev" ? "dev" : st && VIEWS[st.view] ? st.view : "user");
       if (hash === "settings") openPop(true);
+      if (hash === "presets") openPresets(true);
       if (hash === "about") { $("about").classList.add("open"); $("scrim").classList.add("open"); }
       document.documentElement.classList.add("ready");
     }, 80);

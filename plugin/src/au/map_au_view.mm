@@ -5,6 +5,8 @@
  *   page edit      AUEventListenerNotify(begin gesture), AUParameterSet, AUEventListenerNotify(end gesture)
  *   host -> page   an AUEventListener on the main run loop (parameter value changes, host automation, preset
  *                  recall) -> WebEditor::set_param
+ *   preset         the page's preset selector (#144) sets kAudioUnitProperty_PresentPreset to the factory preset,
+ *                  as a host's preset menu would (GyreAU::NewFactoryPresetSet applies it and notifies the listeners)
  * Values on the AU are plain (map_params.h param_to_plain / param_to_norm); the page works in normalized values.
  *
  * Objective-C class names must be unique per build: two builds of this plugin in one host process (the AU and an
@@ -18,6 +20,7 @@
 #include "../map_identity.h"
 #include "../map_meters.h"
 #include "../map_params.h"
+#include "../map_presets.h"
 #include "../ui/map_webui.h"
 
 #include <cstring>
@@ -49,6 +52,12 @@ public:
             AUParameterSet(listener_, this, &p, AudioUnitParameterValue(param_to_plain(std::uint32_t(id), n)), 0);
         };
         cb.get_norm = [this](int id) { return norm_of(id); };
+        cb.select_preset = [this](int i) {
+            if (i < 0 || i >= kNumPresets) return;
+            AUPreset p{SInt32(i), CFStringCreateWithCString(kCFAllocatorDefault, kPresets[i].name, kCFStringEncodingUTF8)};
+            AudioUnitSetProperty(au_, kAudioUnitProperty_PresentPreset, kAudioUnitScope_Global, 0, &p, sizeof p);
+            if (p.presetName) CFRelease(p.presetName);
+        };
         cb.request_resize = [this](int w, int h) {
             [outer_ setFrameSize:NSMakeSize(w, h)];     // the host follows the view's frame
             return true;

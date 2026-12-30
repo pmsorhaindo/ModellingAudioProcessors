@@ -101,6 +101,8 @@ Result measure(VST3::Hosting::PluginFactory& factory, const VST3::Hosting::Class
         w.writeInt32(mapvs::kStateExtMagic);
         w.writeInt32(mapvs::kStateExtVersion);
         for (int i = mapvs::kNumParamsV1; i < mapvs::kNumParams; ++i) w.writeDouble(norm[i]);
+        static_assert(mapvs::kStateExtVersion == 3, "level_vst3: write the current extension's fields");
+        w.writeDouble(0.0);                             // v3: the preset index (#144), Init
         st->seek(0, IBStream::kIBSeekSet, nullptr);
         if (comp->setState(st) != kResultOk) return r;
         st->seek(0, IBStream::kIBSeekSet, nullptr);
