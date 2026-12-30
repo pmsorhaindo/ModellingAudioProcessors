@@ -5,7 +5,8 @@
 #   map_au        AU v2 bundle   (Apple AudioUnitSDK, Apache-2.0; C++23 for its std::expected)
 #   map_engine    static library (the DK core + the shared realtime engine, our MIT code)
 #   validator     Steinberg's VST 3 validator (built from the SDK, a test tool, not shipped)
-#   map_engine_test, map_smoothing_test, map_null_vst3, map_null_au   our tests (tests/; map_rt_hooks: a test dylib)
+#   map_engine_test, map_smoothing_test, map_null_vst3, map_null_au, map_presets_test   our tests (tests/; map_rt_hooks:
+#                 a test dylib)
 #   map_switch_cpu  a measurement tool (#115): callback CPU around 6AS6 mode switches; built, not run by the checks
 #
 #   cmake -S plugin -B plugin/build -DCMAKE_BUILD_TYPE=Release
@@ -231,6 +232,19 @@ target_compile_features(map_level_vst3 PRIVATE cxx_std_17)
 target_compile_definitions(map_level_vst3 PRIVATE MAP_TEST_VST3_PATH="${MAP_VST3_PACKAGE}")
 add_dependencies(map_level_vst3 map_vst3)
 
+# #144: the factory presets through both built plugins (no window; the AU registered from the build, not installed)
+add_executable(map_presets_test tests/presets_test.mm
+    "${vst3sdk_SOURCE_DIR}/public.sdk/source/vst/hosting/plugprovider.cpp"
+    "${vst3sdk_SOURCE_DIR}/public.sdk/source/common/memorystream.cpp"
+    "${vst3sdk_SOURCE_DIR}/public.sdk/source/vst/hosting/module_mac.mm")
+set_source_files_properties(tests/presets_test.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
+target_include_directories(map_presets_test PRIVATE src)
+target_link_libraries(map_presets_test PRIVATE sdk_hosting map_rt_hooks "-framework AudioToolbox" "-framework CoreFoundation"
+    "-framework Foundation")
+target_compile_features(map_presets_test PRIVATE cxx_std_17)
+target_compile_definitions(map_presets_test PRIVATE MAP_TEST_VST3_PATH="${MAP_VST3_PACKAGE}" MAP_TEST_AU_BUNDLE="${MAP_AU_BUNDLE}")
+add_dependencies(map_presets_test map_vst3 map_au)
+
 # #105: the web editors of both built plugins in a test window (key focus, parameter bridge, resize, open / close)
 add_executable(map_ui_test tests/ui_test.mm
     "${vst3sdk_SOURCE_DIR}/public.sdk/source/vst/hosting/plugprovider.cpp"
@@ -247,6 +261,6 @@ add_dependencies(map_ui_test map_vst3 map_au)
 
 # the validator is EXCLUDE_FROM_ALL with the SDK; build it with the default target
 add_custom_target(map_all ALL DEPENDS map_vst3 map_au validator map_engine_test map_rt_hooks map_smoothing_test
-    map_switch_cpu map_null_au map_null_vst3 map_level_vst3 map_ui_test)
+    map_switch_cpu map_null_au map_null_vst3 map_level_vst3 map_presets_test map_ui_test)
 message(STATUS "[MAP] VST 3 bundle: ${MAP_VST3_PACKAGE}")
 message(STATUS "[MAP] AU bundle:    ${MAP_AU_BUNDLE}")

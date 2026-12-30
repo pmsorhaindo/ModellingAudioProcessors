@@ -72,7 +72,8 @@ inline constexpr double kTBiasCapMa = 0.35;
  *   6AS6   #113 (Michael, 25 Dec 2026): target internal rates, Eco 8x, Standard 16x, HQ 32x at 44.1 / 48 kHz, halved
  *          per doubling of the host rate (88.2 / 96 kHz: 4x / 8x / 16x; 176.4 / 192 kHz: 2x / 4x / 8x), always with
  *          the k140 resampler (dk6as6::tier_os). Standard meets the inaudibility criterion for inputs below 20 kHz
- *          over the supported envelope, HQ meets it by >= 18.5 dB, and Eco is held only to its measured baseline
+ *          over the supported envelope, HQ meets it by >= 18.5 dB (read at one decimal, HQ_BAR_DB 18.45) on the
+ *          measured tone grid GRID_HZ up to 19,997 Hz (#217), and Eco is held only to its measured baseline
  *          (prototypes/fullstage/dk6as6/RESULTS.md, "Quality tiers (#113)").
  * The index of a saved state keeps its name: a pre-#113 6AS6 session on Eco ran Standard 8x and now runs Eco 8x (the
  * same factor); Standard and HQ run at twice their old factor.
@@ -244,19 +245,21 @@ inline double param_to_norm(std::uint32_t id, double plain) {
  *     exactly the pre-#114 layout, which a pre-#114 build reads (it checks the version, reads 5 doubles and ignores
  *     what follows), so rolling back keeps those values;
  *   then the #114 extension: int32 kStateExtMagic, int32 kStateExtVersion, and the kNumParamsExt doubles Valve, 6AS6
- *     Bias, Mode, Filter (extension v1), followed by Maths (v2, defaults to Fast when absent).
+ *     Bias, Mode, Filter (extension v1), followed by Maths (v2, defaults to Fast when absent), followed (v3, #144) by
+ *     one double: the factory preset last selected, as its plain index (map_presets.h decode_program; absent: Init).
+ *     It labels the state for the host's program display; loading a state never applies a preset's values.
  * A state that ends after the 5 values, or continues with anything but the magic, is from before #114 (the 12AX7
  * plugin): it loads on the 12AX7 path with the 6AS6 values at their defaults. An extension with a later version is
  * read for the values this build knows. Refused, and nothing changes: another head version, a stream short of the
- * 5 values or of the extension's values, an extension version below 1, any NaN / inf value. A finite value outside 0..1
- * is clamped.
+ * 5 values or of the extension's values (v3: also its preset index), an extension version below 1, any NaN / inf
+ * value. A finite value outside 0..1 is clamped; a preset index that is not one of this build's presets reads as Init.
  * AU: AUBase's ClassInfo dictionary (parameter ID -> value), plus the key kAUStateKey = kAUStateVersion, written by
  * our SaveState (a pre-#114 build ignores both the key and the IDs it does not have). A dictionary without the key is
  * from before #114: it loads on the 12AX7 path. Parameters a preset does not carry take their defaults, and every
  * restored value goes through sanitize_plain(). */
 inline constexpr std::int32_t kStateVersion = 1;
 inline constexpr std::int32_t kStateExtMagic = 0x47595232;   // "GYR2"
-inline constexpr std::int32_t kStateExtVersion = 2;
+inline constexpr std::int32_t kStateExtVersion = 3;
 inline constexpr int kNumParamsExt = int(kNumParams) - kNumParamsV1;
 inline constexpr std::int32_t kAUStateVersion = 3;
 inline constexpr const char* kAUStateKey = "gyre-state-version";

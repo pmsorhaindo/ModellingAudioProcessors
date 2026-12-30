@@ -64,6 +64,20 @@ body { font-family: var(--cond); color: var(--cream); overflow: hidden; }
 .preset .pname { flex: 1; font-family: var(--mono); font-size: 12.5px; color: var(--amber-hi); text-align: center;
   text-shadow: 0 0 8px rgba(243,169,67,.35); white-space: nowrap; }
 .preset .pname small { color: var(--cream-3); font-size: 10.5px; text-shadow: none; }
+.preset .arr, .preset .pname { cursor: pointer; }
+.preset .pname .badge { margin-left: 6px; vertical-align: 1px; text-shadow: none; }
+/* the preset menu (#144): under the preset bar, above the scrim */
+.pmenu { position: absolute; left: 50%; top: 62px; width: 340px; margin-left: -170px; padding: 12px 12px 8px; border-radius: 10px;
+  display: none; z-index: 11; background: linear-gradient(180deg, #2a2621, #171512); border: 1px solid #000;
+  box-shadow: 0 18px 40px rgba(0,0,0,.75), inset 0 1px 0 rgba(255,235,200,.14), 0 0 0 1px rgba(243,169,67,.12); }
+.pmenu.open { display: block; }
+.pmenu h5 { font: 600 12px var(--cond); letter-spacing: .3em; text-transform: uppercase; color: var(--cream); margin: 0 4px 8px; }
+.pmenu .pitem { display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px; border-radius: 5px; cursor: pointer;
+  font: 400 12px var(--mono); color: var(--cream-2); }
+.pmenu .pitem:hover { background: rgba(243,169,67,.08); }
+.pmenu .pitem.on { color: var(--amber-hi); background: rgba(243,169,67,.12); box-shadow: inset 0 0 0 1px rgba(243,169,67,.25); }
+.pmenu .pitem .n { flex: 1; }
+.pmenu .pnote { margin: 8px 4px 4px; }
 
 .seg { display: inline-flex; border-radius: 5px; padding: 2px; gap: 2px; background: #0d0b09;
   border: 1px solid #000; box-shadow: inset 0 1px 3px rgba(0,0,0,.8), 0 1px 0 rgba(255,230,190,.07); }
@@ -303,7 +317,7 @@ html, body { width: 100%; height: 100%; user-select: none; -webkit-user-select: 
 .val { font: 400 11px var(--mono); color: var(--amber-hi); text-shadow: 0 0 6px rgba(243,169,67,.3); text-align: center; min-height: 14px; }
 .power { padding: 4px 6px; border-radius: 5px; }
 .power.byp { color: #6f6553; }
-.preset .arr { opacity: .35; }
+.preset .arr:hover, .preset .pname:hover { color: var(--amber-hi); }
 .foot .dot.off { background: #6f6553; box-shadow: none; }
 .foot .dot.warn { background: var(--exp); box-shadow: 0 0 6px var(--exp); }
 .row .v .seg.sm b { padding: 0 7px; }

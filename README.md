@@ -87,6 +87,10 @@ Testing is in Ableton Live only; other hosts are out of scope for now (#182, clo
   validator, `auval` and pluginval at strictness 10 on pushes to `main`, ready PRs and manual dispatch; manual runs
   keep the bundles as Actions artifacts for seven days. `plugin/install.sh` installs a build locally, and
   `plugin/README.md` has an Ableton Live smoke checklist.
+- **Factory presets** ([#144][i144]; `plugin/src/map_presets.h`). Six presets for auditioning: Init (the defaults above),
+  four starting points from the user manual on both paths, and one P2 preset marked experimental. They are AU factory
+  presets, a VST 3 program list and the editor's preset bar. A preset sets the sound and leaves Quality, Maths and Bypass
+  alone; `map_presets_test` checks recall and state round trips in both formats.
 - **User manual** (#185, PR #193). The tester-facing
   [Gyre v0.1 user manual and quick start](docs/gyre-user-manual.md), with a plain-text copy
   (`docs/gyre-user-manual.txt`) that manually dispatched CI plugin runs pack with each bundle.
@@ -100,22 +104,23 @@ Testing is in Ableton Live only; other hosts are out of scope for now (#182, clo
   [6AS6 datasheets](prototypes/research/6as6-datasheets.md).
 
 **Not done** (see the issues)
-- **Open v0.1 issues:** the tag-triggered public pre-release ([#141][i141]), user-view presets ([#144][i144]), the
+- **Open v0.1 issues:** the tag-triggered public pre-release ([#141][i141]), the
   12AX7-only fallback build ([#145][i145]), the graphics and design track ([#105][i105]) and the 6AS6 aliasing
   decision ([#113][i113]; Michael settled it on 25 Dec 2026, and the quality tiers, the 0.35 mA T cap and the tier
   guard implement it).
 - **Open v0.1 pull requests** (drafts, not merged): the v0.1 WebView editor, [PR #149][p149] (#105).
 - **Aliasing.** On the 6AS6 path, at 44.1 and 48 kHz (88.2–192 kHz spot-checked; unlisted rates from 44.1 to 48 kHz
   measured; no claim below 44.1 kHz, #214), Standard (the default) meets #113's inaudibility criterion over the
-  supported envelope on #113's tone grid (20 Hz to 19,997 Hz), HQ meets it there with ≥ +18.46 dB to spare, and Eco does
-  not (it is held to a measured-baseline ratchet); `prototypes/fullstage/dk6as6/RESULTS.md`, "Quality tiers (#113)".
-  Above the grid's top tone HQ's margin is smaller: +18.33 dB at 19,999 Hz at 44.1 kHz (#217). Inputs between 20 kHz
+  supported envelope for inputs below 20 kHz, HQ meets it with ≥ +18.46 dB to spare on #113's tone grid (`GRID_HZ`,
+  29 tones from 1,037 to 19,997 Hz), and Eco does not (it is held to a measured-baseline ratchet);
+  `prototypes/fullstage/dk6as6/RESULTS.md`, "Quality tiers (#113)".
+  Above the grid's top tone HQ is not claimed: at 44.1 kHz, 19,999 Hz reads +18.33 dB (#217). Inputs between 20 kHz
   and Nyquist image into the audio band on both stages (#147).
-- **Sample rates still untested:** the 6AS6 stage against ngspice at any rate but 48 kHz, apart from the T-mode
-  checks at 44.1 kHz above, and its aliasing at any rate but 44.1 and 48 kHz; rates other than the six listed above
-  (the 12AX7 core's `prepare()` accepts any positive rate; the 6AS6 core's refuses host rates below about 1 kHz,
-  where every tier is clamped to 32× and the plugin runs the 12AX7 path instead, `plugin/README.md`); and a live change of the host rate.
-  The plugin's nulls ran at 44.1, 48 and 96 kHz.
+- **Sample rates still untested:** the 6AS6 stage against ngspice at any rate but 48 kHz, apart from the T-mode checks
+  at 44.1 kHz above, and its aliasing at any rate but 44.1 and 48 kHz (and #214's 44,101 / 46,000 / 47,999 Hz); rates
+  other than the six listed above (the 12AX7 core's `prepare()` accepts any positive rate; the 6AS6 core's refuses host
+  rates below about 1 kHz, where every tier is clamped to 32× and the plugin runs the 12AX7 path instead,
+  `plugin/README.md`); and a live change of the host rate. The plugin's nulls ran at 44.1, 48 and 96 kHz.
 - A working name, after which the IDs change (#75).
 - P2 has no real-valve measurement behind it (#178).
 - Octatrack effect-slot port: a cut-down table model (#23, open PR #92) and a DSP56300 cycle count (#24). Nothing has

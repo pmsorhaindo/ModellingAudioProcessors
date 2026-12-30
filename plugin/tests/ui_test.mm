@@ -30,6 +30,7 @@
 #include "map_identity.h"
 #include "map_meters.h"
 #include "map_params.h"
+#include "map_presets.h"
 
 #include "pluginterfaces/gui/iplugview.h"
 #include "pluginterfaces/vst/ivstaudioprocessor.h"
@@ -1356,6 +1357,85 @@ void editor_checks(Window& w, WKWebView* wk, Probe& probe, const char* fmt) {
     js(wk, "gyre_focusMode(3)");
 }
 
+/* The preset selector (#144). The page's preset table is map_presets.h's; the bar names the preset the host's values
+ * match (Init at the defaults, "Custom" after an edit); choosing one from the menu, or stepping with the arrows, selects
+ * it through the format's own mechanism (current_preset: the VST 3 program parameter, the AU's PresentPreset), and the
+ * host then has exactly the preset's values, with Quality and Maths untouched; the experimental preset carries the
+ * experimental badge in the menu and the bar, and no other preset does. */
+void preset_checks(Window& w, WKWebView* wk, Probe& probe, const char* fmt, const std::function<int()>& current_preset) {
+    using namespace mapvs;
+    show_view(wk, "user");
+    {
+        bool same = std::atoi(js(wk, "String(gyre.presets.length)").c_str()) == kNumPresets;
+        std::string why;
+        for (int i = 0; same && i < kNumPresets; ++i) {
+            const std::string pre = "gyre.presets[" + std::to_string(i) + "]";
+            same = js(wk, pre + ".name") == kPresets[i].name &&
+                   js(wk, "String(" + pre + ".experimental)") == (kPresets[i].experimental ? "true" : "false") &&
+                   js(wk, "String(Object.keys(" + pre + ".values).length)") == std::to_string(kNumPresetParams);
+            for (std::uint32_t id : kPresetParamIds) {
+                const double v = std::atof(js(wk, "String(" + pre + ".values[" + std::to_string(id) + "])").c_str());
+                if (std::abs(v - preset_norm(kPresets[i], id)) > 1e-12) { same = false; why = kPresets[i].name; }
+            }
+        }
+        check(same, "the page's presets are map_presets.h's (names, experimental flags, the values each sets)", why);
+    }
+    auto bar = [&] { return js(wk, "document.getElementById('pname').dataset.preset"); };
+    auto bar_text = [&] { return js(wk, "document.getElementById('pname').textContent"); };
+    for (int id = 0; id < int(kNumParams); ++id) probe.set_norm(id, default_norm(std::uint32_t(id)));
+    check(wait_for([&] { return bar() == "0" && bar_text() == "Init"; }, 1.5), "at the defaults the bar names Init", bar_text());
+    probe.set_norm(kDrive, 0.5);
+    check(wait_for([&] { return bar() == "-1"; }, 1.5) && bar_text().rfind("Custom", 0) == 0,
+          "after a host edit (Drive 4.00x) the bar reads Custom", bar_text());
+    // the user's Quality and Maths, which a preset leaves alone
+    probe.set_norm(kQuality, quality_to_norm(kHQ));
+    probe.set_norm(kMath6, index_to_norm(kExact, kNumMaths6));
+    spin(0.2);
+    auto host_is = [&](int i) {
+        bool ok = current_preset() == i;
+        for (std::uint32_t id : kPresetParamIds) ok = ok && std::abs(probe.norm(int(id)) - preset_norm(kPresets[i], id)) < 1e-6;
+        return ok && index_from_norm(probe.norm(kQuality), kNumQualities) == kHQ &&
+               index_from_norm(probe.norm(kMath6), kNumMaths6) == kExact;
+    };
+    probe.reset({int(kProgramParamId)});
+    click_sel(w.win, wk, "#pname");
+    const bool menu = js(wk, "String(document.getElementById('pmenu').classList.contains('open'))") == "true";
+    snapshot(wk, g_snap_dir.empty() ? "" : g_snap_dir + "/" + fmt + "-presets.png");
+    click_sel(w.win, wk, "#pmenu .pitem[data-preset=\"2\"]");
+    const bool picked = wait_for([&] { return host_is(2) && bar() == "2"; }, 2.0);
+    const bool closed = js(wk, "String(document.getElementById('pmenu').classList.contains('open'))") == "false";
+    check(menu && picked && closed && bar_text() == kPresets[2].name && pairing_violation(probe.log).empty(),
+          (std::string(fmt) + ": the bar opens the preset menu; choosing Pentode Crunch selects it in the host (exactly its "
+                              "values, Quality HQ and Maths Exact stay), the bar names it, the menu closes").c_str(),
+          bar_text());
+    click_sel(w.win, wk, "#preset-next");
+    const bool next = wait_for([&] { return host_is(3) && bar() == "3"; }, 2.0);
+    click_sel(w.win, wk, "#preset-prev");
+    click_sel(w.win, wk, "#preset-prev");
+    const bool prev = wait_for([&] { return host_is(1) && bar() == "1"; }, 2.0);
+    check(next && prev, "the arrows step to the next and previous presets through the host");
+    {
+        const int exp = [] { for (int i = 0; i < kNumPresets; ++i) if (kPresets[i].experimental) return i; return -1; }();
+        const std::string badges = js(wk, "[...document.querySelectorAll('#pmenu .pitem')].map(e => e.querySelector('.badge.exp') ? "
+                                          "e.dataset.preset : '').filter(x => x).join(',')");
+        bool ok = exp >= 0 && badges == std::to_string(exp);
+        if (ok) {
+            click_sel(w.win, wk, "#pname");
+            click_sel(w.win, wk, ("#pmenu .pitem[data-preset=\"" + std::to_string(exp) + "\"]").c_str());
+            ok = wait_for([&] { return host_is(exp) && bar() == std::to_string(exp); }, 2.0) &&
+                 js(wk, "String(!!document.querySelector('#pname .badge.exp'))") == "true";
+        }
+        check(ok, "the experimental (P2) preset alone carries the experimental badge, in the menu and in the bar", badges);
+    }
+    // back to the defaults for what follows
+    click_sel(w.win, wk, "#pname");
+    click_sel(w.win, wk, "#pmenu .pitem[data-preset=\"0\"]");
+    wait_for([&] { return host_is(0); }, 2.0);
+    probe.set_norm(kQuality, default_norm(kQuality));
+    probe.set_norm(kMath6, default_norm(kMath6));
+    check(wait_for([&] { return bar() == "0" && current_preset() == 0; }, 1.5), "Init selected again: the defaults");
+}
+
 // ---- VST 3 -------------------------------------------------------------------------------------------------------
 class TestHandler : public IComponentHandler {
 public:
@@ -1433,6 +1513,9 @@ int run_vst3(const std::string& path) {
         probe.set_norm = [ctrl](int id, double v) { ctrl->setParamNormalized(Vst::ParamID(id), v); };
         handler.probe = &probe;
         editor_checks(w, wk, probe, "VST3");
+        preset_checks(w, wk, probe, "VST3", [ctrl] {
+            return mapvs::program_from_norm(ctrl->getParamNormalized(Vst::ParamID(mapvs::kProgramParamId)));
+        });
         layout_checks(w, wk, probe, "VST 3", [&] { return [[find_webview(w.host) superview] frame].size; });
         handler.probe = nullptr;
 
@@ -1708,6 +1791,14 @@ int run_au(const std::string& bundle) {
         g.probe = &probe;
         editor_checks(w, wk, probe, "AU");
         spin(0.3);
+        preset_checks(w, wk, probe, "AU", [au] {
+            AUPreset p{};
+            UInt32 size = sizeof p;
+            if (AudioUnitGetProperty(au, kAudioUnitProperty_PresentPreset, kAudioUnitScope_Global, 0, &p, &size) != noErr)
+                return -2;
+            if (p.presetName) CFRelease(p.presetName);
+            return int(p.presetNumber);
+        });
         layout_checks(w, wk, probe, "AU", [&] { return [v frame].size; });
         g.probe = nullptr;
         // a host that sets a parameter without notifying listeners (AudioUnitSetParameter only, as an AU host may for
