@@ -12,9 +12,6 @@ name: Cancel runs of closed PRs
 on:
   pull_request_target:
     types: [closed]
-  # Temporary, for the hosted test on PR #195 only (pull_request_target runs main's copy, which does not exist yet).
-  pull_request:
-    types: [closed]
 
 permissions: {}
 
