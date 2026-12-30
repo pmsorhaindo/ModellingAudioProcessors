@@ -135,28 +135,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: Configure
-        run: cmake -S plugin -B plugin/build -DCMAKE_BUILD_TYPE=Release
-      - name: Build
-        run: >-
-          cmake --build plugin/build -j "$(sysctl -n hw.ncpu)"
-          --target map_vst3 map_au validator map_engine_test map_smoothing_test map_switch_cpu map_null_vst3 map_null_au
-          map_level_vst3 map_presets_test map_ui_test
-      - name: Download pluginval v1.0.4
-        run: |
-          mkdir -p "$RUNNER_TEMP/pluginval"
-          cd "$RUNNER_TEMP/pluginval"
-          curl --fail --silent --show-error --location --retry 3 \
-            https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_macOS.zip \
-            --output pluginval_macOS.zip
-          shasum -a 256 -c <<'EOF'
-          3c4c533bda0c5059eea3ddaea752d757ee2025041f0f47e6bcb0e87f6082b29f  pluginval_macOS.zip
-          EOF
-          ditto -x -k pluginval_macOS.zip .
-      - name: Checks (engine, Steinberg validator, nulls, auval, pluginval strictness 10)
-        env:
-          PLUGINVAL: ${{ runner.temp }}/pluginval/pluginval.app/Contents/MacOS/pluginval
-        run: plugin/tests/run_checks.sh plugin/build --au
+      # Build, ad-hoc sign and strictly verify, then the checks; release.yml runs the same action (#141).
+      - uses: ./.github/actions/plugin-build-check
       # Archive first so GitHub's artifact ZIP preserves the bundle executables' modes inside the tarball.
       # Manual runs make the validated test builds available for seven days.
       - name: Archive validated bundles with licenses and manual
