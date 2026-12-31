@@ -1,0 +1,123 @@
+Gyre: install notes for the macOS pre-release
+=============================================
+
+Gyre is a modelling saturation plugin inspired by analog tube stages. This is a
+test pre-release. The archive holds:
+
+  Gyre.component           Audio Unit (AU v2)
+  Gyre.vst3                VST 3
+  gyre-user-manual.txt     user manual and quick start (plain text)
+  gyre-user-manual.md      the same manual (Markdown)
+  INSTALL.txt              this file
+  LICENSE                  Gyre's licence (MIT)
+  THIRD_PARTY_NOTICES.md   third-party notices
+  licenses/                the third-party licence texts
+
+Requirements: macOS 11 or later, on Apple silicon or Intel (both plugins are
+universal binaries). A host that loads AU v2 or VST 3 effects.
+
+
+Signing: ad hoc only
+--------------------
+
+Both plugins carry ad-hoc code signatures. They are NOT signed with an Apple
+Developer ID and NOT notarized by Apple, so macOS Gatekeeper does not trust them
+by default and may block them the first time a host loads them. The steps below
+cover this. Install them only if you trust this download, and check the
+checksum first.
+
+
+1. Check the download
+---------------------
+
+Each release has the zip and a .sha256 file. Put both in the same folder,
+open Terminal in that folder and run (with the zip's real file name):
+
+    shasum -a 256 -c Gyre-<version>-macOS.zip.sha256
+
+It must print "Gyre-<version>-macOS.zip: OK". Do not install if it does not.
+
+
+2. Unzip
+--------
+
+Double-click the zip in Finder, or run:
+
+    ditto -x -k Gyre-<version>-macOS.zip .
+
+Both keep the plugins' executable permissions. Use one of these, not a tool
+that drops file permissions.
+
+
+3. Install
+----------
+
+Quit your host first. Copy the plugins into your user Plug-Ins folders
+(create the folders if they do not exist; no administrator password needed):
+
+    Gyre.component  ->  ~/Library/Audio/Plug-Ins/Components/
+    Gyre.vst3       ->  ~/Library/Audio/Plug-Ins/VST3/
+
+In Finder, choose Go > Go to Folder... and enter ~/Library/Audio/Plug-Ins to
+open the folder. Or, from the unzipped folder in Terminal:
+
+    mkdir -p ~/Library/Audio/Plug-Ins/Components ~/Library/Audio/Plug-Ins/VST3
+    ditto Gyre.component ~/Library/Audio/Plug-Ins/Components/Gyre.component
+    ditto Gyre.vst3 ~/Library/Audio/Plug-Ins/VST3/Gyre.vst3
+
+To install for every user account instead, use /Library/Audio/Plug-Ins/
+(Components and VST3) at the top level of the startup disk; this needs an
+administrator password. Install into one location only, not both.
+
+When you replace an older Gyre, delete the old bundle first rather than
+copying over it.
+
+
+4. Let macOS load the plugins (Gatekeeper)
+------------------------------------------
+
+A downloaded zip is marked as quarantined, and the plugins keep that mark. A
+host may then fail to load Gyre, or macOS may show a "Not Opened" alert saying
+Apple could not verify that Gyre is free of malware. Either way:
+
+  a) Remove the quarantine mark from the two installed plugins only, in
+     Terminal:
+
+         xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/Components/Gyre.component
+         xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/Gyre.vst3
+
+     (for a /Library install, use those paths with sudo).
+
+  b) Or, after macOS has blocked the plugin once: open System Settings >
+     Privacy & Security, scroll to Security, click "Open Anyway" next to the
+     message about Gyre, confirm with your password, then restart the host.
+     On macOS 15 and later this is the only way through the user interface:
+     Control-click > Open no longer bypasses Gatekeeper. Not every host
+     triggers this button for a plugin; use a) if it does not appear.
+
+Do not turn Gatekeeper off system-wide for this.
+
+
+5. Load it
+----------
+
+Start the host and rescan its plugins. Gyre appears as an AU and a VST 3
+effect from "MAP project" (category: Distortion). If the AU does not show up,
+log out and back in, or run this in Terminal and rescan:
+
+    killall -9 AudioComponentRegistrar
+
+See gyre-user-manual.txt for the controls, presets and a quick start.
+
+
+Uninstall
+---------
+
+Quit the host and delete Gyre.component and Gyre.vst3 from the folders above.
+
+
+Licence
+-------
+
+Gyre is MIT-licensed (LICENSE). It is built with third-party software under
+their own licences; see THIRD_PARTY_NOTICES.md and licenses/.
