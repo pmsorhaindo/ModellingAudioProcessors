@@ -595,3 +595,39 @@ def test_aliasing_records():
             for t in ts:
                 b = base["values"][k]["tones"][str(t)]
                 assert b["total_dbc"] <= AQ.guard_limits(fs)[k], (k, t)
+
+
+def test_unlisted_rate_records():
+    """#214's committed measurement (cpp/unlisted_rates.json, cpp/unlisted_rates.py): at 44,101 / 46,000 / 47,999 Hz,
+    this tree's 6AS6 Standard and HQ meet their bars on every point and the old rule did not at 44,101 / 46,000 Hz;
+    below 44.1 kHz the rule makes no claim, and every point converged inside the law."""
+    from cpp import unlisted_rates as U
+    from dk6as6 import stage as S
+    recs = U.committed()
+    assert all(r["nonconverged"] == 0 and r.get("out_of_law", 0) == 0 for r in recs)
+    for fs in U.UNLISTED:
+        for tier, bar in (("standard", 0.0), ("hq", S.HQ_BAR_DB)):
+            sel = [r for r in recs if r["path"] == "6as6" and r["fs"] == fs and r["tier"] == tier]
+            this = [r["margin_db"] for r in sel if r["build"] == "this"]
+            before = [r["margin_db"] for r in sel if r["build"] == "before"]
+            assert this and before and min(this) >= bar, (fs, tier, min(this))
+            if fs < 47000:
+                assert min(before) < bar, (fs, tier, min(before))
+            assert all(r["fir"] == "k140" and r["os"] == S.tier_os(tier, fs) for r in sel)
+
+
+@pytest.mark.parametrize("fs, tier, mode, bias", [(44101, "standard", "T", 0.35), (44101, "hq", "P1", 0.1),
+                                                  (46000, "standard", "P1", 0.1), (46000, "hq", "P1", 0.1)])
+def test_unlisted_rate_live(fs, tier, mode, bias):
+    """#214, live on the C++ core (PR #215 review): at host rates without their own design, the tightest points of the
+    committed record (8 V, 4k filter, 19,997 Hz) meet their tier's bar. The old rule read -78.65 / -78.63 dB (44,101 Hz)
+    and -32.54 / -32.52 dB (46,000 Hz) here (the 48 kHz stage's leak); each point must also read within the ratchet
+    (inaudible_6as6.TOLERANCE_DB, 1.5 dB) of the committed record."""
+    from cpp import inaudible_6as6 as I6, unlisted_rates as U
+    from dk6as6 import stage as S
+    U.EXE[("this", "6as6")] = _exe()
+    r = U.measure("6as6", "this", fs, tier, mode, bias, 8.0, "4k", 19997)
+    rec = next(x for x in U.committed() if U.pkey(x) == U.pkey(r))
+    bar = 0.0 if tier == "standard" else S.HQ_BAR_DB
+    assert r["nonconverged"] == 0 and r["out_of_law"] == 0 and r["fir"] == "k140", r
+    assert r["margin_db"] >= bar and r["margin_db"] >= rec["margin_db"] - I6.TOLERANCE_DB, (r["margin_db"], rec)
