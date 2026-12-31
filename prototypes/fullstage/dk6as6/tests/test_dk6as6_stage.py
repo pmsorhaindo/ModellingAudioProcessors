@@ -35,7 +35,7 @@ C = V.CRIT
 pytestmark = pytest.mark.filterwarnings("ignore::dk6as6.stage.ExperimentalWarning")
 
 
-# Live validation cases, split over two CI shards (PR #128 review, #127): the checks are validation_checks.py; this
+# Live validation cases, split over two files (PR #128 review, #127): the checks are validation_checks.py; this
 # file runs the default stage (dualg) at standard at every P1 grid reference bias and the no-grid stage
 # (grid_hardness=0, the #111 stage bit for bit) end to end at P1's default bias; test_dk6as6_validation.py runs hq and
 # T. test_p1_grid_current_is_negligible ties P1 0.6 mA to the default stage. Every mode at every bias, standard and hq,

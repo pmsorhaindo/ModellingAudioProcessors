@@ -169,8 +169,8 @@ The stage's resampler instance holds either design (`ResamplerT<double, 219, 47>
 
 ## Tests and tolerances
 
-`python -m pytest -q cpp/tests/test_cpp_core_6as6.py` (from `prototypes/fullstage`). CI runs it as its own shard
-on Linux (g++) and macOS (Apple clang).
+`python -m pytest -q cpp/tests/test_cpp_core_6as6.py` (from `prototypes/fullstage`). CI runs it with the other
+C++ core tests in the `test (fullstage)` job on Linux (g++) and macOS (Apple clang), in pytest-xdist workers.
 
 **Vectors** (`export_vectors_6as6.py`, 45 stage cases: every mode at 0.1 / 0.25 / 0.45 / 0.6 mA with and without
 the grid current at 8 V, the 0.45 mA cases at 2 V, hq, 44.1 kHz, the post-filter in both positions and a switch, gains,
