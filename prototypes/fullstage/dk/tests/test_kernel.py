@@ -187,15 +187,15 @@ def test_input_the_kernel_leaves_to_python(compiled):
 MAKERS = [lambda: S12.Stage(FS), stage6, lambda: stage6(hardness=0.0)]
 
 
-def outcome(make, x, loop, errstate=None):
-    """What process_internal(x) does with one loop under an error state: (its output's bits, or the exception's type
-    and message; the warnings and error-state calls it gave; the samples each loop ran)."""
+def outcome(make, x, loop, errstate=None, record=("out",)):
+    """What process_internal(x, record) does with one loop under an error state: (its output's bits, or the
+    exception's type and message; the warnings and error-state calls it gave; the samples each loop ran)."""
     st, before, calls = make(), dict(kernel.SAMPLES), []
     with warnings.catch_warnings(record=True) as w:
         warnings.simplefilter("always")
         try:
             with loop(), np.errstate(call=lambda kind, flag: calls.append(kind), **(errstate or {})):
-                got = st.process_internal(x)["out"].tobytes()
+                got = st.process_internal(x, record)["out"].tobytes()
         except Exception as e:                                # noqa: BLE001 -- the exception is the outcome
             got = (type(e), str(e))
     return (got, [(i.category, str(i.message)) for i in w] + calls), {k: kernel.SAMPLES[k] - before[k] for k in before}
@@ -212,17 +212,39 @@ def test_a_masked_array_runs_in_python(compiled, make):
 
 @pytest.mark.parametrize("make", MAKERS)
 @pytest.mark.parametrize("errstate", [dict(under="raise"), dict(under="warn"), dict(under="call"), dict(all="raise")])
-def test_numpy_error_state_is_obeyed(compiled, make, errstate):
+@pytest.mark.parametrize("x,record", [([1e-310, 0.5], ("out",)),
+                                      ([2.0 ** -999], ("out",)),        # underflows in an output row not recorded
+                                      ([2.0 ** -999], ("out", "k"))])   # (#208 review, round 2)
+def test_numpy_error_state_is_obeyed(compiled, make, errstate, x, record):
     """A sample that underflows in the Python loop's numpy operations: under an error state that acts on underflow the
     kernel's raised flags send the block to Python, which raises, warns or calls; under the default state, which
     ignores underflow, the block is compiled and equal."""
-    x, n = np.array([1e-310, 0.5]), 2                    # internal samples: process_internal takes them as they are
-    want, _ = outcome(make, x, kernel.python_loop, errstate)
-    got, ran = outcome(make, x, contextlib.nullcontext, errstate)
-    assert want != outcome(make, x, kernel.python_loop)[0]    # the state does act here
+    x, n = np.array(x), len(x)                           # internal samples: process_internal takes them as they are
+    want, _ = outcome(make, x, kernel.python_loop, errstate, record)
+    got, ran = outcome(make, x, contextlib.nullcontext, errstate, record)
+    assert want != outcome(make, x, kernel.python_loop, record=record)[0]    # the state does act here
     assert got == want and ran == dict(kernel=0, python=n)
-    got, ran = outcome(make, x, contextlib.nullcontext)
-    assert got == outcome(make, x, kernel.python_loop)[0] and ran == dict(kernel=n, python=0)
+    got, ran = outcome(make, x, contextlib.nullcontext, record=record)
+    assert got == outcome(make, x, kernel.python_loop, record=record)[0] and ran == dict(kernel=n, python=0)
+
+
+@pytest.mark.parametrize("make,signal", [(MAKERS[0], "vgk"), (MAKERS[1], "ig1"), (MAKERS[2], "vak"),
+                                         (MAKERS[1], "out")])
+def test_a_one_shot_record_iterator_runs_in_python(compiled, make, signal):
+    """The Python loop iterates `record` twice (its dict, then the node rows), so an iterator gets what that loop makes
+    of it: the kernel leaves it to Python (#208 review, round 2). A recorded valve signal is filled in; a node row,
+    which the loop looks up on the second pass, is not (np.empty's contents), so only the names are compared there."""
+    x = np.ones(4)
+    with kernel.python_loop():
+        want = make().process_internal(x, iter((signal,)))
+    before = dict(kernel.SAMPLES)
+    got = make().process_internal(x, iter((signal,)))
+    assert kernel.SAMPLES == dict(before, python=before["python"] + 4)
+    assert list(got) == list(want) == [signal]
+    if signal != "out":
+        assert got[signal].tobytes() == want[signal].tobytes()
+    as_list, as_tuple = (make().process_internal(x, r)[signal].tobytes() for r in ([signal], (signal,)))
+    assert as_list == as_tuple
 
 
 @pytest.mark.parametrize("module,name", [(solver, "_resid"), (solver, "pnjlim"), (S12, "solve")])

@@ -189,17 +189,18 @@ static inline void port_voltages(const Circuit *m, const double *x, double s, do
     for (int k = 0; k < m->np; k++) p[k] = gx[k] + m->H0[k] * s + m->p_dc[k];
 }
 
-/* The recorded node voltages (rows idx[0 .. nrec-1] of the outputs) of sample n of N, then the state update. */
+/* The recorded node voltages (rows idx[0 .. nrec-1] of the outputs) of sample n of N, then the state update. Every
+ * output row is formed, as numpy's vector sum in the Python loop forms them, so that an unrecorded row raises its
+ * floating-point exceptions too (kernel_fpe); idx is run-time data, so none of them can be left out. */
 static inline void output_and_update(const Circuit *m, double *x, double s, const double *inl, int nrec, const int *idx,
                                      double *rec, int64_t N, int64_t n) {
     double a[MAX_DIM], b[MAX_DIM];
     if (nrec) {
         mv(m->D, m->ny, m->nx, x, a);
         mv(m->F, m->ny, m->ni, inl, b);
-        for (int j = 0; j < nrec; j++) {
-            const int k = idx[j];
-            rec[j * N + n] = a[k] + m->E0[k] * s + b[k] + m->y_dc[k];
-        }
+        double y[MAX_DIM];
+        for (int k = 0; k < m->ny; k++) y[k] = a[k] + m->E0[k] * s + b[k] + m->y_dc[k];
+        for (int j = 0; j < nrec; j++) rec[j * N + n] = y[idx[j]];
     }
     mv(m->A, m->nx, m->nx, x, a);
     mv(m->C, m->nx, m->ni, inl, b);

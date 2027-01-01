@@ -11,10 +11,11 @@ When the Python loop runs instead (a run_*() returned None):
     found. Silent: the results are the same, status() says why;
   - a check failed (below). This warns once per process (KernelMismatchWarning), and Python is used from then on;
   - the block is one the kernel does not cover: triode_math="fast", a solver or valve-law function replaced by a test,
-    an empty, non-finite or non-1-D input, an ndarray subclass (a masked array: the Python loop sees its mask), an
-    operation where Python would raise (kernel.c gives the block back), or a floating-point exception the kernel
-    raised that numpy's error state (np.errstate / np.seterr) does not ignore: the Python loop's numpy operations could
-    then warn, raise or call, so the block is run again in Python, which does what numpy says.
+    a `record` that is not a tuple or list (the Python loop iterates it twice, so a one-shot iterator gets what that
+    loop makes of it), an empty, non-finite or non-1-D input, an ndarray subclass (a masked array: the Python loop sees
+    its mask), an operation where Python would raise (kernel.c gives the block back), or a floating-point exception
+    the kernel raised that numpy's error state (np.errstate / np.seterr) does not ignore: the Python loop's numpy
+    operations could then warn, raise or call, so the block is run again in Python, which does what numpy says.
 
 Checks, in every process, on first use:
   - numpy's `@` calls BLAS for these small products, and its rounding is the library's own. The kernel calls the same
@@ -300,7 +301,8 @@ def _run(stage, vin, record, covered, kind, function, circuit, state, block):
     n = len(vin)
     checking = getattr(_local, "checking", False)             # the kernel's own run of PROBE in _compare
     done = None
-    if covered and n and not getattr(_local, "python", False) and _plain(vin):
+    if (covered and n and not getattr(_local, "python", False) and _plain(vin)
+            and type(record) in (tuple, list)):                # re-iterable, as the Python loop needs it
         k, vin = _get(), np.asarray(vin)
         lib = k.lib                                           # another thread may refuse it meanwhile
         if (lib is not None and vin.ndim == 1 and vin.dtype.kind in "fiu" and vin.dtype.itemsize <= 8
