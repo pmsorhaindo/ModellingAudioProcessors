@@ -1,6 +1,9 @@
 # M1 timing of the shipping stages, and the v0.1 default Quality (#143)
 
-The #143 figures are the **quiet-window run of 1 Dec 2026** (first section). The 27 Nov runs below it were taken on a
+The #143 figures are the **quiet-window run of 1 Dec 2026** (first section). An idle rerun of the same harness on
+26 Dec 2026 (#194, records in `idle_20261226/`) passed `m1_spread.py`'s clean test on 119 of 120 configurations and
+ran 0.94–0.96× of the 1 Dec times. It is written up with the live stereo timing in
+[`RESULTS-cpu-6as6.md`](../RESULTS-cpu-6as6.md#idle-rerun-26-dec-2026-194). The 27 Nov runs below it were taken on a
 loaded Mac; they are kept as they were measured, for the record and for the cycle-based estimate that they checked.
 
 ## Quiet-window run, 1 Dec 2026 (the #143 figures)

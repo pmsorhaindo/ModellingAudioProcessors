@@ -1570,7 +1570,9 @@ certify it. Also, protecting 20 kHz is impossible at 32 / 22.05 kHz base rates, 
 20 kHz. Those rates need an explicit protected-band policy and renewed sweeps, suitable for a follow-up
 rate-policy issue under #74. No issue is opened here. The exact validated 44,100 Hz exception stays; all
 other positive rates retain historical geometry without a new aliasing claim. Adding a validated rate is
-a registry/table change with parity and coverage checks.
+a registry/table change with parity and coverage checks. *(Superseded by #214: a rate runs the first stage of
+its highest design rate at or below it, whose band edges fit, not a formula; below 44.1 kHz the 44.1 kHz stage
+scaled, without a claim. See `../dk6as6/RESULTS.md`, "Host rates without their own design (#214)".)*
 
 The VST3 wrapper change is required for latency reporting (C9): after `setupProcessing()` but before
 activation, the engine still holds the previous prepared rate. `getLatencySamples()` now derives geometry

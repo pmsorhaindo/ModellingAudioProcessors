@@ -17,7 +17,8 @@
  *             3x3 Newton step and the restart contract (solver.solve_grid_restarts)
  *   post-LPF  #103: the Off / 4k / 7k TPT SVF low-pass inside the oversampled block, after the nonlinearity and
  *             before decimation, with lpf.PostFilter's crossfade on a position change
- *   quality   standard 8x and hq 16x, no pre-warp (stage.QUALITY). There is no eco: eco is not a 6AS6 setting.
+ *   quality   #113 (Michael, 25 Dec 2026): Eco / Standard / HQ are target internal rates, 8x / 16x / 32x at 44.1 /
+ *             48 kHz, scaled down at higher host rates (tier_os below; stage.TIER_OS / tier_os); no pre-warp
  *   resampler dk_core.h's streaming half-band FIR (ResamplerT); the design is DEFAULT_FIR below: #113's k140
  *
  * Fixed-size state: 7 capacitor histories x (as the deviation from the operating point, #70), the valve currents
@@ -170,10 +171,12 @@ inline double bias_knob(double bias_ma) {
 
 // stage.SUPPORTED_MA (with the default grid current) and SUPPORTED_MA_NO_GRID (hardness 0): mode -> (lo, hi) mA where
 // the stage is in the valve law for host signals up to 8 V peak, validated against ngspice, and within the aliasing
-// gate (dk6as6/RESULTS.md, "Supported envelope" and "Grid current (#112)"). P2: nowhere. Any other hardness: none.
+// bar (dk6as6/RESULTS.md, "Supported envelope", "Grid current (#112)" and #113's "Quality tiers"). T with grid current
+// ends at 0.35 mA (Michael, #113, 25 Dec 2026): above it Standard fails the inaudibility criterion at 8 V. P2:
+// nowhere. Any other hardness: none.
 inline bool envelope(Mode m, double hardness, double& lo, double& hi) {
     if (m == Mode::P1 && (hardness == HARDNESS || hardness == 0.0)) { lo = 0.1; hi = 0.6; return true; }
-    if (m == Mode::T && hardness == HARDNESS) { lo = 0.1; hi = 0.5; return true; }
+    if (m == Mode::T && hardness == HARDNESS) { lo = 0.1; hi = 0.35; return true; }
     if (m == Mode::T && hardness == 0.0) { lo = 0.1; hi = 0.3; return true; }
     return false;
 }
@@ -182,8 +185,46 @@ inline bool supported(Mode m, double bias_ma, double hardness = HARDNESS) {   //
     return envelope(m, hardness, lo, hi) && lo - 1e-9 <= bias_ma && bias_ma <= hi + 1e-9;
 }
 
-// ---- quality (stage.QUALITY): no pre-warp, no eco -----------------------------------------------------------------
-inline constexpr Quality STANDARD{8, 0.0}, HQ{16, 0.0};
+// ---- quality (#113): plain oversampling factors, and the offered tiers as target internal rates ---------------------
+// OS8 / OS16 / OS32: plain trapezoidal at a fixed factor (no pre-warp). OS8 and OS16 are the factors of the qualities
+// before #113 (standard 8x, hq 16x, stage.QUALITY), at which every committed record, vector and benchmark was made;
+// they keep those names' meaning out of the offered tiers.
+inline constexpr Quality OS8{8, 0.0}, OS16{16, 0.0}, OS32{32, 0.0};
+// The pre-#113 names of OS8 / OS16, kept only so an older harness still compiles against this core (bench-6as6.yml's
+// paired control builds the base branch's bench_6as6.cpp against the head's core). Not the offered tiers.
+[[deprecated("8x, the pre-#113 standard: use OS8, or tier_quality(Tier::standard, fs) for the offered tier")]]
+inline constexpr Quality STANDARD = OS8;
+[[deprecated("16x, the pre-#113 hq: use OS16, or tier_quality(Tier::hq, fs) for the offered tier")]]
+inline constexpr Quality HQ = OS16;
+
+/* The offered qualities (Michael's decision on #113, 25 Dec 2026, decision 4): each is a TARGET INTERNAL RATE,
+ * TIER_OS_48K[tier] x 48 kHz, so the factor halves as the host rate doubles:
+ *   Eco       8x at 44.1 / 48 kHz (352.8 / 384 kHz). Not held to the inaudibility criterion: a measured-baseline
+ *             ratchet (1.5 dB) instead (cpp/inaudible_6as6.py).
+ *   Standard  16x (705.6 / 768 kHz), k140: the inaudibility criterion (dk6as6/inaudible.py) for inputs below 20 kHz.
+ *   HQ        32x (1411.2 / 1536 kHz), k140: the criterion with at least HQ_MARGIN_DB to spare (stage.HQ_BAR_DB) on
+ *             the measured tone grid GRID_HZ up to 19997 Hz (#217); heavy CPU (a render tier).
+ * tier_os(t, fs) is the power of two nearest the target in log2 (fs * os within a factor sqrt 2 of it), in
+ * [2, MAX_OS]: 88.2 / 96 kHz run 4x / 8x / 16x, 176.4 / 192 kHz 2x / 4x / 8x. 0 for a rate that is not finite and
+ * positive. Measured at 44.1 and 48 kHz (and spot-checked at the higher rates, dk6as6/RESULTS.md, #113); at a host
+ * rate below 44.1 kHz HQ is clamped to MAX_OS, an internal rate below its target. */
+enum class Tier : std::uint8_t { eco = 0, standard = 1, hq = 2 };
+inline constexpr int N_TIERS = 3;
+inline constexpr int TIER_OS_48K[N_TIERS] = {8, 16, 32};     // stage.TIER_OS
+inline constexpr double TIER_BASE_FS = 48000.0;
+// HQ's required criterion margin (#113, decision 4), held at its stated one-decimal precision (stage.HQ_BAR_DB) on the
+// measured tone grid GRID_HZ up to 19997 Hz (#217: +18.33 dB at 19999 Hz at 44.1 kHz, outside the claim)
+inline constexpr double HQ_MARGIN_DB = 18.5;
+constexpr int tier_os(Tier t, double fs) {
+    const int k = int(t);
+    if (!(fs > 0.0 && fs < INFINITY) || k < 0 || k >= N_TIERS) return 0;
+    const double target = TIER_OS_48K[k] * TIER_BASE_FS;
+    int os = 2;
+    // the next factor is nearer the target (in log2) while fs * os * sqrt 2 is still below it
+    while (os < dkcore::MAX_OS && fs * os * 1.4142135623730951 < target) os *= 2;
+    return os;
+}
+constexpr Quality tier_quality(Tier t, double fs) { return Quality{tier_os(t, fs), 0.0}; }
 
 // ---- the post-distortion low-pass (#103), dk6as6/lpf.py ----------------------------------------------------------
 // Sources and labels: lpf.py's docstring (the #103 research comment). 12 dB/oct after the stage (sourced); positions
@@ -1846,6 +1887,10 @@ struct Stats {                            // audio-thread side; since reset()
 struct Record { double* vgk = nullptr; double* vg2k = nullptr; double* vak = nullptr; double* ig1 = nullptr;
                 double* ipk = nullptr; std::uint16_t* it = nullptr; };
 
+/* A stage's per-sample histories (StageT::export_state / import_state, #194): the capacitor states as the deviation
+ * from the pack's x_dc (#70), the nonlinear currents, and the previous sample's currents (the warm start's). */
+struct VoiceState { double x[NX], i[NI_MAX], q[NI_MAX]; };
+
 template <int MaxOs> class StageT {
 public:
     using Resampler = dkcore::ResamplerT<double, dkcore::K140_FIRST_MAX_TAPS, dkcore::K140_LATER_TAPS, MaxOs>;
@@ -1853,7 +1898,7 @@ public:
                   "the stage's resampler holds both designs");
 
     // ---- non-RT, never concurrently with process() ------------------------------------------------------------
-    Status prepare(double fs_base, Quality q = STANDARD, const Settings& s = Settings{}) {
+    Status prepare(double fs_base, Quality q = OS8, const Settings& s = Settings{}) {
         prepared_ = false;
         if (!(fs_base > 0.0) || !std::isfinite(fs_base) || q.prewarp_hz > 0.0) return Status::bad_argument;
         Pack p;
@@ -2011,8 +2056,48 @@ public:
     Lpf lpf_position() const { return lpf_.position(); }
     const PostFilter& post_filter() const { return lpf_; }
 
+    // ---- a voice whose Newton solves run elsewhere (#194: LiveStereoStageT's two-lane kernel) ----------------------
+    // Audio thread. The histories (VoiceState), relative to pack(): a state exported here and imported into a voice
+    // running the same pack continues exactly where this one is.
+    void export_state(VoiceState& s) const noexcept {
+        for (int j = 0; j < NX; ++j) s.x[j] = x_[j];
+        for (int k = 0; k < NI_MAX; ++k) { s.i[k] = i_[k]; s.q[k] = q_[k]; }
+    }
+    void import_state(const VoiceState& s) noexcept {
+        for (int j = 0; j < NX; ++j) x_[j] = s.x[j];
+        for (int k = 0; k < NI_MAX; ++k) { i_[k] = s.i[k]; q_[k] = s.q[k]; }
+    }
+    /* Run a's pack from the next sample, at a's place on the line (its bias, whether the pack is exact there, whether a
+     * move is planned), keeping this voice's absolute capacitor histories x_dc + x. a must be prepared at this voice's
+     * internal rate on the same line. The plan's own end points are not copied: this is for a voice whose controller
+     * planned the same move from the same pack as a's (LiveStereoStageT's channels). Bounded: a pack copy. */
+    void mirror_line_from(const StageT& a) noexcept {
+        for (int j = 0; j < NX; ++j) x_[j] += pack_.x_dc[j] - a.pack_.x_dc[j];
+        pack_ = a.pack_;
+        b_line_ = a.b_line_;
+        at_exact_ = a.at_exact_;
+        planned_ = a.planned_;
+    }
+    // the valve law of the next solves (#164: Fast / Exact); the DC point, the matrices and the histories are kept
+    void set_math(LawMath m) noexcept { pack_.math = m; }
+    bool line_planned() const { return planned_; }       // a move along line() is planned and not yet at its end
+
 private:
+    template <int> friend class LiveStereoStageT;   // the hooks below only (#194): no field of this class
     friend struct AdaptiveOsProbe;  // #148 research access to prepared packs and histories, separate from #115.
+
+    // ---- the shared kernel's hooks (LiveStereoStageT): one internal-rate step of this voice around a solve that runs
+    // elsewhere, as run() does it with unity drive. Audio thread.
+    // a base-rate input sample into the upsampler (non-finite: 0, counted)
+    void lane_up(double x, double (&u)[MaxOs]) noexcept {
+        if (!std::isfinite(x)) { x = 0.0; ++stats_.nonfinite_inputs; }
+        rs_.up(x, u);
+    }
+    // the bias line at internal-rate bias b, with the solver's histories x (line_follow), while a move is planned
+    template <class T> void lane_follow(double b, T (&x)[NX]) noexcept { if (planned_) line_follow(b, x); }
+    double lane_filter(double y) noexcept { return lpf_.tick(y); }
+    double lane_down(const double (&y)[MaxOs]) noexcept { return rs_.down(y); }
+    Stats& lane_stats() noexcept { return stats_; }
 
     Status install(double fs_base, int os, const Pack& p, Lpf lpf, const FirDesign& fir) {
         line_ = nullptr;
@@ -2095,7 +2180,7 @@ private:
     // One internal sample's bias on the line (#115, after line_plan): the matrices and the rest constants at bias b
     // (clamped), referenced to the plan's currents, the table's Rk corrected along the move; x re-expressed so that the
     // absolute history x_dc + x is kept, as #73 does. At the plan's end the exact pack (final_). Nothing when there.
-    void line_follow(double b) noexcept {
+    template <class T> void line_follow(double b, T (&x)[NX]) noexcept {
         const double bl = line_->clamp(b);
         if (bl == b_line_) return;
         double xo[NX];
@@ -2115,7 +2200,7 @@ private:
             pack_.supported = supported(pack_.mode, bl, pack_.g.hardness);
             at_exact_ = false;
         }
-        for (int i = 0; i < NX; ++i) x_[i] = x_[i] + (xo[i] - pack_.x_dc[i]);
+        for (int i = 0; i < NX; ++i) x[i] = x[i] + dkcore::simd::bcast<T>(xo[i] - pack_.x_dc[i]);
         b_line_ = bl;
         ++stats_.line_updates;
     }
@@ -2131,7 +2216,7 @@ private:
             if (!std::isfinite(x)) { x = 0.0; ++stats_.nonfinite_inputs; }
             rs_.up(x, u);
             for (int j = 0; j < os; ++j) {
-                if (bias && planned_) line_follow(j == os - 1 ? bias[i] : b0 + db * double(j + 1) / double(os));
+                if (bias && planned_) line_follow(j == os - 1 ? bias[i] : b0 + db * double(j + 1) / double(os), x_);
                 y[j] = lpf_.tick(tick<GRID, M>(u[j], rec, i * std::size_t(os) + std::size_t(j)));
             }
             const double yd = rs_.down(y);
@@ -2214,7 +2299,7 @@ using Stage = StageT<dkcore::MAX_OS>;
  * = -60 dBFS at Drive 1 in the plugin), and the input must explain the output, the squared correlation R^2 of the
  * two reaching LIVE_BRIDGE_MIN_R2. And, independently of both (review round 3: a 20 Hz input can correlate with a
  * Bias thump over the window, R^2 0.68, gain 3 170), the gain must be one the stage can have: |g| at most
- * LIVE_BRIDGE_MAX_GAIN times the output gain. The stage's largest small-signal gain is 15.15 (T at its 0.5 mA cap;
+ * LIVE_BRIDGE_MAX_GAIN times the output gain. The stage's largest small-signal gain is 15.15 (T at 0.5 mA, its cap before #113;
  * measured over P1 / T / P2, 0.1-0.6 mA, 10 Hz-15 kHz, 1 mV-8 V; RESULTS-smoothing-6as6.md), so 20 leaves a 1.3x
  * margin, and a fit above it is contamination, not gain: rejected, not clamped. Otherwise the bridge is silent for
  * that switch: the old mode fades out to silence and the new mode fades in from it. Whatever the fit, the bridge is
@@ -2252,8 +2337,8 @@ inline Status build_lines(Lines& out, double fs, const Settings& base, const Lin
  *   Bias  set_bias(mA) is read once per block; the bias ramps linearly to it over LIVE_RAMP_S of base-rate time, one
  *         pack per internal sample along the mode's BiasLine (no build_pack, no matrix inversion, no lock, no
  *         allocation), and lands on the exact pack (BiasLine::exact). A new target re-plans the ramp from where it is.
- *         The ramp is in the union of the modes' ranges; the voice clamps it to its mode's (T: to 0.5 mA in the
- *         plugin).
+ *         The ramp is in the union of the modes' ranges; the voice clamps it to its mode's (T: to 0.35 mA in the
+ *         plugin, #113).
  *   Mode  set_mode() is read once per block. A switch: fade-out (the old mode into the bridge), bridge (the voice
  *         installed at the new mode and the current bias, StageT::install_line: a pack copy and exact(), bounded; its
  *         output discarded), fade-in (the bridge into the new mode); see LIVE_* above. Never more than one voice: the
@@ -2344,66 +2429,12 @@ public:
         dkcore::ScopedFlushDenormals ftz;
         if (!prepared_) { for (std::size_t i = 0; i < n; ++i) out[i] = 0.0; return; }
         read_targets();
-        constexpr std::uint32_t mask = RING - 1;
-        static_assert((RING & (RING - 1)) == 0, "the bridge's ring is a power of two");
         for (std::size_t off = 0; off < n;) {
-            if (phase_ == Phase::idle && want_ != voice_.pack().mode && !failed_) start_switch();
-            std::size_t len = n - off < std::size_t(SUB) ? n - off : std::size_t(SUB);
-            if (phase_ != Phase::idle && std::size_t(left_) < len) len = std::size_t(left_);
-            const double* bp = nullptr;
-            const double b_start = b_;
-            if (b_left_ > 0) {                           // the bias at the end of each base sample of this sub-block
-                for (std::size_t i = 0; i < len; ++i) {
-                    if (b_left_ > 0) {
-                        --b_left_;
-                        b_ = b_left_ == 0 ? b_tgt_ : b_ + b_step_;
-                    }
-                    bias_[i] = b_;
-                }
-                bp = bias_;
-            }
-            // the driven input into the bridge's delay line (read first: in and out may alias), then the voice
-            for (std::size_t i = 0; i < len; ++i) {
-                const double x = drive_ * in[off + i];
-                ring_[(pos_ + std::uint32_t(i)) & mask] = std::isfinite(x) ? x : 0.0;
-            }
-            voice_.process_line(in + off, y_, len, bp, b_start);
-            for (std::size_t i = 0; i < len; ++i) {
-                const double xd = ring_[(pos_ + std::uint32_t(i) - std::uint32_t(lat_)) & mask], y = y_[i];
-                double o = y;
-                switch (phase_) {
-                case Phase::idle:                       // the bridge's gain, tracked: leaky least squares of y on xd
-                    sxy_ = ls_a_ * sxy_ + y * xd;
-                    sxx_ = ls_a_ * sxx_ + xd * xd;
-                    syy_ = ls_a_ * syy_ + y * y;
-                    // a finite input far outside any signal (e.g. the largest double) overflows the sums, and leaky
-                    // sums never recover from inf / NaN: start the fit again (review round 4)
-                    if (!(std::isfinite(sxy_) && std::isfinite(sxx_) && std::isfinite(syy_))) sxy_ = sxx_ = syy_ = 0.0;
-                    break;
-                case Phase::fade_out: {
-                    const double w = double(out_len_ - left_ + int(i) + 1) / double(out_len_);
-                    o = (1.0 - w) * y + w * g_ * xd;
-                    break;
-                }
-                case Phase::bridge:
-                    o = g_ * xd;
-                    break;
-                case Phase::fade_in: {
-                    const double w = double(in_len_ - left_ + int(i) + 1) / double(in_len_);
-                    o = (1.0 - w) * g_ * xd + w * y;
-                    break;
-                }
-                }
-                // the bridge multiplies the input outside the voice's own output check: a finite input far outside
-                // any signal can overflow it. Written as 0 and counted, as the voice does (review round 4).
-                if (!std::isfinite(o)) { o = 0.0; ++nonfinite_; }
-                out[off + i] = o;
-            }
-            pos_ = (pos_ + std::uint32_t(len)) & mask;
-            if (phase_ != Phase::idle) {
-                left_ -= int(len);
-                if (left_ == 0) next_phase();
-            }
+            const std::size_t len = sub_length(n - off);
+            const double start = b_;
+            const double* bp = begin_sub(in + off, len);
+            voice_.process_line(in + off, y_, len, bp, start);
+            end_sub(out + off, len);
             off += len;
         }
     }
@@ -2433,8 +2464,80 @@ public:
     std::uint64_t bridge_nonfinite_outputs() const { return nonfinite_; }
     // non-converged samples since reset() (the voice's count is kept when it is re-installed at a new mode)
     std::uint64_t nonconverged() const { return retired_nonconv_ + voice_.stats().nonconverged; }
+    // the last install of the mode target failed (the old mode runs on); not retried until the target changes
+    bool switch_failed() const { return failed_; }
 
 private:
+    template <int> friend class LiveStereoStageT;   // the sub-block driver below only (#194): no field of this class
+    Voice& voice_rt() noexcept { return voice_; }   // the driver's: the voice that runs this channel
+    double* sub_out() noexcept { return y_; }       // the driver's: the voice's output for the current sub-block
+    static constexpr std::uint32_t mask = RING - 1;
+    static_assert((RING & (RING - 1)) == 0, "the bridge's ring is a power of two");
+
+    // The mono and stereo drivers share the same sub-block boundaries, bias clock and per-channel bridge.
+    std::size_t sub_length(std::size_t n) noexcept {
+        if (phase_ == Phase::idle && want_ != voice_.pack().mode && !failed_) start_switch();
+        std::size_t len = n < std::size_t(SUB) ? n : std::size_t(SUB);
+        if (phase_ != Phase::idle && std::size_t(left_) < len) len = std::size_t(left_);
+        return len;
+    }
+    const double* begin_sub(const double* in, std::size_t len) noexcept {
+        const double* bp = nullptr;
+        if (b_left_ > 0) {                           // the bias at the end of each base sample of this sub-block
+            for (std::size_t i = 0; i < len; ++i) {
+                if (b_left_ > 0) {
+                    --b_left_;
+                    b_ = b_left_ == 0 ? b_tgt_ : b_ + b_step_;
+                }
+                bias_[i] = b_;
+            }
+            bp = bias_;
+        }
+        // the driven input into the bridge's delay line (read first: in and out may alias), then the voice
+        for (std::size_t i = 0; i < len; ++i) {
+            const double x = drive_ * in[i];
+            ring_[(pos_ + std::uint32_t(i)) & mask] = std::isfinite(x) ? x : 0.0;
+        }
+        return bp;
+    }
+    void end_sub(double* out, std::size_t len) noexcept {
+        for (std::size_t i = 0; i < len; ++i) {
+            const double xd = ring_[(pos_ + std::uint32_t(i) - std::uint32_t(lat_)) & mask], y = y_[i];
+            double o = y;
+            switch (phase_) {
+            case Phase::idle:                       // the bridge's gain, tracked: leaky least squares of y on xd
+                sxy_ = ls_a_ * sxy_ + y * xd;
+                sxx_ = ls_a_ * sxx_ + xd * xd;
+                syy_ = ls_a_ * syy_ + y * y;
+                // a finite input far outside any signal (e.g. the largest double) overflows the sums, and leaky
+                // sums never recover from inf / NaN: start the fit again (review round 4)
+                if (!(std::isfinite(sxy_) && std::isfinite(sxx_) && std::isfinite(syy_))) sxy_ = sxx_ = syy_ = 0.0;
+                break;
+            case Phase::fade_out: {
+                const double w = double(out_len_ - left_ + int(i) + 1) / double(out_len_);
+                o = (1.0 - w) * y + w * g_ * xd;
+                break;
+            }
+            case Phase::bridge:
+                o = g_ * xd;
+                break;
+            case Phase::fade_in: {
+                const double w = double(in_len_ - left_ + int(i) + 1) / double(in_len_);
+                o = (1.0 - w) * g_ * xd + w * y;
+                break;
+            }
+            }
+            // the bridge multiplies the input outside the voice's own output check: a finite input far outside
+            // any signal can overflow it. Written as 0 and counted, as the voice does (review round 4).
+            if (!std::isfinite(o)) { o = 0.0; ++nonfinite_; }
+            out[i] = o;
+        }
+        pos_ = (pos_ + std::uint32_t(len)) & mask;
+        if (phase_ != Phase::idle) {
+            left_ -= int(len);
+            if (left_ == 0) next_phase();
+        }
+    }
     enum class Phase : std::uint8_t { idle, fade_out, bridge, fade_in };
     void read_targets() noexcept {
         const double t = bias_t_.load(std::memory_order_relaxed);
