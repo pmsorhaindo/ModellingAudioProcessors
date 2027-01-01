@@ -133,13 +133,19 @@ def _prune(store, keep):
 
 
 def _reuse(exe):
-    """Mark exe's entry used, under its lock, so _prune() keeps it; False if it has been pruned."""
+    """Mark exe's entry used, under its lock, so _prune() keeps it; False if it has been pruned, or the whole store
+    removed (then build() makes it again). Nothing is created unless the executable is there."""
     entry = os.path.dirname(exe)
-    with _lock(entry + ".lock"):
-        if not os.path.isfile(exe):
-            return False
-        os.utime(entry)
-        return True
+    if not os.path.isfile(exe):
+        return False
+    try:
+        with _lock(entry + ".lock"):
+            if not os.path.isfile(exe):
+                return False
+            os.utime(entry)
+            return True
+    except FileNotFoundError:                                 # the store went between the check and the lock
+        return False
 
 
 def _cached(store, name, key, compile_to):

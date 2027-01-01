@@ -77,10 +77,13 @@ def test_failed_uncached_compile_is_not_remembered(tree, monkeypatch):
     assert subprocess.run([exe], capture_output=True, text=True, check=True).stdout == "4"
 
 
-def test_deleted_executable_is_built_again(tree):
+@pytest.mark.parametrize("removed", ["entry", "store", "cache"])
+def test_deleted_executable_is_built_again(tree, removed):
     exe, _ = _fresh()
-    B.shutil.rmtree(os.path.dirname(exe))
+    gone = {"entry": os.path.dirname(exe), "store": tree / "cache" / B._STORE, "cache": tree / "cache"}[removed]
+    B.shutil.rmtree(gone)                                         # e.g. cleared by hand while a process runs
     assert B.build(name="prog") == exe and os.path.isfile(exe)    # memo not cleared
+    assert (tree / "cache" / B._STORE / "CACHEDIR.TAG").read_text() == B._TAG
 
 
 @pytest.mark.parametrize("restore", [False, True])
