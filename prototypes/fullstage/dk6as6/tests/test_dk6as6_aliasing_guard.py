@@ -190,3 +190,55 @@ def test_only_rejects_unknown_keys_and_baseline_updates(monkeypatch, capsys, arg
     assert e.value.code == 2 and "--only" in err
     if "--update-baseline" not in args:                                   # an unknown key lists the valid ones
         assert all(k in err for k in AG.limits_by_key(48000))
+
+
+@pytest.mark.parametrize("fs", AG.RATES)
+@pytest.mark.parametrize("via", ["json", "summary", "symlink"])
+def test_a_report_cannot_be_written_over_a_baseline(monkeypatch, capsys, tmp_path, fs, via):
+    """--json or $GITHUB_STEP_SUMMARY naming a baseline (either rate's, or --baseline's) is rejected before any DSP."""
+    monkeypatch.setattr(AG, "measure", lambda *a: pytest.fail("must reject before DSP"))
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    target = AG.baseline_path(fs)
+    with open(target, "rb") as f:
+        before = f.read()
+    args = ["--workers", "1", "--only", "T/0.5mA/4x"]
+    if via == "json":
+        args += ["--json", os.path.relpath(target)]
+    elif via == "summary":
+        monkeypatch.setenv("GITHUB_STEP_SUMMARY", target)
+    else:
+        link = tmp_path / "report.json"
+        link.symlink_to(target)
+        args += ["--json", str(link)]
+    with pytest.raises(SystemExit) as e:
+        AG.main(args)
+    assert e.value.code == 2 and "baseline" in capsys.readouterr().err
+    with open(target, "rb") as f:
+        assert f.read() == before
+
+
+def test_a_custom_baseline_is_protected_too(monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(AG, "measure", lambda *a: pytest.fail("must reject before DSP"))
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    custom = tmp_path / "mine.json"
+    custom.write_bytes(open(AG.baseline_path(48000), "rb").read())
+    with pytest.raises(SystemExit) as e:
+        AG.main(["--workers", "1", "--baseline", str(custom), "--json", str(custom)])
+    assert e.value.code == 2 and "baseline" in capsys.readouterr().err
+
+
+def test_a_partial_json_report_names_its_scope(monkeypatch, capsys, tmp_path):
+    """A partial report says what it checked: `only` is the selector and `checked_keys` the keys measured."""
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    seen = []
+    monkeypatch.setattr(AG, "measure", _measure_baseline({}, seen))
+    out = tmp_path / "partial.json"
+    assert AG.main(["--workers", "1", "--only", "P1/0.6mA/standard", "--json", str(out)]) == 0
+    r = json.load(open(out))
+    want = [AG.key("P1", 0.6, "standard", d) for d in (2.0, 8.0)]
+    assert r["passed"] and r["only"] == "P1/0.6mA/standard" and r["checked_keys"] == want
+    assert sorted(r["measured"]) == sorted(want) and {row["key"] for row in r["rows"]} == set(want)
+    assert AG.main(["--workers", "1", "--json", str(out)]) == 0
+    r = json.load(open(out))
+    assert r["only"] is None and r["checked_keys"] == list(AG.limits_by_key(48000))
+    capsys.readouterr()

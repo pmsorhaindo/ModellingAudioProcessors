@@ -21,7 +21,9 @@ Run (from prototypes/fullstage):
   python -m dk6as6.aliasing_guard [--fs 44100] [--workers N] [--json out.json]     exit status 1 on any failure
   python -m dk6as6.aliasing_guard --only T/0.5mA/standard      one part of it, while working on that setting
   python -m dk6as6.aliasing_guard [--fs 44100] --update-baseline --reason "..."
-Writes a markdown table to $GITHUB_STEP_SUMMARY when that is set. The CI job `aliasing (6as6)` runs both rates.
+Writes a markdown table to $GITHUB_STEP_SUMMARY when that is set. --json and $GITHUB_STEP_SUMMARY may not name a
+baseline file. The --json report's `only` (null for the whole guard) and `checked_keys` say what it checked. The CI
+job `aliasing (6as6)` runs both rates.
 """
 import argparse
 import json
@@ -184,6 +186,15 @@ def method(fs):
                 settle_s=A6.SETTLE_S, window_s=CI_WINDOW_S, band_hz=BAND_HZ, mask_bins=MASK_BINS)
 
 
+def _writes_a_baseline(path, baselines):
+    """True if writing a report to path would replace or append to one of the baseline files."""
+    if not path:
+        return False
+    real = os.path.realpath(path)
+    return any(real == os.path.realpath(b) or (os.path.exists(path) and os.path.exists(b) and os.path.samefile(path, b))
+               for b in baselines)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="6AS6 CI aliasing guard: absolute limits plus a per-tone ratchet (#113).")
     ap.add_argument("--workers", type=int, default=os.cpu_count())
@@ -200,6 +211,11 @@ def main(argv=None):
     if a.update_baseline and not (a.reason and a.reason.strip()):
         ap.error("--update-baseline needs --reason \"...\" (stored in the baseline; also put it in the commit)")
     a.baseline = a.baseline or baseline_path(a.fs)
+    baselines = {a.baseline, *(baseline_path(fs) for fs in RATES)}
+    if _writes_a_baseline(a.json, baselines):
+        ap.error(f"--json {a.json} is a baseline; write the report somewhere else")
+    if _writes_a_baseline(os.environ.get("GITHUB_STEP_SUMMARY"), baselines):
+        ap.error("$GITHUB_STEP_SUMMARY is a baseline; the summary would be appended to it")
     try:
         base = G.load_baseline(a.baseline)
     except ValueError as exc:
@@ -225,9 +241,10 @@ def main(argv=None):
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         open(os.environ["GITHUB_STEP_SUMMARY"], "a").write(md)
     if a.json:
-        json.dump(dict(passed=not G.failed(rows), tolerance_db=G.TOLERANCE_DB, wall_s=wall, workers=a.workers,
-                       python=platform.python_version(), git_rev=G.git_rev(), method=method(a.fs), baseline=base,
-                       rows=rows, measured=measured, records=recs), open(a.json, "w"), indent=1)
+        json.dump(dict(passed=not G.failed(rows), only=a.only, checked_keys=list(limits), tolerance_db=G.TOLERANCE_DB,
+                       wall_s=wall, workers=a.workers, python=platform.python_version(), git_rev=G.git_rev(),
+                       method=method(a.fs), baseline=base, rows=rows, measured=measured, records=recs),
+                  open(a.json, "w"), indent=1)
     if a.update_baseline:
         over = [r for r in rows if r["status"] in ("FAIL limit", "FAIL not measured")]
         if over:
