@@ -32,7 +32,8 @@ Guard (CI, per rate): for every tier x setting x drive x post-filter position, t
 the committed sweep (cpp/inaudible_6as6.json), re-measured on the default path, against the tier's bar and its committed
 baseline (cpp/inaudible_6as6_baseline[_44100].json, format FORMAT; written only from the default path). --math fast
 --stereo runs the same keys on the fast law and the two-lane kernel (what the plugin runs), against the same bars and
-baselines.
+baselines: each run puts the 2 V and 8 V points of a tier x setting x post-filter position on the two lanes, one each,
+and measures both (PR #210).
 
 Run from prototypes/fullstage:
   python -m cpp.inaudible_6as6 sweep [--workers N]        -> .dispatch/scratch JSONL (resumable)
@@ -98,25 +99,39 @@ def latency(fs, os_):
     return Resampler(fs, os_, "fir", fir=S.fir_design("k140", fs)).latency_samples
 
 
-def measure(fs, tier, mode, bias, drive, lpf, tone, window=WINDOW_S, settle=SETTLE_S, opts=None):
-    """One point on the C++ core at the tier's factor for fs (the default design, k140)."""
+def measure_lanes(fs, tier, mode, bias, lpf, points, window=WINDOW_S, settle=SETTLE_S, opts=None):
+    """The records of one `test_core_6as6 cli` run at one setting, on the C++ core at the tier's factor for fs (the
+    default design, k140): `points` is one (drive, tone), or, on the two-lane kernel (opts stereo), two: (left, right).
+    The lanes share the stage's settings and are independent; the drive is the input's level, so two points that differ
+    only in drive and tone share a run. wall_s is the run's time per point."""
     opts = CLI_OPTS if opts is None else opts
+    if not 1 <= len(points) <= (2 if opts.get("stereo") else 1):
+        raise ValueError(f"{len(points)} points: one, or two on the two-lane kernel")
     os_ = S.tier_os(tier, fs)
     n, n0 = int(round(window * fs)), int(round(settle * fs))
-    m = tone_bin(tone, n, fs)
     L = latency(fs, os_)
-    x = drive * np.sin(2 * np.pi * m * np.arange(n0 + n + L) / n)
+    bins = [tone_bin(tone, n, fs) for _, tone in points]
+    x = [drive * np.sin(2 * np.pi * m * np.arange(n0 + n + L) / n) for (drive, _), m in zip(points, bins)]
     t0 = time.perf_counter()
-    y, _, info = VC.cli(x, fs, os_, mode, bias, S.HARDNESS, lpf=lpf, fir="default", **opts)
-    wall = time.perf_counter() - t0
+    y, _, info = VC.cli(x[0], fs, os_, mode, bias, S.HARDNESS, lpf=lpf, fir="default", **opts,
+                        **(dict(right=x[1]) if x[1:] else {}))
+    wall = (time.perf_counter() - t0) / len(points)
     if info["latency_samples"] != L or info["fir"] != "k140":
         raise RuntimeError(f"C++ latency {info['latency_samples']} / fir {info['fir']} != {L} / k140")
-    a = IN.assess(y[n0 + L:n0 + L + n], m, fs, os_)
-    st = info["stats"]
-    return dict(fs=int(fs), tier=tier, os=os_, mode=mode, bias_ma=float(bias), drive=float(drive), lpf=lpf,
-                tone=int(tone), f_hz=m * fs / n, window_s=window, settle_s=settle, math=opts.get("math", "libm"),
-                stereo=bool(opts.get("stereo", False)), nonconverged=int(st["nonconverged"]),
-                restarted=int(st["restarted"]), out_of_law=int(st["out_of_law"]), wall_s=wall, **a)
+    out = []
+    for (drive, tone), m, lane, st in zip(points, bins, y if x[1:] else [y], (info["stats"], info.get("stats_right"))):
+        a = IN.assess(lane[n0 + L:n0 + L + n], m, fs, os_)
+        out.append(dict(fs=int(fs), tier=tier, os=os_, mode=mode, bias_ma=float(bias), drive=float(drive), lpf=lpf,
+                        tone=int(tone), f_hz=m * fs / n, window_s=window, settle_s=settle,
+                        math=opts.get("math", "libm"), stereo=bool(opts.get("stereo", False)),
+                        nonconverged=int(st["nonconverged"]), restarted=int(st["restarted"]),
+                        out_of_law=int(st["out_of_law"]), wall_s=wall, **a))
+    return out
+
+
+def measure(fs, tier, mode, bias, drive, lpf, tone, window=WINDOW_S, settle=SETTLE_S, opts=None):
+    """One point on the C++ core at the tier's factor for fs (the default design, k140)."""
+    return measure_lanes(fs, tier, mode, bias, lpf, [(drive, tone)], window, settle, opts)[0]
 
 
 def point(r):
@@ -125,6 +140,27 @@ def point(r):
 
 def _job(j):
     return measure(**j)
+
+
+def jpoint(j):
+    """point() of a job dict."""
+    return (int(j["fs"]), j["tier"], j["mode"], float(j["bias"]), float(j["drive"]), j["lpf"], int(j["tone"]))
+
+
+def lane_groups(jobs, stereo):
+    """Job dicts in groups for one run each: on the two-lane kernel two at a time where only the drive and the tone
+    differ (measure_lanes), else one."""
+    if not stereo:
+        return [[j] for j in jobs]
+    by = {}
+    for j in jobs:
+        by.setdefault((j["fs"], j["tier"], j["mode"], j["bias"], j["lpf"]), []).append(j)
+    return [g[i:i + 2] for g in by.values() for i in range(0, len(g), 2)]
+
+
+def _lanes_job(g):
+    j = g[0]
+    return measure_lanes(j["fs"], j["tier"], j["mode"], j["bias"], j["lpf"], [(x["drive"], x["tone"]) for x in g])
 
 
 def plan(rates=RATES, settings=SETTINGS, tones=TONES, drives=DRIVES):
@@ -145,8 +181,7 @@ def load(path=JSONL):
 
 def run(jobs, workers, path=JSONL):
     done = load(path)
-    todo = [j for j in jobs if (int(j["fs"]), j["tier"], j["mode"], float(j["bias"]), float(j["drive"]), j["lpf"],
-                                int(j["tone"])) not in done]
+    todo = [j for j in jobs if jpoint(j) not in done]
     print(f"{len(jobs) - len(todo)} done, {len(todo)} to run -> {path}", flush=True)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     VC.exe()                                          # build once, before the pool
@@ -251,20 +286,27 @@ def read_baseline(fs):
     return base
 
 
-def guard(fs, workers, json_out=None, update=False, reason=None):
-    pts = guard_points(fs)
+def guard_jobs(fs):
+    """[(key, job dict)] for guard_points(fs)."""
     jobs = []
-    for k, tone in pts.items():
+    for k, tone in guard_points(fs).items():
         tier, setting, drive, lpf = k.split("/")
         mode, bias = setting.split()[0], float(setting.split()[1])
         jobs.append((k, dict(fs=fs, tier=tier, mode=mode, bias=bias, drive=float(drive[:-1]), lpf=lpf, tone=tone)))
+    return jobs
+
+
+def guard(fs, workers, json_out=None, update=False, reason=None):
+    jobs = guard_jobs(fs)
     VC.exe()
     t0 = time.perf_counter()
+    # on the two-lane kernel, a key's 2 V and 8 V points share a run, one per lane, and both are measured
+    groups = lane_groups([j for _, j in jobs], CLI_OPTS.get("stereo"))
     with ProcessPoolExecutor(workers, initializer=_init_guard, initargs=(VC.EXE, CLI_OPTS)) as ex:
-        res = list(ex.map(_job, [j for _, j in jobs]))
-    measured = {k: {f: r[f] for f in ("margin_db", "worst_hz", "worst_dbfs", "tone", "os", "nonconverged",
-                                      "out_of_law")}
-                for (k, _), r in zip(jobs, res)}
+        res = {point(r): r for rr in ex.map(_lanes_job, groups) for r in rr}
+    measured = {k: {f: res[jpoint(j)][f] for f in ("margin_db", "worst_hz", "worst_dbfs", "tone", "os",
+                                                   "nonconverged", "out_of_law")}
+                for k, j in jobs}
     wall = time.perf_counter() - t0
     if update:
         if CLI_OPTS:

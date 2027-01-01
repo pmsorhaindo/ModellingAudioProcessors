@@ -356,7 +356,8 @@ Standard must pass the criterion (margin ≥ 0), HQ by ≥ 18.45 dB (`stage.HQ_B
 decimal, on the measured tone grid `GRID_HZ` up to 19,997 Hz, #217; dk6as6/RESULTS.md), Eco only its ratchet; every point within 1.5 dB of its committed margin
 (`inaudible_6as6_baseline[_44100].json`); and, as #104's guard, any point with a non-converged or out-of-law sample
 fails whatever its margin (`FAIL solver`). A second step runs the same keys on the fast law and the two-lane kernel
-(what the plugin runs) against the same bars and baselines. To update a baseline intentionally:
+(what the plugin runs) against the same bars and baselines, a key's 2 V and 8 V points on the two lanes of one run, both
+measured. To update a baseline intentionally:
 `python -m cpp.inaudible_6as6 guard --fs N --update-baseline --reason "..."` (refused while any Standard or HQ point is
 under its bar, or any point has a non-converged or out-of-law sample).
 

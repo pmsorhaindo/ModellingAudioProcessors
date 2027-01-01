@@ -255,6 +255,7 @@ jobs:
       - name: 6AS6 C++ aliasing guard, quality tiers (criterion / HQ margin / Eco ratchet + baseline ratchet)
         run: python -m cpp.inaudible_6as6 guard --fs ${{ matrix.fs }} --workers "$(nproc)" --json inaudible_6as6_cpp_${{ matrix.fs }}.json
       # #135: the same bars and baselines on the fast valve law, run on the two-lane kernel (what the plugin runs)
+      # (PR #210: a key's 2 V and 8 V points share a run, one per lane, and both are measured)
       - name: 6AS6 C++ aliasing guard, fast maths on the two-lane kernel (#135)
         if: success() || failure()
         run: python -m cpp.inaudible_6as6 guard --fs ${{ matrix.fs }} --workers "$(nproc)" --math fast --stereo --json inaudible_6as6_cpp_fast_stereo_${{ matrix.fs }}.json

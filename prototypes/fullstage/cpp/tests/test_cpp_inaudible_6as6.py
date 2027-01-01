@@ -129,3 +129,27 @@ def test_one_live_guard_point_reproduces_its_baseline():
     assert r["os"] == 16 and r["nonconverged"] == 0 and r["out_of_law"] == 0
     assert abs(r["margin_db"] - base[k]["margin_db"]) < 0.01
     assert r["margin_db"] >= 0.0
+
+
+def test_stereo_guard_measures_both_lanes():
+    """PR #210: `guard --stereo` puts a key's 2 V and 8 V points on the two lanes of one run, one each: every key once,
+    one setting per run, and each lane reads what the mono stage reads for that point alone (a 0.1 s window; 1e-6 dB,
+    bit-equal on builds that guarantee it), with its own Newton statistics. The mono guard runs one point per run."""
+    jobs = [j for _, j in I.guard_jobs(48000)]
+    assert len(jobs) == len(I.guard_points(48000))
+    assert I.lane_groups(jobs, False) == [[j] for j in jobs]
+    groups = I.lane_groups(jobs, True)
+    assert len(groups) == len(jobs) // 2 and sorted(map(I.jpoint, sum(groups, []))) == sorted(map(I.jpoint, jobs))
+    assert all(len(g) == 2 and {j["drive"] for j in g} == set(I.DRIVES) for g in groups)
+    assert all(len({(j["tier"], j["mode"], j["bias"], j["lpf"]) for j in g}) == 1 for g in groups)
+    with pytest.raises(ValueError):
+        I.measure_lanes(48000, "hq", "T", 0.35, "4k", [(2.0, 1037), (8.0, 1037)], opts={})
+    a, b = (8.0, 19037), (2.0, 4037)
+    kw = dict(window=0.1, settle=0.02)
+    mono = [I.measure(48000, "hq", "T", 0.35, drive, "4k", tone, opts={}, **kw) for drive, tone in (a, b)]
+    pair = I.measure_lanes(48000, "hq", "T", 0.35, "4k", [a, b], opts=dict(stereo=True), **kw)
+    for m, p in zip(mono, pair):
+        assert p["margin_db"] == pytest.approx(m["margin_db"], abs=1e-6), (m, p)
+        assert (p["drive"], p["tone"], p["f_hz"], p["stereo"]) == (m["drive"], m["tone"], m["f_hz"], True)
+        assert all(p[f] == m[f] for f in ("nonconverged", "restarted", "out_of_law")), (m, p)
+    assert abs(mono[0]["margin_db"] - mono[1]["margin_db"]) > 1.0          # swapped lanes would show
