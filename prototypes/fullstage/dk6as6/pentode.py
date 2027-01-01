@@ -90,11 +90,13 @@ def sigmoid(x):
 
 
 def softplus_sigmoid(x):
-    """(softplus(x), sigmoid(x)), bit for bit, from one exp."""
-    if x >= 0.0:
+    """(softplus(x), sigmoid(x)), bit for bit and type for type, from one exp. x = 0 takes the second branch, as in
+    softplus(), so its addend is the float 0.0 and not x (a NumPy scalar x would otherwise make the result one);
+    sigmoid's two branches agree exactly there (1/(1 + 1) = 1/2)."""
+    if x > 0.0:
         e = math.exp(-x)
         return x + math.log1p(e), 1.0 / (1.0 + e)
-    e = math.exp(x)
+    e = math.exp(x)                        # = exp(-|x|) for x <= 0; NaN falls through to NaN, as in both
     return 0.0 + math.log1p(e), e / (1.0 + e)
 
 

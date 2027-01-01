@@ -136,9 +136,12 @@ def _step3(J, K, r):
 
 
 def _finite(J):
-    """True if every entry of currents_grid()'s Jacobian is finite. The sum is finite only if they all are."""
+    """True if every entry of currents_grid()'s Jacobian is finite (its last row's other three are the constant 0.0).
+    Entrywise, not via their sum: the sum of finite NumPy scalars can overflow, which raises under np.errstate."""
     (a, b, c, d), (e, f, g, h), (q, _, _, _) = J
-    return math.isfinite(a + b + c + d + e + f + g + h + q) or all(math.isfinite(x) for row in J for x in row)
+    isfinite = math.isfinite
+    return (isfinite(a) and isfinite(b) and isfinite(c) and isfinite(d) and isfinite(e) and isfinite(f)
+            and isfinite(g) and isfinite(h) and isfinite(q))
 
 
 def _resid3_safe(p, K, i, par, g, jac=True):
