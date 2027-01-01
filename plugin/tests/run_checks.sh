@@ -2,10 +2,12 @@
 # run_checks.sh -- the plugin checks (#22), after `cmake --build plugin/build`.
 #
 #   plugin/tests/run_checks.sh [build-dir]            engine and smoothing tests, VST 3 validator (normal +
-#                                                     extensive), VST 3 null
+#                                                     extensive), VST 3 null, the paths' levels (#181), the factory
+#                                                     presets in both formats (#144; the AU registered in-process from
+#                                                     the build, nothing installed), VST 3 web editor test
 #   plugin/tests/run_checks.sh [build-dir] --au       also: install the AU into ~/Library/Audio/Plug-Ins/Components
 #                                                     (the user's own folder), auval, AU null (arm64, and x86_64
-#                                                     under Rosetta when it is installed)
+#                                                     under Rosetta when it is installed), AU web editor test
 #   PLUGINVAL=/path/to/pluginval                      also: validate each requested format at strictness 10
 #
 # Exits non-zero if any check failed. No signing identity is used (only ad-hoc signatures: the linker's, and the
@@ -33,13 +35,18 @@ VST3="$BUILD/VST3/Release/$BUNDLE_FILE.vst3"
 COMPONENT="$BUILD/AU/$BUNDLE_FILE.component"
 
 # The checks are independent processes, so they run in three lanes at once (CI's macOS runner has three cores). Each
-# lane is sequential and stops at its first failure; its output is printed whole when the lane ends.
+# lane is sequential and stops at its first failure; its output is printed whole when the lane ends. The web editor
+# test runs alone after the lanes (it checks key focus, and pluginval opens editor windows in two of the lanes).
 lane_engine() {
     echo "== engine test (both valve paths: nulls, bypass, live switches, no allocation / lock / syscall, saved state)"
     "$BIN/map_engine_test"
 
     echo "== smoothing test (#73, #115: Drive / Output / Bias moves and 6AS6 Mode switches, block sizes, drive ramp vs aliasing)"
     "$BIN/map_smoothing_test"
+
+    # in-process hosts of the build's bundles (the AU registered in this process), so it does not need the install
+    echo "== factory presets (#144: the table, VST 3 program change, AU factory presets, state round trips)"
+    "$BIN/map_presets_test" "$VST3" --au-bundle "$COMPONENT" | grep -E "FAIL|PASS|info"
 }
 
 lane_vst3() {
@@ -52,10 +59,13 @@ lane_vst3() {
     "$BIN/map_null_vst3" "$VST3"
     "$BIN/map_null_vst3" "$VST3" --fs 44100 --quality 0 --drive 4 --bias 1.0 --output 0.5
     "$BIN/map_null_vst3" "$VST3" --fs 96000 --quality 2 --drive 1 --bias 1.5 --output 1
-    echo "== VST 3 null, 6AS6 path (48 kHz standard P1; 44.1 kHz eco = standard, T at the 0.5 mA cap, 7k; 48 kHz hq P2 4k)"
+    echo "== VST 3 null, 6AS6 path (48 kHz standard 16x P1; 44.1 kHz eco 8x, T at the 0.35 mA cap, 7k; 48 kHz hq 32x P2 4k)"
     "$BIN/map_null_vst3" "$VST3" --valve 0 --seconds 1
-    "$BIN/map_null_vst3" "$VST3" --valve 0 --seconds 0.5 --fs 44100 --quality 0 --drive 4 --bias6 0.6 --mode6 1 --filter6 2
+    "$BIN/map_null_vst3" "$VST3" --valve 0 --seconds 0.5 --fs 44100 --quality 0 --drive 4 --bias6 0.6 --mode6 1 --filter6 2 --math6 1
     "$BIN/map_null_vst3" "$VST3" --valve 0 --seconds 0.5 --quality 2 --drive 1 --bias6 0.45 --mode6 2 --filter6 1
+
+    echo "== levels through the VST 3 (#181: the reference level; the two paths' defaults matched at small signals)"
+    "$BIN/map_level_vst3" "$VST3"
     if [[ -n "${PLUGINVAL:-}" ]]; then
         "$PLUGINVAL" --version
         echo "== pluginval VST 3, strictness 10"
@@ -78,7 +88,7 @@ lane_au() {
     "$BIN/map_null_au" --fs 96000 --quality 2 --drive 1 --bias 1.5 --output 1
     echo "== AU null, 6AS6 path (as the VST 3 ones)"
     "$BIN/map_null_au" --valve 0 --seconds 1
-    "$BIN/map_null_au" --valve 0 --seconds 0.5 --fs 44100 --quality 0 --drive 4 --bias6 0.6 --mode6 1 --filter6 2
+    "$BIN/map_null_au" --valve 0 --seconds 0.5 --fs 44100 --quality 0 --drive 4 --bias6 0.6 --mode6 1 --filter6 2 --math6 1
     "$BIN/map_null_au" --valve 0 --seconds 0.5 --quality 2 --drive 1 --bias6 0.45 --mode6 2 --filter6 1
     if arch -x86_64 /usr/bin/true 2>/dev/null; then
         echo "== AU null, x86_64 slice (Rosetta)"
@@ -118,5 +128,17 @@ done
 if (( ${#FAILED[@]} )); then
     echo "FAIL: ${FAILED[*]} (see the output above)" >&2
     exit 1
+fi
+
+# #105: both editors in a test window (needs a window server, i.e. a logged-in GUI session; MAP_SKIP_UI_TEST=1 skips)
+UI_ARGS=("$VST3")
+[[ $AU == 1 ]] && UI_ARGS+=(--au)
+if [[ "${MAP_SKIP_UI_TEST:-0}" == 1 ]]; then
+    echo "== web editor test: skipped (MAP_SKIP_UI_TEST=1)"
+else
+    echo "== web editor test (VST 3$([[ $AU == 1 ]] && echo " + AU"): page, parameter bridge, key focus, resize, open / close)"
+    # the full per-check listing is long; show the summary lines (pipefail keeps the test's exit status)
+    # --quick: key focus in the default mode 3 only (the full baseline of modes 0-2: map_ui_test without --quick)
+    "$BIN/map_ui_test" "${UI_ARGS[@]}" --quick --cycles 10 | grep -E "FAIL|PASS|info|^==|-> mode"
 fi
 echo "== all plugin checks passed"

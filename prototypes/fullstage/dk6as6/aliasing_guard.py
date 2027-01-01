@@ -19,8 +19,11 @@ dk6as6.aliasing.SETTLE_S (1.25 s; the #102 coupling caps), so a tone moves to th
 
 Run (from prototypes/fullstage):
   python -m dk6as6.aliasing_guard [--fs 44100] [--workers N] [--json out.json]     exit status 1 on any failure
+  python -m dk6as6.aliasing_guard --only T/0.5mA/standard      one part of it, while working on that setting
   python -m dk6as6.aliasing_guard [--fs 44100] --update-baseline --reason "..."
-Writes a markdown table to $GITHUB_STEP_SUMMARY when that is set. The CI job `aliasing (6as6)` runs both rates.
+Writes a markdown table to $GITHUB_STEP_SUMMARY when that is set. --json and $GITHUB_STEP_SUMMARY may not name a
+baseline file. The --json report's `only` (null for the whole guard) and `checked_keys` say what it checked. The CI
+job `aliasing (6as6)` runs both rates.
 """
 import argparse
 import json
@@ -72,6 +75,9 @@ def key(mode, bias, setting, drive):
 # guard the band edge where the shipped FIR failed the quality gate (19957 Hz and up). The C++ core's guard
 # (cpp/aliasing_6as6.py, CI jobs `aliasing (6as6 C++ core, <rate> Hz)`) covers every supported setting with k140; key
 # choice on a k140 assessment of this stage belongs to #113's rework. The worst measured is in the comments.
+# Since #113 (Michael, 25 Dec 2026) the offered qualities are cpp/inaudible_6as6.py's tiers and T is supported only
+# to 0.35 mA: the T 0.5 mA keys below run as experimental (dk6as6.aliasing.measure builds every setting with
+# experimental=True) and stay as a regression ratchet on the model; the bars on what is offered are that module's.
 CI = {
     48000: {
         ("T", 0.5, "4x", 2.0): (-101.8, (19237, 19437, 19637)),
@@ -150,8 +156,10 @@ def _job(a):
     return measure(*a)
 
 
-def run_subset(fs, workers=None):
-    jobs = [(fs, m, b, s, d, f) for (m, b, s, d), (_, tones) in CI[fs].items() for f in tones]
+def run_subset(fs, workers=None, keys=None):
+    """Measure every CI tone at fs, or only those of `keys` (key() strings)."""
+    jobs = [(fs, m, b, s, d, f) for (m, b, s, d), (_, tones) in CI[fs].items() for f in tones
+            if keys is None or key(m, b, s, d) in keys]
     jobs.sort(key=lambda j: -OS[j[3]])                 # the slow (hq) points first
     if workers and workers > 1:
         with ProcessPoolExecutor(workers) as ex:
@@ -178,6 +186,15 @@ def method(fs):
                 settle_s=A6.SETTLE_S, window_s=CI_WINDOW_S, band_hz=BAND_HZ, mask_bins=MASK_BINS)
 
 
+def _writes_a_baseline(path, baselines):
+    """True if writing a report to path would replace or append to one of the baseline files."""
+    if not path:
+        return False
+    real = os.path.realpath(path)
+    return any(real == os.path.realpath(b) or (os.path.exists(path) and os.path.exists(b) and os.path.samefile(path, b))
+               for b in baselines)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="6AS6 CI aliasing guard: absolute limits plus a per-tone ratchet (#113).")
     ap.add_argument("--workers", type=int, default=os.cpu_count())
@@ -186,31 +203,48 @@ def main(argv=None):
     ap.add_argument("--json", help="write the full results here")
     ap.add_argument("--update-baseline", action="store_true")
     ap.add_argument("--reason")
+    ap.add_argument("--only", metavar="TEXT", help="check only the keys containing TEXT, e.g. T/0.5mA/standard, "
+                    "against their usual limits and baselines: a quick local check, not the guard (CI runs every key)")
     a = ap.parse_args(argv)
+    if a.only is not None and a.update_baseline:
+        ap.error("--update-baseline measures every key; it cannot be combined with --only")
     if a.update_baseline and not (a.reason and a.reason.strip()):
         ap.error("--update-baseline needs --reason \"...\" (stored in the baseline; also put it in the commit)")
     a.baseline = a.baseline or baseline_path(a.fs)
+    baselines = {a.baseline, *(baseline_path(fs) for fs in RATES)}
+    if _writes_a_baseline(a.json, baselines):
+        ap.error(f"--json {a.json} is a baseline; write the report somewhere else")
+    if _writes_a_baseline(os.environ.get("GITHUB_STEP_SUMMARY"), baselines):
+        ap.error("$GITHUB_STEP_SUMMARY is a baseline; the summary would be appended to it")
     try:
         base = G.load_baseline(a.baseline)
     except ValueError as exc:
         ap.error(str(exc))
     if base["values"] and base.get("method", {}).get("fs_base") != a.fs:
         ap.error("baseline host rate differs from --fs; each rate has its own baseline file")
+    limits, tones, values = limits_by_key(a.fs), tones_by_key(a.fs), base["values"]
+    if a.only is not None:
+        keys = [k for k in limits if a.only in k]
+        if not keys:
+            ap.error(f"--only {a.only}: no such key at {a.fs} Hz; the keys are {', '.join(limits)}")
+        limits, tones, values = ({k: v for k, v in d.items() if k in keys} for d in (limits, tones, values))
     t0 = time.perf_counter()
-    recs = run_subset(a.fs, a.workers)
+    recs = run_subset(a.fs, a.workers, list(limits))
     wall = time.perf_counter() - t0
     measured = values_by_key(recs)
-    rows = G.compare(measured, base["values"], limits_by_key(a.fs), tones_by_key(a.fs))
+    rows = G.compare(measured, values, limits, tones)
     meta = {k: base[k] for k in ("updated", "reason") if k in base} or None
     md = G.markdown(rows, baseline_meta=meta, wall_s=wall, baseline_name=G.shown_path(a.baseline), fs=a.fs,
-                    title="6AS6 aliasing guard", limit_name="dk6as6.aliasing_guard.CI", module="dk6as6.aliasing_guard")
+                    title="6AS6 aliasing guard" + (f" (only {a.only})" if a.only is not None else ""),
+                    limit_name="dk6as6.aliasing_guard.CI", module="dk6as6.aliasing_guard")
     print(md)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         open(os.environ["GITHUB_STEP_SUMMARY"], "a").write(md)
     if a.json:
-        json.dump(dict(passed=not G.failed(rows), tolerance_db=G.TOLERANCE_DB, wall_s=wall, workers=a.workers,
-                       python=platform.python_version(), git_rev=G.git_rev(), method=method(a.fs), baseline=base,
-                       rows=rows, measured=measured, records=recs), open(a.json, "w"), indent=1)
+        json.dump(dict(passed=not G.failed(rows), only=a.only, checked_keys=list(limits), tolerance_db=G.TOLERANCE_DB,
+                       wall_s=wall, workers=a.workers, python=platform.python_version(), git_rev=G.git_rev(),
+                       method=method(a.fs), baseline=base, rows=rows, measured=measured, records=recs),
+                  open(a.json, "w"), indent=1)
     if a.update_baseline:
         over = [r for r in rows if r["status"] in ("FAIL limit", "FAIL not measured")]
         if over:
