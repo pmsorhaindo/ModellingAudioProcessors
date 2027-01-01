@@ -186,4 +186,7 @@ def test_only_rejects_unknown_keys_and_baseline_updates(monkeypatch, capsys, arg
     monkeypatch.setattr(AG, "measure", lambda *a: pytest.fail("must reject before DSP"))
     with pytest.raises(SystemExit) as e:
         AG.main(["--workers", "1", *args])
-    assert e.value.code == 2 and "--only" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert e.value.code == 2 and "--only" in err
+    if "--update-baseline" not in args:                                   # an unknown key lists the valid ones
+        assert all(k in err for k in AG.limits_by_key(48000))
