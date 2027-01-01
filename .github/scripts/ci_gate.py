@@ -7,7 +7,8 @@ every job is checked by its own name and conclusion:
      the macOS plugin job on drafts, and the Python or the plugin jobs where the `changes` job found them unaffected);
   2. every present job concluded "success", except optional jobs, which may be "skipped";
   3. no other job is present (a new job must be added to EXPECTED, so it cannot escape the gate), skipped or not; the
-     one exception is a skipped matrix job listed under its unexpanded name where that matrix does not run.
+     one exception is a skipped matrix job listed under one of the known unexpanded names (TEMPLATE,
+     PYTHON_TEMPLATES) where that matrix does not run.
 The gate job itself is excluded. Making the "ci gate" check required on main is a repository setting.
 
 Env: GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_TOKEN (actions: read),
@@ -24,6 +25,13 @@ GATE = "ci gate"
 PLUGIN = "plugin (AU + VST3, macos arm64)"
 # The name GitHub gave the skipped macOS matrix job on main's push run 44887386353 (after #128).
 TEMPLATE = "test (fullstage${{ ((matrix.shard && format(' {0}', matrix.shard)) || '') }}, macos arm64)"
+# The names GitHub gave the Linux Python matrix jobs when `changes` skipped them (docs-only run 51681635767). Only these
+# exact names pass as skipped placeholders; a new or renamed matrix job fails the gate until it is listed here.
+PYTHON_TEMPLATES = (
+    "test (${{ matrix.prototype }}${{ ((matrix.shard && format(' {0}', matrix.shard)) || '') }})",
+    "aliasing (6as6, ${{ matrix.fs }} Hz)",
+    "aliasing (6as6 C++ core, ${{ matrix.fs }} Hz)",
+)
 ALWAYS = ("changes", "ruff", "release publish test")  # run on every event, whatever changed
 EXPECTED = [
     "changes",
@@ -65,14 +73,15 @@ def check(jobs, fullstage_macos_expected, plugin_expected, python_expected=True,
     bad = [f"{n}: listed {names.count(n)} times" for n in sorted(set(names)) if names.count(n) > 1]
     for j in jobs:
         n, c = j["name"], j.get("conclusion")
-        template = c == "skipped" and (n == TEMPLATE and not fullstage_macos_expected
-                                       or "${{" in n and not python_expected)
+        template = c == "skipped" and (n == TEMPLATE and not (fullstage_macos_expected and python_expected)
+                                       or n in PYTHON_TEMPLATES and not python_expected)
         skip_ok = n in optional or template
         if not (c == "success" or (c == "skipped" and skip_ok)):
             bad.append(f"{n}: {c}")
         # An unlisted name passes only as a skipped matrix job that was never expanded: GitHub lists a skipped matrix
-        # job once, under its unexpanded name ("test (fullstage${{ ... }}, macos arm64)"). Any other unlisted job
-        # fails, skipped or not.
+        # job once, under its unexpanded name ("test (fullstage${{ ... }}, macos arm64)"). Only TEMPLATE and
+        # PYTHON_TEMPLATES qualify, and only where that matrix does not run. Any other unlisted job fails, skipped or
+        # not.
         if n not in expected and not template:
             bad.append(f"{n}: not in the gate's expected jobs (add it to .github/scripts/ci_gate.py)")
     for n in expected:
@@ -102,7 +111,7 @@ def self_test():
     skipped = lin + [dict(name=n, conclusion="skipped") for n in EXPECTED if is_macos(n)]
     main = lin + [dict(name=TEMPLATE, conclusion="skipped")]
     docs = [dict(name=n, conclusion="success") for n in ALWAYS] + [
-        dict(name=n, conclusion="skipped") for n in (TEMPLATE, "test (${{ matrix.prototype }})", "aliasing", PLUGIN)]
+        dict(name=n, conclusion="skipped") for n in (TEMPLATE, *PYTHON_TEMPLATES, "aliasing", PLUGIN)]
     no_python = [j for j in docs if j["name"] != PLUGIN]
     cases = [
         ("everything passed", ok, True, True, True),
@@ -147,6 +156,11 @@ def self_test():
         ("plugin only: plugin skipped", docs, True, True, False, False),
         ("Python only: plugin skipped", [dict(j, conclusion="skipped") if j["name"] == PLUGIN else j for j in ok],
          True, False, True, True),
+        ("docs only: an unlisted skipped matrix job",
+         docs + [dict(name="test (new${{ matrix.x }})", conclusion="skipped")], True, False, False, False),
+        ("docs only: the Python matrix placeholder failed",
+         [dict(j, conclusion="failure") if j["name"] == PYTHON_TEMPLATES[0] else j for j in docs],
+         True, False, False, False),
         ("docs only: a job ran and failed", docs + [dict(name="test (wdf)", conclusion="failure")],
          True, False, False, False),
     ]

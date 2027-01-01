@@ -1,8 +1,9 @@
 """Which halves of CI a pull request needs, from the files it changes. Prints `python=` and `plugin=` lines for
 $GITHUB_OUTPUT. Only pull requests are filtered: pushes to main and manual runs always run everything.
 
-  documentation (*.md, docs/, LICENSE)       neither half (no test reads them)
-  plugin/, and PACKAGED documentation        the plugin job (its package check copies and scans PACKAGED)
+  other documentation (*.md, docs/)          neither half (no test reads them)
+  plugin/, and PACKAGED (LICENSE,            the plugin job (its package check copies and scans PACKAGED)
+  THIRD_PARTY_NOTICES.md, the user manual)
   prototypes/                                the Python test and aliasing jobs; also the plugin job for the C++ core
                                              (prototypes/fullstage/cpp/) and any other header (dk/fastmath*.h)
   anything else (.github/, ruff.toml, ...)   both
