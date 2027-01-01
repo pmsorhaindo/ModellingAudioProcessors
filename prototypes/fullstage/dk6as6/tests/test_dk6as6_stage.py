@@ -17,7 +17,8 @@ import json
 import warnings
 from dk6as6.stage import (Stage, QUALITY, BIAS_MA, cathode_resistor, operating_point, OperatingPointError, knob_bias,
                            bias_knob, bias_point, SUPPORTED_MA, SUPPORTED_MA_NO_GRID, envelope, supported,
-                           UnsupportedSettingError, ExperimentalWarning)
+                           UnsupportedSettingError, ExperimentalWarning, TIERS, TIER_OS, tier_os, tier_quality,
+                           HQ_MARGIN_DB, supported_record)
 from dk6as6.pentode import HARDNESS
 from dk.validate import aligned
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -34,7 +35,7 @@ C = V.CRIT
 pytestmark = pytest.mark.filterwarnings("ignore::dk6as6.stage.ExperimentalWarning")
 
 
-# Live validation cases, split over two CI shards (PR #128 review, #127): the checks are validation_checks.py; this
+# Live validation cases, split over two files (PR #128 review, #127): the checks are validation_checks.py; this
 # file runs the default stage (dualg) at standard at every P1 grid reference bias and the no-grid stage
 # (grid_hardness=0, the #111 stage bit for bit) end to end at P1's default bias; test_dk6as6_validation.py runs hq and
 # T. test_p1_grid_current_is_negligible ties P1 0.6 mA to the default stage. Every mode at every bias, standard and hq,
@@ -131,10 +132,13 @@ def test_unsupported_settings_need_an_explicit_opt_in(mode, bias, hardness):
 
 
 def test_supported_envelope():
-    """With the default grid current (#112) P1 is supported over the documented 0.1-0.6 mA and T to 0.5 mA (above, its
-    2 V aliasing fails the gate); without it (hardness 0, the #111 stage) T only to 0.3 mA; P2 and other hardnesses
-    nowhere."""
-    assert SUPPORTED_MA == {"P1": (0.1, 0.6), "T": (0.1, 0.5)} and "P2" not in SUPPORTED_MA
+    """With the default grid current (#112) P1 is supported over the documented 0.1-0.6 mA and T to 0.35 mA (#113,
+    Michael's cap: above it Standard fails the inaudibility criterion at 8 V); without it (hardness 0, the #111 stage)
+    T only to 0.3 mA; P2 and other hardnesses nowhere."""
+    assert SUPPORTED_MA == {"P1": (0.1, 0.6), "T": (0.1, 0.35)} and "P2" not in SUPPORTED_MA
+    assert not supported("T", 0.36) and not supported("T", 0.5)
+    with pytest.raises(UnsupportedSettingError):
+        Stage(V.FS, bias=0.45, mode="T")
     assert SUPPORTED_MA_NO_GRID == {"P1": (0.1, 0.6), "T": (0.1, 0.3)}
     assert envelope() is envelope(HARDNESS) is SUPPORTED_MA and envelope(0.0) is SUPPORTED_MA_NO_GRID
     assert envelope(0.5) == {} and not supported("P1", BIAS_MA, 0.5)
@@ -158,15 +162,15 @@ def test_status_never_counts_a_non_pass():
 def test_committed_validation_every_supported_setting_passes(model, mode):
     """results[_grid][_<mode>].json: every supported setting (of that model's grid hardness) passes every criterion;
     every other one is marked unsupported and reported as whatever it is (no grid: T 0.45 / 0.6 mA inconclusive), never
-    as a pass."""
+    as a pass. The records were made on the pre-#113 envelope (T to 0.5 mA with grid current): supported_record."""
     res = json.load(open(V.results_file(mode, model)))
     gh = V.HARDNESS[model]
     assert set(res) == {f"{b:g}" for b in V.biases_of(model, mode)}
     for b, rb in res.items():
         for q in QUALITY:
             r = rb[q]
-            assert r.get("supported", True) == supported(mode, float(b), gh), (model, mode, b, q)
-            if supported(mode, float(b), gh):
+            assert r.get("supported", True) == supported_record(mode, float(b), gh), (model, mode, b, q)
+            if supported_record(mode, float(b), gh):
                 assert V.status(r) == "passed", (model, mode, b, q, r["passed"])
     if mode == "T" and model == "dual":
         assert {V.status(res[b]["standard"]) for b in ("0.45", "0.6")} == {"inconclusive"}
@@ -304,3 +308,55 @@ def test_t_grid_clipping_at_8v_is_not_even_dominant():
     for b in ("0.1", "0.25", "0.35"):
         h = g[b]["standard"]["sine"]["8"]["H_dBc"]
         assert h[1] > h[2] + 10, (b, h)
+
+
+def test_tiers_are_target_internal_rates():
+    """#113 (Michael, 25 Dec 2026): Eco / Standard / HQ are 8x / 16x / 32x at 44.1 / 48 kHz and halve per doubling of
+    the host rate, clamped to [2, MAX_OS]; the same table as cpp/test_core_6as6.cpp test_tiers (dk6as6::tier_os)."""
+    table = {44100: (8, 16, 32), 48000: (8, 16, 32), 88200: (4, 8, 16), 96000: (4, 8, 16), 176400: (2, 4, 8),
+             192000: (2, 4, 8), 384000: (2, 2, 4), 32000: (16, 32, 32), 22050: (16, 32, 32)}
+    assert TIERS == ("eco", "standard", "hq") and TIER_OS == {"eco": 8, "standard": 16, "hq": 32}
+    for fs, want in table.items():
+        assert tuple(tier_os(t, fs) for t in TIERS) == want, fs
+        assert tier_quality("standard", fs) == (want[1], None)
+    for bad in (0.0, -48000.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError):
+            tier_os("standard", bad)
+    with pytest.raises(KeyError):
+        tier_os("ultra", 48000)
+    # the internal rate is within a factor sqrt 2 of the target wherever the clamp does not bind
+    for fs in (44100, 48000, 88200, 96000, 176400, 192000):
+        for t in TIERS:
+            r = fs * tier_os(t, fs) / (TIER_OS[t] * 48000.0)
+            assert 2 ** -0.5 <= r < 2 ** 0.5, (fs, t)
+    assert HQ_MARGIN_DB == 18.5
+    # the C++ core states the same table and constants
+    src = open(os.path.join(os.path.dirname(__file__), "..", "..", "cpp", "dk6as6_core.h")).read()
+    assert "inline constexpr int TIER_OS_48K[N_TIERS] = {8, 16, 32};" in src
+    assert "inline constexpr double HQ_MARGIN_DB = 18.5;" in src
+    assert "if (m == Mode::T && hardness == HARDNESS) { lo = 0.1; hi = 0.35; return true; }" in src
+
+
+@pytest.mark.parametrize("fs", (44100, 44101, 45000, 46000, 47000, 47999, 48000, 48001, 50000, 88200, 96000, 176400,
+                                192000))
+def test_k140_meets_its_spec_at_every_rate_from_44100(fs):
+    """#214: at any host rate from 44.1 kHz, every stage of the k140 cascade that fir_design picks meets k140's own
+    derivation spec (>= 140 dB one-pass over the band its decimation folds onto 0-20 kHz, <= 0.005 dB ripple to
+    20 kHz; resampler_study.design_for). Before #214, 44,101-47,999 Hz ran the 48 kHz first stage: 43.0 dB at 44,101 Hz
+    and 81.1 dB at 46,000 Hz, the -74 dB criterion failure of issue #214."""
+    from dk.resample import halfband_spec as stage_spec
+    from dk6as6.stage import fir_design, K140
+    (n0, b0), (n1, b1) = fir_design("k140", fs)
+    for i, (n, b) in enumerate(((n0, b0), (n1, b1), (n1, b1))):
+        rip, stop = stage_spec(n, b, fs, i)
+        assert stop >= 140.0 and rip <= 0.005, (fs, i, n, stop, rip)
+    if 44100 < fs <= 47000:
+        assert stage_spec(*K140[48000.0][0], fs)[1] < 140.0         # the old rule's choice here
+
+
+def test_k140_below_44100_is_the_44100_design():
+    """#214's proposal for host rates below 44.1 kHz (no design rate fits; Michael may revisit): the 44.1 kHz design,
+    its band edges scaled to the rate (flat to 20 kHz fs / 44.1 kHz), without an aliasing claim."""
+    from dk6as6.stage import fir_design, K140
+    for fs in (22050, 32000, 40000, 44099):
+        assert fir_design("k140", fs) == K140[44100.0]

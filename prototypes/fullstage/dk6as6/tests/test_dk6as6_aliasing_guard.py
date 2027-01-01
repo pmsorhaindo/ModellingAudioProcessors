@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 from dk import aliasing_guard as G
 from dk.aliasing import MARGIN_DB, CI_WINDOW_S, tone_bin
 from dk6as6 import aliasing_guard as AG, aliasing_quality as Q
-from dk6as6.stage import supported
+from dk6as6.stage import supported_record
 
 GRID = json.load(open(AG.GRID_JSON))          # the k140 full grid at the guard's keys (cpp/aliasing_6as6.py guardgrid)
 
@@ -66,7 +66,9 @@ def test_every_limit_is_the_full_sweeps_worst_plus_margin(fs):
     """Each key's limit is derive()'s: the worst over its k140 grid and its CI tones' CI-window readings, + 3 dB."""
     assert AG.CI[fs]
     for (m, b, s, d), (lim, tones) in AG.CI[fs].items():
-        assert supported(m, b) and s in AG.QUALITY
+        # inside the envelope the keys were chosen on (pre-#113: T to 0.5 mA, stage.SUPPORTED_MA_RECORDS); since #113
+        # T above 0.35 mA runs only as experimental, and its keys stay as a ratchet on the model (aliasing_guard.py)
+        assert supported_record(m, b) and s in AG.QUALITY
         rs = full_sweep(fs, m, b, s, d)
         assert rs, (fs, m, b, s, d)
         ci = [(r["tone"], r["total_dbc"]) for r in GRID["ci_window"]

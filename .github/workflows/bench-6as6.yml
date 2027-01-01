@@ -17,6 +17,12 @@ on:
       - .github/workflows/bench-6as6.yml
   workflow_dispatch:
 
+# A new push to a PR replaces its bench run in progress. Manual dispatches each get their own group (the run id), so a
+# second dispatch on the same ref does not cancel the first before it uploads its results.
+concurrency:
+  group: bench-6as6-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 

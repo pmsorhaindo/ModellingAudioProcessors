@@ -1,0 +1,36 @@
+name: Cancel runs of closed PRs
+
+# A PR that is merged or closed while its checks run leaves up to 26 jobs, 9 of them on macOS, going to the end; after
+# a merge main's own push run repeats the Linux and plugin jobs. .github/scripts/cancel_closed_pr.py cancels, through
+# the API, the PR's unfinished `pull_request` runs (any workflow) whose latest attempt started before the PR was closed,
+# so runs started by a quick reopen are kept.
+#
+# pull_request_target, not pull_request: GitHub skips pull_request workflows while a PR has a merge conflict, and a PR
+# can become conflicted after its checks start. pull_request_target runs this file and the script as they are on main,
+# never the PR's code; nothing from the PR is checked out or interpolated into a command (the script reads the event
+# file), so the write token is not exposed to it.
+on:
+  pull_request_target:
+    types: [closed]
+
+permissions: {}
+
+jobs:
+  cancel:
+    name: cancel
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    # actions: write to list and cancel runs; pull-requests: read for the shared-head lookup (pulls?head=...).
+    permissions:
+      contents: read
+      actions: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Cancel the PR's runs started before it closed
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/cancel_closed_pr.py
