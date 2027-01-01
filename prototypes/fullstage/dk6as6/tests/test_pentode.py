@@ -181,3 +181,38 @@ def test_currents_grid_jacobian_in_cutoff_matches_central_differences():
             for k in range(3):
                 d = (fp[k] - fm[k]) / (2 * h)
                 assert abs(J[k][j] - d) <= 1e-5 * (scale + abs(d)) + 1e-30, (v, k, j, J[k][j], d)
+
+
+def _same(a, b):
+    """a and b are the same value of the same type (NaN equal to NaN)."""
+    return type(a) is type(b) and (a == b or (math.isnan(a) and math.isnan(b)))
+
+
+def test_softplus_sigmoid_is_softplus_and_sigmoid_bit_for_bit_and_type_for_type():
+    """The fused helper cathode_share uses (PR #198) returns exactly softplus(x) and sigmoid(x), including their types
+    for NumPy scalars: at x = 0 softplus' addend is the float 0.0, not x (PR #198 review)."""
+    import numpy as np
+    xs = [0.0, -0.0, 5e-324, -5e-324, 1e-300, -1e-17, 0.3, -0.3, 1.0, -1.0, 36.7, -36.7, 750.0, -750.0, 1e308, -1e308,
+          math.inf, -math.inf, math.nan]
+    for t in (float, np.float64, np.float32):
+        with np.errstate(over="ignore"):                   # float32(+-1e308) is +-inf
+            ts = [t(x) for x in xs]
+        for x in ts:
+            sp, sg = P.softplus_sigmoid(x)
+            assert _same(sp, P.softplus(x)) and _same(sg, P.sigmoid(x)), (t, x, sp, sg)
+
+
+def test_currents_at_the_softplus_origin_keep_the_unfused_result_for_numpy_scalars(monkeypatch):
+    """currents() with a NumPy scalar grid voltage that puts the softplus argument a = KP (1/MU + Vg1k/Vg2k) exactly at
+    0 (PR #198 review: float32 -1/MU, Vg2k = 1 V) gives the same current and Jacobian, type for type, as computing
+    softplus and sigmoid separately."""
+    import numpy as np
+    mu = P.DUAL_CONTROL["MU"]
+    cases = [(t(-1.0 / mu), 1.0, 0.0, 50.0) for t in (float, np.float64, np.float32)]
+    cases += [(np.float32(-4.5), 115.0, np.float32(0.0), 150.0), (np.float64(-1.0), np.float64(60.0), -3.3, 20.0)]
+    fused = [P.currents(*v) for v in cases]
+    monkeypatch.setattr(P, "softplus_sigmoid", lambda x: (P.softplus(x), P.sigmoid(x)))
+    for v, (ip, ig2, J) in zip(cases, fused):
+        rp, rg2, rJ = P.currents(*v)
+        assert _same(ip, rp) and _same(ig2, rg2), (v, ip, rp, ig2, rg2)
+        assert all(_same(a, b) for row, rrow in zip(J, rJ) for a, b in zip(row, rrow)), (v, J, rJ)

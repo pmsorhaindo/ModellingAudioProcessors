@@ -126,3 +126,17 @@ def test_burst_recovery_measure_is_not_the_padded_trace_end():
     assert abs(V.tail_tau(b120) / observed - 1) < 0.01, (V.tail_tau(b120), observed)
     assert np.isnan(V.cross_tau(b120))                                 # not observable within the 120 ms trace
     assert abs(b120["recovery_tau_s"] / observed - 1) > 0.1           # the padded crossing (89 ms) is the artefact
+
+
+def test_jacobian_finiteness_check_is_entrywise_and_does_not_raise_under_errstate():
+    """_resid3_safe's Jacobian check (PR #198 review): finite NumPy-scalar entries whose sum overflows are finite, and
+    checking them does not raise under np.errstate(over="raise"); any inf or NaN entry is not finite."""
+    big = np.float64(1e308)
+    J = ((big, big, 0.0, 0.0), (0.0, 0.0, 0.0, 0.0), (big, 0.0, 0.0, 0.0))
+    with np.errstate(over="raise", invalid="raise"):
+        assert S._finite(J)
+        for k in range(9):
+            for bad in (math.inf, -math.inf, math.nan):
+                e = [big, big, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, big]
+                e[k] = np.float64(bad)
+                assert not S._finite((tuple(e[:4]), tuple(e[4:8]), (e[8], 0.0, 0.0, 0.0))), (k, bad)
