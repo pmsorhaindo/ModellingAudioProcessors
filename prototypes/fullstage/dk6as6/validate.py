@@ -49,6 +49,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 from analysis import harmonics, thd, db_rel, tail_tau, cross_tau  # noqa: E402,F401 -- tail_tau, cross_tau re-exported
 from spice.run_refs import burst_metrics, AMPS  # noqa: E402 -- after the sys.path setup
+from dk import kernel  # noqa: E402 -- after the sys.path setup
 from dk.validate import CRIT, aligned, burst_compare, burst_ok  # noqa: E402,F401 -- after the sys.path setup
 from dk6as6.stage import Stage, QUALITY, BIAS_MA  # noqa: E402 -- after the sys.path setup
 from dk6as6 import linear, pentode  # noqa: E402 -- after the sys.path setup
@@ -203,14 +204,16 @@ def run(T=0.5, quality="standard", filt="fir", model="dual", bias=BIAS_MA, mode=
     o.update(ac_dev(st, r))
     out["ac_gain_1k_db"] = float(small_signal(st, [1000.0])[0][0])
 
-    out["sine"], times, its = sines(quality, filt, model, T, bias=bias, mode=mode)
+    with kernel.counting() as loops:                          # the samples of sines()'s timed Stage.process calls
+        out["sine"], times, its = sines(quality, filt, model, T, bias=bias, mode=mode)
     o["harm"] = harm_dev(out["sine"], r)
 
     out["burst"], its["burst"] = burst(quality, filt, model, bias, mode)
     o["burst"] = burst_compare(out["burst"], r["burst"])
     out["vs"] = {model: o}
     out["iterations"] = its
-    out["cpu"] = dict(method=f"time.perf_counter around Stage.process (pure Python, one core, 48 kHz base, "
+    out["cpu"] = dict(method=f"time.perf_counter around Stage.process ({kernel.loop_name(loops)}, one core, "
+                             "48 kHz base, "
                              f"{st.os}x OS, "
                              f"{filt} half-band resampling included); value = seconds of CPU per second of audio",
                       seconds_per_second=times)

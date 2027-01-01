@@ -60,10 +60,11 @@ def _key(source, cxx, compile_flags, link):
     return h.hexdigest()[:32]
 
 
-def _store(root):
-    """root/harnesses if this cache made it, else None. Made here with its tag, or waited for if another process is
-    making it; a directory of that name without the tag is someone else's and is left alone."""
-    store = os.path.join(root, _STORE)
+def _store(root, name=_STORE, tag_text=_TAG):
+    """root/<name> (harnesses/) if this cache made it, else None. Made here with its tag, or waited for if another
+    process is making it; a directory of that name without the tag is someone else's and is left alone. dk/kernel.py
+    keeps its library in a store of its own, with its own name and tag."""
+    store = os.path.join(root, name)
     tag = os.path.join(store, "CACHEDIR.TAG")
     os.makedirs(root, mode=0o700, exist_ok=True)
     try:
@@ -71,11 +72,11 @@ def _store(root):
     except FileExistsError:
         for _ in range(40):                                   # the process that made it writes the tag next
             with contextlib.suppress(OSError), open(tag) as f:
-                return store if f.read() == _TAG and not os.path.islink(store) else None
+                return store if f.read() == tag_text and not os.path.islink(store) else None
             time.sleep(0.05)
         return None
     with open(tag + ".new", "w") as f:
-        f.write(_TAG)
+        f.write(tag_text)
     os.rename(tag + ".new", tag)                              # readers see the whole tag or none
     return store
 
