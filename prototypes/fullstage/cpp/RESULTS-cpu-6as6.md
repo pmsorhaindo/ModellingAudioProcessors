@@ -402,8 +402,11 @@ with nothing non-converged. `--stereo` runs two of a setting's tones at once, on
 reading equals the one-tone-per-run reading bit for bit (Apple clang 17, arm64). The baselines are only ever written from the libm mono path, and the selectors apply to
 `guard` only (`sweep` / `scan` / `guardgrid` refuse them: their cache and records are the libm mono path's). The tier guard that CI runs since #213
 (`python -m cpp.inaudible_6as6 guard --math fast --stereo`) pairs a key's 2 V and 8 V points the same way, one per
-lane: at 48 and 44.1 kHz every recorded field of its 126 keys equals the one-point-per-run reading, and the step took
-35 s instead of 67 / 66 s (M1, 4 workers, Apple clang, arm64). The mono step is unchanged (68 s, identical readings).
+lane: at 48 and 44.1 kHz every recorded field of its 126 keys equals the one-point-per-run reading, and the guard's
+own wall time went from 66.7 / 64.6 s to 34.6 / 35.1 s (M1, 4 workers, Apple clang, arm64). The mono step is unchanged
+(67.7 / 67.6 s at 48 kHz, identical readings). Until PR #210 this step ran the libm mono path on Linux: the pool forks
+there, and each worker's initializer cleared the options it was handed, which were its own copy of the parent's. The
+guard now refuses any point the harness reports on another path than asked.
 
 **Two-lane kernel parity** (`test_stereo_parity_6as6`, `test_core_6as6 stereo`).
 - **Cases:** each of the 45 vector cases runs on the stereo kernel with left = the case and right = 0.6 × the case

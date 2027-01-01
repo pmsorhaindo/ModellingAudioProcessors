@@ -473,6 +473,22 @@ def test_aliasing_guard_measures_both_lanes():
     assert abs(mono[0]["total_dbc"] - mono[1]["total_dbc"]) > 1.0          # swapped lanes would show
 
 
+def test_cli_pair_takes_real_signals_only():
+    """PR #210 review: the paired CLI reads float64. A right lane of another real dtype is converted and the output is
+    (2, n); a complex or 2-D signal, which would be misread (a complex right lane came back twice as long), is
+    refused."""
+    _exe()
+    x = 0.5 * np.sin(0.05 * np.arange(257))
+    for r in (x, x.astype(np.float32), x.astype(np.longdouble), np.zeros(257, dtype=np.int16)):
+        y, _, info = VC.cli(x, 48000, 8, "P1", 0.45, 1.0, stereo=True, right=r)
+        assert y.shape == (2, 257) and y.dtype == np.float64 and "stats_right" in info, r.dtype
+    for bad in (x.astype(np.complex128), np.stack([x, x]), np.array(["a"] * 257)):
+        with pytest.raises(ValueError, match="real 1-D signal"):
+            VC.cli(x, 48000, 8, "P1", 0.45, 1.0, stereo=True, right=bad)
+    with pytest.raises(ValueError, match="real 1-D signal"):
+        VC.cli(x.astype(np.complex128), 48000, 8, "P1", 0.45, 1.0)
+
+
 def test_cpp_stage_stereo_records_its_own_lane():
     """#135 review: with STEREO, CppStage takes the output and the internal signals (the burst criteria's Vg1k, Vg2k)
     from one two-lane run, the left lane's; an output-only call works. The stereo lane equals the mono stage bit for

@@ -52,14 +52,25 @@ def exe():
     return EXE
 
 
+def _signal(x, name):
+    """x as contiguous float64, refusing what that would change silently (complex, non-numeric or not 1-D)."""
+    a = np.asarray(x)
+    if a.ndim != 1 or not (np.issubdtype(a.dtype, np.floating) or np.issubdtype(a.dtype, np.integer)):
+        raise ValueError(f"{name}: a real 1-D signal, not {a.dtype} of shape {a.shape}")
+    return np.ascontiguousarray(a, dtype=np.float64)
+
+
 def cli(vin, fs, os_, mode, bias, hardness, lpf="off", drive=1.0, output=1.0, fir="default", rec=False, math="libm",
         stereo=False, lanes="vector", probe=False, right=None):
     """Stage::process on vin through `test_core_6as6 cli`: (out, internal (Vg1k, Vg2k) or None, info dict). math,
     stereo, lanes, probe: #135 (test_core_6as6.cpp's usage). right (with stereo, same length as vin): the right lane's
-    own input; out is then (left, right) and info has "stats_right"."""
-    vin = np.ascontiguousarray(vin, dtype=np.float64)
+    own input; out is then (left, right) and info has "stats_right". The CLI reads and writes float64: vin and right
+    must be real 1-D signals, and an output of the wrong length raises."""
+    vin = _signal(vin, "vin")
+    n = len(vin)
     if right is not None:
-        if not stereo or rec or len(right) != len(vin):
+        right = _signal(right, "right")
+        if not stereo or rec or len(right) != n:
             raise ValueError("right: with stereo, without rec, as long as vin")
         vin = np.concatenate([vin, right])
     args = [exe(), "cli", repr(float(fs)), str(int(os_)), mode, repr(float(bias)), repr(float(hardness)), lpf,
@@ -70,9 +81,12 @@ def cli(vin, fs, os_, mode, bias, hardness, lpf="off", drive=1.0, output=1.0, fi
     if p.returncode != 0:
         raise RuntimeError(f"test_core_6as6 cli failed ({p.returncode}): {info}")
     raw = np.frombuffer(p.stdout, dtype=np.float64)
+    m = n * int(os_)
+    want = 2 * n if right is not None else n + (2 * m if rec else 0)
+    if raw.size != want:
+        raise RuntimeError(f"test_core_6as6 cli wrote {raw.size} samples, {want} expected")
     if right is not None:
-        return raw.reshape(2, -1).copy(), None, info
-    n, m = len(vin), len(vin) * int(os_)
+        return raw.reshape(2, n).copy(), None, info
     internal = (raw[n:n + m].copy(), raw[n + m:n + 2 * m].copy()) if rec else None
     return raw[:n].copy(), internal, info
 

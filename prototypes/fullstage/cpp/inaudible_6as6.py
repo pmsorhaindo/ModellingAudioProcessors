@@ -41,7 +41,7 @@ Run from prototypes/fullstage:
   python -m cpp.inaudible_6as6 collect                     JSONL -> cpp/inaudible_6as6.json
   python -m cpp.inaudible_6as6 table                       the RESULTS.md tables
   python -m cpp.inaudible_6as6 guard --fs 48000|44100 [--workers N] [--json OUT] [--math fast --stereo]
-                                     [--update-baseline --reason "..."]
+                                     [--update-baseline --reason "..."]      (--workers 1: in this process)
 """
 import argparse
 import datetime
@@ -123,7 +123,7 @@ def measure_lanes(fs, tier, mode, bias, lpf, points, window=WINDOW_S, settle=SET
         a = IN.assess(lane[n0 + L:n0 + L + n], m, fs, os_)
         out.append(dict(fs=int(fs), tier=tier, os=os_, mode=mode, bias_ma=float(bias), drive=float(drive), lpf=lpf,
                         tone=int(tone), f_hz=m * fs / n, window_s=window, settle_s=settle,
-                        math=opts.get("math", "libm"), stereo=bool(opts.get("stereo", False)),
+                        math=info["math"], stereo=bool(info["stereo"]),
                         nonconverged=int(st["nonconverged"]), restarted=int(st["restarted"]),
                         out_of_law=int(st["out_of_law"]), wall_s=wall, **a))
     return out
@@ -302,8 +302,17 @@ def guard(fs, workers, json_out=None, update=False, reason=None):
     t0 = time.perf_counter()
     # on the two-lane kernel, a key's 2 V and 8 V points share a run, one per lane, and both are measured
     groups = lane_groups([j for _, j in jobs], CLI_OPTS.get("stereo"))
-    with ProcessPoolExecutor(workers, initializer=_init_guard, initargs=(VC.EXE, CLI_OPTS)) as ex:
-        res = {point(r): r for rr in ex.map(_lanes_job, groups) for r in rr}
+    if workers <= 1:
+        res = [r for g in groups for r in _lanes_job(g)]
+    else:
+        with ProcessPoolExecutor(workers, initializer=_init_guard, initargs=(VC.EXE, dict(CLI_OPTS))) as ex:
+            res = [r for rr in ex.map(_lanes_job, groups) for r in rr]
+    # the path each point ran on, as the C++ harness reports it (PR #210 review: a forked worker once lost the options)
+    path = (CLI_OPTS.get("math", "libm"), bool(CLI_OPTS.get("stereo", False)))
+    wrong = [point(r) for r in res if (r["math"], r["stereo"]) != path]
+    if wrong:
+        raise RuntimeError(f"{len(wrong)} points not measured on math={path[0]} stereo={path[1]}: {wrong[:3]}")
+    res = {point(r): r for r in res}
     measured = {k: {f: res[jpoint(j)][f] for f in ("margin_db", "worst_hz", "worst_dbfs", "tone", "os",
                                                    "nonconverged", "out_of_law")}
                 for k, j in jobs}
@@ -337,6 +346,7 @@ def guard(fs, workers, json_out=None, update=False, reason=None):
 
 
 def _init_guard(path, opts):
+    opts = dict(opts)                                 # a forked worker may be handed its own CLI_OPTS
     VC.EXE = path
     CLI_OPTS.clear()
     CLI_OPTS.update(opts)

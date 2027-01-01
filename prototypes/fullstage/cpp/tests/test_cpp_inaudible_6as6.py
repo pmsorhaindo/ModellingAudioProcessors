@@ -153,3 +153,53 @@ def test_stereo_guard_measures_both_lanes():
         assert (p["drive"], p["tone"], p["f_hz"], p["stereo"]) == (m["drive"], m["tone"], m["f_hz"], True)
         assert all(p[f] == m[f] for f in ("nonconverged", "restarted", "out_of_law")), (m, p)
     assert abs(mono[0]["margin_db"] - mono[1]["margin_db"]) > 1.0          # swapped lanes would show
+
+
+def _guard_one_pair(monkeypatch, fs=48000, key="eco/T 0.35 mA/{}/4k"):
+    """Narrows guard() to one key's 2 V and 8 V points, with their committed baselines; returns (left, right) keys."""
+    pair = [(k, j) for k, j in I.guard_jobs(fs) if k in (key.format("2V"), key.format("8V"))]
+    base = I.read_baseline(fs)
+    monkeypatch.setattr(I, "guard_jobs", lambda f: pair)
+    monkeypatch.setattr(I, "read_baseline", lambda f: dict(base, values={k: base["values"][k] for k, _ in pair}))
+    monkeypatch.setattr(I, "CLI_OPTS", dict(math="fast", stereo=True))
+    (g,) = I.lane_groups([j for _, j in pair], True)
+    return tuple(next(k for k, j in pair if j is x) for x in g)
+
+
+def _rows(path):
+    return {r[0]: r[-1] for r in json.load(open(path))["rows"]}
+
+
+def test_fast_stereo_guard_in_forked_workers(monkeypatch, tmp_path):
+    """PR #210 review: Linux's ProcessPoolExecutor forks, and a forked worker's initializer was handed the module's own
+    CLI_OPTS, cleared it and ran the libm mono path. In a fork pool the fast stereo guard runs both lanes on the fast
+    law and passes; a worker that measured another path than asked makes the guard raise."""
+    import functools
+    import multiprocessing
+    from concurrent.futures import ProcessPoolExecutor
+    left, right = _guard_one_pair(monkeypatch)
+    I.VC.exe()
+    monkeypatch.setattr(I, "ProcessPoolExecutor",
+                        functools.partial(ProcessPoolExecutor, mp_context=multiprocessing.get_context("fork")))
+    assert I.guard(48000, 2, json_out=str(tmp_path / "fork.json")) == 0
+    assert _rows(tmp_path / "fork.json") == {left: "ok", right: "ok"}
+    monkeypatch.setattr(I, "_lanes_job", lambda g: [dict(r, math="libm") for r in I.measure_lanes(
+        g[0]["fs"], g[0]["tier"], g[0]["mode"], g[0]["bias"], g[0]["lpf"], [(x["drive"], x["tone"]) for x in g])])
+    with pytest.raises(RuntimeError, match="not measured on math=fast stereo=True"):
+        I.guard(48000, 1)
+
+
+def test_stereo_guard_fails_a_right_lane_solver_failure(monkeypatch, tmp_path):
+    """PR #210 review: one non-converged sample on the right lane only fails the right lane's key (FAIL solver), not the
+    left one, and the guard exits nonzero."""
+    left, right = _guard_one_pair(monkeypatch)
+    real = I.VC.cli
+
+    def right_fails(*a, **kw):
+        y, internal, info = real(*a, **kw)
+        assert "right" in kw
+        info["stats_right"] = dict(info["stats_right"], nonconverged=1)
+        return y, internal, info
+    monkeypatch.setattr(I.VC, "cli", right_fails)
+    assert I.guard(48000, 1, json_out=str(tmp_path / "r.json")) == 1
+    assert _rows(tmp_path / "r.json") == {left: "ok", right: "FAIL solver"}
