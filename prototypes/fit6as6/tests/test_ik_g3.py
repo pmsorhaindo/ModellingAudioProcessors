@@ -6,12 +6,11 @@ import os
 import sys
 import numpy as np
 import pytest
-from scipy.optimize import least_squares
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 import model6as6 as M  # noqa: E402
-import ik_g3 as S  # noqa: E402  (imports fit.py, which reruns its fits; the #53 refits are not rerun here)
+import ik_g3 as S  # noqa: E402  (imports fit.py, which reruns its fits)
 import heldout as H  # noqa: E402
 from test_fit6as6 import _spice_eval  # noqa: E402
 
@@ -54,16 +53,33 @@ def test_extension_is_bounded_and_finite():
 
 
 @pytest.mark.parametrize("key", ["refit_53", "diagnostic_p11_ic2_in_fit"])
-def test_study_refit_reproduces_from_its_best_start(key):
-    """One least_squares run from the committed best start gives the committed optimum (the full study, 19 starts
-    per fit, is `python ik_g3.py`, about 45 s)."""
+def test_study_refit_reproduces(key):
+    """refit() itself, all 19 starts through one residual (the diagnostic with the p.11 screen rows), gives the
+    committed result: optimum, best start, the cost from every start and the restart counts. Start 7 of refit_53
+    stops far from the minimum [cost 3.6e4], where the platforms differ by 6e-6 (relative)."""
     names = [n for n in ("KR", "XA") if n in R[key]["params"]]
-    dn, lo, hi = S.space(names)
     extra = (S.P11_IC2,) if key.startswith("diagnostic") else ()
-    sol = least_squares(S.resid, R[key]["best_start"], bounds=(lo, hi), x_scale="jac", max_nfev=40000, args=(dn, extra))
-    assert sol.cost == pytest.approx(R[key]["cost"], rel=1e-6)
-    for n, v in zip(dn, sol.x):
-        assert v == pytest.approx(R[key]["params"][n], rel=1e-4, abs=1e-6), n
+    got, rep = S.refit(names, extra_rows=extra, n_random=S.N_RANDOM), R[key]
+    assert got["cost"] == pytest.approx(rep["cost"], rel=1e-9)
+    for n, v in rep["params"].items():
+        assert got["params"][n] == pytest.approx(v, rel=1e-4, abs=1e-6), n
+    assert got["best_start"] == pytest.approx(rep["best_start"], rel=1e-12)
+    assert got["params_at_bound"] == rep["params_at_bound"]
+    g, r = got["restarts"], rep["restarts"]
+    assert g["lowest_cost_by_start"] == pytest.approx(r["lowest_cost_by_start"], rel=1e-5)
+    assert {k: v for k, v in g.items() if k != "lowest_cost_by_start"} == {
+        k: v for k, v in r.items() if k != "lowest_cost_by_start"}
+
+
+def test_kr_profile_reproduces():
+    """kr_profile() rerun from the committed refit_53 optimum gives the committed profile at every KR. The absolute
+    tolerance is for split_mean_rel, a signed mean that nearly cancels [8e-4 at KR = 0.8] while the refitted
+    parameters drift by ~1e-8 between runs; a profile that ignored KR would move the cost by ~4 %."""
+    got = S.kr_profile(R["refit_53"]["params"])
+    assert [g["KR"] for g in got] == [r["KR"] for r in R["kr_profile"]]
+    for g, r in zip(got, R["kr_profile"]):
+        for k, v in r.items():
+            assert g[k] == pytest.approx(v, rel=1e-6, abs=1e-7), (r["KR"], k)
 
 
 @pytest.mark.parametrize("key", ("before_refit_51",) + KEYS)

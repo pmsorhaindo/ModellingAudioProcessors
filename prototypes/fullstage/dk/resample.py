@@ -103,12 +103,26 @@ FIR_FIRST, FIR_LATER = (127, 9.0), (23, 9.0)   # (taps, Kaiser beta): >= 92.8 dB
 # normalised transition width suggests 231. The full 127..231 tap sweep selects the shortest length retaining
 # MARGIN_DB headroom at both HQ/standard 2 V: 215. See RESULTS.md (#96, C1).
 FIR_FIRST_44100 = (215, 9.0)
-FIRST_FIR_TAPS_BY_RATE = {44100: FIR_FIRST_44100[0]}
+# The first stage's length per design rate: FIR_FIRST was designed at 48 kHz, FIR_FIRST_44100 at 44.1 kHz.
+FIRST_FIR_TAPS_BY_RATE = {44100: FIR_FIRST_44100[0], 48000: FIR_FIRST[0]}
+
+
+def first_stage_rate(fs, rates):
+    """The design rate whose first stage runs at host rate fs (#214): the highest of `rates` at or below fs, else (fs
+    below every one) the lowest; None for no rates. A half-band designed at rate r for 0-20 kHz has its band edges at
+    fixed fractions of the rate, so at host rate fs its passband ends at 20 kHz fs / r and its stopband starts at
+    (r - 20 kHz) fs / r: both fit fs's own edges (20 kHz, fs - 20 kHz) exactly when fs >= r. The design rates are
+    sharper the lower they are, so the highest that fits is the shortest that fits. Below every design rate nothing
+    fits; the lowest (the sharpest) runs with its edges scaled to the rate, without an aliasing claim. cpp/dk_core.h
+    first_fir_rate is the same rule."""
+    below = [r for r in rates if r <= fs]
+    return max(below) if below else min(rates, default=None)
 
 
 def first_fir_taps(fs):
-    """Validated rate exceptions; other rates retain historical taps, without an aliasing certification."""
-    return FIRST_FIR_TAPS_BY_RATE.get(fs, FIR_FIRST[0])
+    """The shipped first stage's length at host rate fs: FIRST_FIR_TAPS_BY_RATE at first_stage_rate (#214)."""
+    r = first_stage_rate(fs, FIRST_FIR_TAPS_BY_RATE)
+    return FIR_FIRST[0] if r is None else FIRST_FIR_TAPS_BY_RATE[r]
 
 
 IIR_ATTEN_DB = 96.0                             # per-stage design attenuation -> 6, 3, 2, 2 coefficients
@@ -223,6 +237,17 @@ class _IirHB:
         def A(cs):
             return np.prod([(a + z2) / (1 + a * z2) for a in cs], axis=0) if len(cs) else 1.0
         return 0.5 * (A(self.a[0::2]) + zi * A(self.a[1::2]))
+
+
+def halfband_spec(ntaps, beta, fs, stage=0):
+    """One FIR half-band as stage `stage` of a cascade at host rate fs (high rate R = 2^(stage+1) fs): (passband ripple
+    to PASS_HZ, dB; one-pass stopband over the band its decimation folds onto 0-PASS_HZ, R/2 - PASS_HZ .. R/2, dB
+    down). Analysis only (#214's tests)."""
+    R = 2 ** (stage + 1) * fs
+    hb = _FirHB(ntaps, beta)
+    rip = np.max(np.abs(20 * np.log10(np.abs(hb.freq(np.linspace(0, PASS_HZ, 4001), R)))))
+    stop = -np.max(20 * np.log10(np.abs(hb.freq(np.linspace(R / 2 - PASS_HZ, R / 2, 16001), R))))
+    return float(rip), float(stop)
 
 
 def design(kind, os, fs, fir=None):

@@ -6,7 +6,8 @@ import sys
 import numpy as np
 import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-from dk.resample import Resampler, hiir_coefs
+from dk.resample import Resampler, hiir_coefs, first_stage_rate, first_fir_taps, FIRST_FIR_TAPS_BY_RATE, \
+    halfband_spec as stage_spec
 from dk.stage import Stage, QUALITY
 
 FS = 48000.0
@@ -158,3 +159,36 @@ def test_iir_below_its_passband_is_a_clear_error(fs):
     with pytest.raises(ValueError, match="no iir half-band design"):
         Resampler(fs, 4, "iir")
     Resampler(fs, 4, "fir")                          # the fir design has no such limit
+
+
+@pytest.mark.parametrize("fs, rate", [(44100, 44100), (44101, 44100), (46000, 44100), (47999, 44100), (48000, 48000),
+                                      (48001, 48000), (88200, 48000), (192000, 48000), (32000, 44100),
+                                      (22050, 44100), (float("nan"), 44100)])
+def test_first_stage_rate_rule(fs, rate):
+    """#214: a host rate runs the first stage of its highest design rate at or below it (whose band edges fit); below
+    every design rate (or not a number), the lowest. No design rates: None (the caller's fallback)."""
+    assert first_stage_rate(fs, FIRST_FIR_TAPS_BY_RATE) == rate
+    assert first_fir_taps(fs) == FIRST_FIR_TAPS_BY_RATE[rate]
+    assert first_stage_rate(fs, {}) is None
+
+
+UNLISTED_RATES = (44101, 45000, 46000, 47000, 47999, 48001, 50000, 88200, 96000, 176400, 192000)
+
+
+@pytest.mark.parametrize("fs", UNLISTED_RATES)
+def test_first_stage_at_an_unlisted_rate_meets_its_design_rate(fs):
+    """#214, the 12AX7 path's (shipped) FIR: every stage of the cascade at an unlisted host rate passes 0-20 kHz and
+    rejects its folding band at least as well as at the rate it was designed for (stage 0) or at 44.1 kHz (the shared
+    later stage, validated there and at 48 kHz). Before #214, 44,101-47,999 Hz ran the 48 kHz first stage, whose
+    stopband over their folding band is under its own 48 kHz figure (90.4 dB at 44,101 Hz against 97.0 dB)."""
+    from dk.resample import FIR_FIRST, FIR_LATER
+    r = first_stage_rate(fs, FIRST_FIR_TAPS_BY_RATE)
+    rip, stop = stage_spec(first_fir_taps(fs), FIR_FIRST[1], fs)
+    rip_d, stop_d = stage_spec(first_fir_taps(r), FIR_FIRST[1], r)
+    assert stop >= stop_d - 0.01 and rip <= rip_d + 1e-6, (fs, r, stop, stop_d, rip, rip_d)
+    for i in (1, 2):
+        rip, stop = stage_spec(*FIR_LATER, fs, i)
+        rip_d, stop_d = stage_spec(*FIR_LATER, 44100, i)
+        assert stop >= stop_d - 0.01 and rip <= rip_d + 1e-6, (fs, i, stop, stop_d)
+    if 44100 < fs <= 47000:     # the old rule's 48 kHz stage did not fit (at 47,999 Hz by 1 Hz of band: not in dB)
+        assert stage_spec(FIR_FIRST[0], FIR_FIRST[1], fs)[1] < stage_spec(FIR_FIRST[0], FIR_FIRST[1], 48000)[1] - 0.01
