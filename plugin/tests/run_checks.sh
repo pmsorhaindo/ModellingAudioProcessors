@@ -34,9 +34,14 @@ AU_MANUFACTURER="$(ident MAP_AU_MANUFACTURER)"
 VST3="$BUILD/VST3/Release/$BUNDLE_FILE.vst3"
 COMPONENT="$BUILD/AU/$BUNDLE_FILE.component"
 
-# The checks are independent processes, so they run in three lanes at once (CI's macOS runner has three cores). Each
-# lane is sequential and stops at its first failure; its output is printed whole when the lane ends. The web editor
-# test runs alone after the lanes (it checks key focus, and pluginval opens editor windows in two of the lanes).
+# The checks are independent processes, so they run in lanes at once (CI's macOS runner has three cores), in two
+# phases so that --au replaces the installed AU only after the build's own checks passed (as when they ran in
+# sequence):
+#   1. lane_engine, lane_vst3, lane_pluginval_vst3 (with PLUGINVAL): nothing is installed yet
+#   2. with --au: install the AU, then lane_au
+#   3. the web editor test, alone (it checks key focus, and pluginval opens editor windows)
+# Each lane is sequential and stops at its first failure; its output is printed whole as soon as the lane ends. A
+# failing phase stops the script before the next one.
 lane_engine() {
     echo "== engine test (both valve paths: nulls, bypass, live switches, no allocation / lock / syscall, saved state)"
     "$BIN/map_engine_test"
@@ -66,11 +71,12 @@ lane_vst3() {
 
     echo "== levels through the VST 3 (#181: the reference level; the two paths' defaults matched at small signals)"
     "$BIN/map_level_vst3" "$VST3"
-    if [[ -n "${PLUGINVAL:-}" ]]; then
-        "$PLUGINVAL" --version
-        echo "== pluginval VST 3, strictness 10"
-        "$PLUGINVAL" --strictness-level 10 --validate "$VST3"
-    fi
+}
+
+lane_pluginval_vst3() {
+    "$PLUGINVAL" --version
+    echo "== pluginval VST 3, strictness 10"
+    "$PLUGINVAL" --strictness-level 10 --validate "$VST3"
 }
 
 lane_au() {
@@ -100,7 +106,54 @@ lane_au() {
     fi
 }
 
-LANES=(lane_engine lane_vst3)
+LOGS="$(mktemp -d)"
+RUNNING=()        # "lane pid" of each started lane whose output is not printed yet
+FAILED=()
+# at exit (also on a timeout or ^C): the output so far of any lane still running, then stop it
+on_exit() {
+    local entry
+    for entry in "${RUNNING[@]+"${RUNNING[@]}"}"; do
+        echo "== ${entry% *} did not finish; its output so far:"
+        cat "$LOGS/${entry% *}" 2>/dev/null || true
+        pkill -P "${entry#* }" 2>/dev/null || true       # the lane's running check, then the lane
+        kill "${entry#* }" 2>/dev/null || true
+    done
+    rm -rf "$LOGS"
+}
+trap on_exit EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# run_lanes lane...: start the lanes at once, print each one's output when it ends, add the failed ones to FAILED
+run_lanes() {
+    local lane entry left
+    for lane in "$@"; do
+        ( set -e; start=$SECONDS; "$lane"; echo "== $lane passed in $((SECONDS - start)) s" ) >"$LOGS/$lane" 2>&1 &
+        RUNNING+=("$lane $!")
+    done
+    while (( ${#RUNNING[@]} )); do
+        left=()
+        for entry in "${RUNNING[@]}"; do
+            if kill -0 "${entry#* }" 2>/dev/null; then
+                left+=("$entry")
+                continue
+            fi
+            wait "${entry#* }" || FAILED+=("${entry% *}")
+            cat "$LOGS/${entry% *}"
+        done
+        RUNNING=("${left[@]+"${left[@]}"}")
+        if (( ${#RUNNING[@]} )); then sleep 1; fi
+    done
+    if (( ${#FAILED[@]} )); then
+        echo "FAIL: ${FAILED[*]} (see the output above)" >&2
+        exit 1
+    fi
+}
+
+PHASE1=(lane_engine lane_vst3)
+[[ -n "${PLUGINVAL:-}" ]] && PHASE1+=(lane_pluginval_vst3)
+run_lanes "${PHASE1[@]}"
+
 if [[ $AU == 1 ]]; then
     DEST="$HOME/Library/Audio/Plug-Ins/Components/$BUNDLE_FILE.component"
     echo "== install AU -> $DEST"
@@ -110,24 +163,7 @@ if [[ $AU == 1 ]]; then
     ditto "$COMPONENT" "$DEST"
     killall -9 AudioComponentRegistrar 2>/dev/null || true
     sleep 1
-    LANES+=(lane_au)
-fi
-
-LOGS="$(mktemp -d)"
-trap 'rm -rf "$LOGS"' EXIT
-PIDS=()
-for lane in "${LANES[@]}"; do
-    ( set -e; start=$SECONDS; "$lane"; echo "== $lane passed in $((SECONDS - start)) s" ) >"$LOGS/$lane" 2>&1 &
-    PIDS+=($!)
-done
-FAILED=()
-for i in "${!LANES[@]}"; do
-    wait "${PIDS[$i]}" || FAILED+=("${LANES[$i]}")
-    cat "$LOGS/${LANES[$i]}"
-done
-if (( ${#FAILED[@]} )); then
-    echo "FAIL: ${FAILED[*]} (see the output above)" >&2
-    exit 1
+    run_lanes lane_au
 fi
 
 # #105: both editors in a test window (needs a window server, i.e. a logged-in GUI session; MAP_SKIP_UI_TEST=1 skips)

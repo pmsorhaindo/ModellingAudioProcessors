@@ -286,6 +286,10 @@ jobs:
       # Offline rules of the cancel-closed-PR script (cancel-closed-pr.yml runs main's copy, after a PR closes).
       - name: Cancel-closed-PR script self-test
         run: python3 .github/scripts/cancel_closed_pr.py --self-test
+      # plugin/tests/run_checks.sh on stand-ins (no build, nothing installed): every check and its arguments, failures
+      # per lane, --au installs only after the build's own checks passed, lane output on timeout. Here so drafts run it.
+      - name: Plugin check runner self-test
+        run: plugin/tests/test_run_checks.sh
 
   # The pre-release publish step (#141) offline: plugin/release/publish.sh against a stub gh (draft, both uploads, then
   # publish; a moved or deleted tag, a failed upload or an existing release publishes nothing and leaves no draft).
