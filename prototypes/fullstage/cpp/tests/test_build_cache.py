@@ -53,7 +53,7 @@ def test_failed_compile_leaves_no_entry(tree):
         _fresh()
     (tree / "value.h").write_text("inline int value() { return 3; }\n")
     assert _fresh()[1] == "3"
-    assert not [n for n in os.listdir(tree / "cache") if n.startswith(B._TMP)]
+    assert not [n for n in os.listdir(tree / "cache" / B._STORE) if n.startswith(B._TMP)]
 
 
 def test_empty_setting_turns_the_cache_off(tree, monkeypatch):
@@ -83,40 +83,64 @@ def test_deleted_executable_is_built_again(tree):
     assert B.build(name="prog") == exe and os.path.isfile(exe)    # memo not cleared
 
 
-def test_edit_during_compile_is_not_stored_under_the_old_key(tree, monkeypatch):
+@pytest.mark.parametrize("restore", [False, True])
+def test_edit_during_compile_is_not_stored_under_the_old_key(tree, monkeypatch, restore):
+    """The header changes after the key was taken (and, with restore, changes back before the compile ends)."""
     run = B._run
 
-    def edit_then_run(cmd):                                       # the header changes after the key was taken
-        if "-o" in cmd and (tree / "value.h").read_text().endswith("1; }\n"):
-            (tree / "value.h").write_text("inline int value() { return 2; }\n")
-        return run(cmd)
-    monkeypatch.setattr(B, "_run", edit_then_run)
-    assert _fresh()[1] == "2"
+    def edit_during(cmd):
+        if "-o" not in cmd:
+            return run(cmd)
+        (tree / "value.h").write_text("inline int value() { return 2; }\n")
+        try:
+            return run(cmd)
+        finally:
+            if restore:
+                (tree / "value.h").write_text("inline int value() { return 1; }\n")
+    monkeypatch.setattr(B, "_run", edit_during)
+    assert _fresh()[1] == "1"                                     # what was hashed is what was compiled
     monkeypatch.setattr(B, "_run", run)
+    assert _fresh()[1] == ("1" if restore else "2")
     (tree / "value.h").write_text("inline int value() { return 1; }\n")
-    assert _fresh()[1] == "1"                                     # not the executable built from the edit
+    assert _fresh()[1] == "1"
 
 
 def test_pruning_deletes_only_old_entries_of_its_own(tree):
     cache = tree / "cache"
+    store = cache / B._STORE
     old_entry, _ = _fresh()
     old_entry = os.path.dirname(old_entry)
     kept, _ = _fresh(defines=("ADD=1",))
-    foreign = {"notes.txt": None, "other-tool": "data", "x-" + "0" * 32: "not an executable", "y-" + "1" * 32: None}
-    for n, inner in foreign.items():
-        if inner is None:
-            (cache / n).write_text("keep me")
-        else:
-            (cache / n).mkdir()
-            (cache / n / "f").write_text(inner)
-    (cache / "dkcore-tmp-killed").mkdir()
-    for n in [*foreign, "dkcore-tmp-killed", os.path.basename(old_entry), os.path.basename(old_entry) + ".lock"]:
-        _age(cache / n)
+    foreign = {"notes.txt": None, "other-tool": "data", "x-" + "0" * 32: "not an executable", "y-" + "1" * 32: None,
+               "dkcore-tmp-theirs": "data", "prog-" + "2" * 32 + ".lock": None}
+    for d in (cache, store):                                      # beside the store, and (unlikely) inside it
+        for n, inner in foreign.items():
+            if inner is None:
+                (d / n).write_text("keep me")
+            else:
+                (d / n).mkdir()
+                (d / n / "f").write_text(inner)
+            _age(d / n)
+    (cache / ("prog-" + "3" * 32)).mkdir()                        # looks like an entry, but outside the store
+    (cache / ("prog-" + "3" * 32) / "prog").write_text("keep me")
+    _age(cache / ("prog-" + "3" * 32))
+    for n in [os.path.basename(old_entry), os.path.basename(old_entry) + ".lock"]:
+        _age(store / n)
     _fresh(defines=("ADD=2",))                                    # a miss prunes
-    left = set(os.listdir(cache))
-    assert set(foreign) <= left and os.path.isfile(kept)
-    assert not {os.path.basename(old_entry), os.path.basename(old_entry) + ".lock", "dkcore-tmp-killed"} & left
-    assert not {n + ".lock" for n in foreign} & left              # no lock files made for names that aren't entries
+    assert set(os.listdir(cache)) == {*foreign, B._STORE, "prog-" + "3" * 32}
+    assert os.path.isfile(kept) and not {os.path.basename(old_entry), os.path.basename(old_entry) + ".lock"} & set(
+        os.listdir(store))
+    assert {"notes.txt", "other-tool", "x-" + "0" * 32, "y-" + "1" * 32} <= set(os.listdir(store))
+    assert not {n + ".lock" for n in foreign} & set(os.listdir(store))  # no lock files made for non-entries
+
+
+def test_a_harnesses_directory_that_is_not_ours_is_left_alone(tree):
+    store = tree / "cache" / B._STORE
+    store.mkdir(parents=True)
+    (store / "theirs").write_text("keep me")
+    _age(store / "theirs")
+    exe, out = _fresh()
+    assert out == "1" and not exe.startswith(str(tree)) and os.listdir(store) == ["theirs"]
 
 
 def test_entry_in_use_by_another_process_is_not_pruned(tree):
@@ -138,9 +162,12 @@ def test_entry_in_use_by_another_process_is_not_pruned(tree):
     assert not os.path.exists(entry) and not os.path.exists(entry + ".lock")
 
 
-def test_reusing_an_old_entry_keeps_it(tree):
+@pytest.mark.parametrize("memo", [False, True])
+def test_reusing_an_old_entry_keeps_it(tree, memo):
     exe, _ = _fresh()
-    _age(os.path.dirname(exe))
-    assert _fresh() == (exe, "1")                                 # reused, so no longer old
-    _fresh(defines=("ADD=1",))
-    assert os.path.isfile(exe)
+    entry = os.path.dirname(exe)
+    _age(entry)
+    assert (B.build(name="prog") if memo else _fresh()[0]) == exe  # reused, from the memo or the disk
+    assert not B._stale(entry, B.time.time() - B.CACHE_DAYS * 86400)
+    B._prune(os.path.dirname(entry), keep=None)                   # what another process's miss does
+    assert subprocess.run([exe], capture_output=True, text=True, check=True).stdout == "1"

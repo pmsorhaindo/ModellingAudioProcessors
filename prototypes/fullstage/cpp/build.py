@@ -1,10 +1,13 @@
 """Compile a cpp/*.cpp harness (test_core, bench) with the project's warning flags. Standard library only, so that
 cpp/bench.py runs without numpy / scipy. Used by cpp/validate_cpp.py, cpp/bench.py and cpp/tests.
 
-Executables are kept between runs, and shared by processes running at once, in $DKCORE_BUILD_CACHE (default
-~/.cache/dkcore-build; set it to "" to compile every time). The key is a hash of the preprocessed source, the command
-and the compiler's version, so an edit to any header, flag or compiler compiles again. Entries unused for
-CACHE_DAYS are deleted; nothing else in the directory is. There is no cache on Windows (no fcntl)."""
+Executables are kept between runs, and shared by processes running at once, in $DKCORE_BUILD_CACHE/harnesses (default
+~/.cache/dkcore-build; set it to "" to compile every time). The source is preprocessed once; the key is a hash of that
+text, the command and the compiler's version, and that same text is what is compiled, so an edit to any header, flag
+or compiler compiles again and an edit made during a compile cannot end up under the wrong key. Entries unused for
+CACHE_DAYS are deleted. The cache writes and deletes only inside harnesses/, a directory it made and tagged
+(CACHEDIR.TAG); if harnesses/ exists without that tag, every build compiles afresh. There is no cache on Windows (no
+fcntl)."""
 import contextlib
 import hashlib
 import os
@@ -31,8 +34,11 @@ def compiler():
     return None
 
 
-_BUILT = {}
+_BUILT = {}                                                   # (name, flags, defines) -> (executable, cached)
 CACHE_DAYS = 14
+_STORE = "harnesses"
+_TAG = ("Signature: 8a477f597d28d172789f06886806bc55\n"
+        "# Compiled test harnesses of prototypes/fullstage/cpp/build.py. See https://bford.info/cachedir/\n")
 _ENTRY = re.compile(r"(?P<name>[A-Za-z0-9_]+)-[0-9a-f]{32}")      # how _cached() names an entry
 _TMP = "dkcore-tmp-"
 
@@ -46,13 +52,32 @@ def _run(cmd):
     return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout
 
 
-def _key(cxx, compile_flags, src, link):
-    """Everything the executable depends on: the source with every header expanded, the flags and the compiler."""
+def _key(source, cxx, compile_flags, link):
+    """Everything the executable depends on: the preprocessed source, the flags and the compiler."""
     h = hashlib.sha256()
-    for part in (_run([cxx, *compile_flags, "-E", src]), _run([cxx, "--version"]), repr([cxx, *compile_flags, *link]),
-                 platform.platform()):
+    for part in (source, _run([cxx, "--version"]), repr([cxx, *compile_flags, *link]), platform.platform()):
         h.update(part.encode() + b"\0")
     return h.hexdigest()[:32]
+
+
+def _store(root):
+    """root/harnesses if this cache made it, else None. Made here with its tag, or waited for if another process is
+    making it; a directory of that name without the tag is someone else's and is left alone."""
+    store = os.path.join(root, _STORE)
+    tag = os.path.join(store, "CACHEDIR.TAG")
+    os.makedirs(root, mode=0o700, exist_ok=True)
+    try:
+        os.mkdir(store, 0o700)
+    except FileExistsError:
+        for _ in range(40):                                   # the process that made it writes the tag next
+            with contextlib.suppress(OSError), open(tag) as f:
+                return store if f.read() == _TAG and not os.path.islink(store) else None
+            time.sleep(0.05)
+        return None
+    with open(tag + ".new", "w") as f:
+        f.write(_TAG)
+    os.rename(tag + ".new", tag)                              # readers see the whole tag or none
+    return store
 
 
 @contextlib.contextmanager
@@ -81,13 +106,11 @@ def _stale(path, old):
     return False
 
 
-def _prune(root, keep):
-    """Delete this cache's entries (and their locks) unused for CACHE_DAYS, and leftovers of killed compiles. Only
-    what _cached() makes is touched (an entry is a directory holding its executable), so other files in a shared
-    DKCORE_BUILD_CACHE survive. Each entry is removed under its lock and only if still unused, so a process that is
-    reusing it keeps it."""
+def _prune(store, keep):
+    """Delete the entries (and their locks) unused for CACHE_DAYS, and leftovers of killed compiles. Each entry is
+    removed under its lock and only if still unused, so a process that is reusing it keeps it."""
     old = time.time() - CACHE_DAYS * 86400
-    for e in os.scandir(root):
+    for e in os.scandir(store):
         if e.name.startswith(_TMP):
             if e.is_dir(follow_symlinks=False) and _stale(e.path, old):
                 shutil.rmtree(e.path, ignore_errors=True)
@@ -96,10 +119,10 @@ def _prune(root, keep):
         m = _ENTRY.fullmatch(e.name.removesuffix(".lock"))
         if not m or not _stale(e.path, old):
             continue
-        entry = os.path.join(root, m.group(0))
+        entry = os.path.join(store, m.group(0))
         if entry == keep or (os.path.lexists(entry) if is_lock else not (
                 e.is_dir(follow_symlinks=False) and os.path.isfile(os.path.join(entry, m.group("name"))))):
-            continue                                          # a lock goes with its entry; not an entry of ours
+            continue                                          # a lock goes with its entry; not an entry
         with _lock(entry + ".lock", wait=False) as mine:
             if not mine or (os.path.lexists(entry) if is_lock else not _stale(entry, old)):
                 continue                                      # in use, or used since the scan
@@ -109,48 +132,62 @@ def _prune(root, keep):
                     os.unlink(entry + ".lock")
 
 
-def _cached(root, name, compile_to, key_of):
-    """The executable for key_of(), compiled into root unless it is there. It is published only if key_of() is the
-    same after compiling, so a source edited mid-compile is compiled again rather than stored under the old key."""
-    os.makedirs(root, mode=0o700, exist_ok=True)
-    while True:
-        entry = os.path.join(root, f"{name}-{key_of()}")
-        exe = os.path.join(entry, name)
-        with _lock(entry + ".lock"):
-            if not os.path.isfile(exe):
-                _prune(root, keep=entry)
-                tmp = tempfile.mkdtemp(prefix=_TMP, dir=root)
-                try:
-                    compile_to(os.path.join(tmp, name))
-                    if os.path.basename(entry) != f"{name}-{key_of()}":
-                        continue                              # an input changed while compiling
-                    shutil.rmtree(entry, ignore_errors=True)  # an entry without its executable, if any
-                    os.rename(tmp, entry)                     # whole or not at all, with the .dSYM of a -g build
-                finally:
-                    shutil.rmtree(tmp, ignore_errors=True)
-            os.utime(entry)                                   # in use: _prune() keeps it
-            return exe
+def _reuse(exe):
+    """Mark exe's entry used, under its lock, so _prune() keeps it; False if it has been pruned."""
+    entry = os.path.dirname(exe)
+    with _lock(entry + ".lock"):
+        if not os.path.isfile(exe):
+            return False
+        os.utime(entry)
+        return True
+
+
+def _cached(store, name, key, compile_to):
+    """The executable for key, compiled into store unless it is there already."""
+    entry = os.path.join(store, f"{name}-{key}")
+    exe = os.path.join(entry, name)
+    with _lock(entry + ".lock"):
+        if not os.path.isfile(exe):
+            _prune(store, keep=entry)
+            tmp = tempfile.mkdtemp(prefix=_TMP, dir=store)
+            try:
+                compile_to(os.path.join(tmp, name))
+                shutil.rmtree(entry, ignore_errors=True)      # an entry without its executable, if any
+                os.rename(tmp, entry)                         # whole or not at all, with the .dSYM of a -g build
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
+        os.utime(entry)                                       # in use: _prune() keeps it
+    return exe
 
 
 def build(flags=("-O2",), defines=(), name="test_core"):
     """Compile cpp/<name>.cpp with flags (cached per name, flags, defines); returns the executable's path."""
     memo = (name, tuple(flags), tuple(defines))
-    if memo not in _BUILT or not os.path.isfile(_BUILT[memo]):
-        cxx = compiler()
-        if cxx is None:
-            raise FileNotFoundError("no C++ compiler (set CXX)")
-        src = os.path.join(HERE, name + ".cpp")
-        link = (["-static-libstdc++", "-static-libgcc"]
-                if platform.system() == "Linux" and "-fsanitize=thread" not in flags else [])
-        compile_flags = [*CXXFLAGS, *flags, *(f"-D{d}" for d in defines)]
+    if memo in _BUILT:
+        exe, cached = _BUILT[memo]
+        if _reuse(exe) if cached else os.path.isfile(exe):
+            return exe
+    cxx = compiler()
+    if cxx is None:
+        raise FileNotFoundError("no C++ compiler (set CXX)")
+    link = (["-static-libstdc++", "-static-libgcc"]
+            if platform.system() == "Linux" and "-fsanitize=thread" not in flags else [])
+    compile_flags = [*CXXFLAGS, *flags, *(f"-D{d}" for d in defines)]
+    source = _run([cxx, *compile_flags, "-E", os.path.join(HERE, name + ".cpp")])
 
-        def compile_to(exe):
-            _run([cxx, *compile_flags, "-o", exe, src, *link])
-        root = cache_dir()
-        if root and fcntl:
-            exe = _cached(root, name, compile_to, lambda: _key(cxx, compile_flags, src, link))
-        else:
-            exe = os.path.join(tempfile.mkdtemp(prefix="dkcore_"), name)
-            compile_to(exe)
-        _BUILT[memo] = exe
-    return _BUILT[memo]
+    def compile_to(exe):                                      # the text that was hashed, not the files again
+        with open(exe + ".ii", "w") as f:
+            f.write(source)
+        try:                                                  # (clang -pedantic warns at each line marker in it)
+            _run([cxx, *compile_flags, "-Wno-gnu-line-marker", "-o", exe, exe + ".ii", *link])
+        finally:
+            os.unlink(exe + ".ii")
+    root = cache_dir()
+    store = _store(root) if root and fcntl else None
+    if store:
+        exe = _cached(store, name, _key(source, cxx, compile_flags, link), compile_to)
+    else:
+        exe = os.path.join(tempfile.mkdtemp(prefix="dkcore_"), name)
+        compile_to(exe)
+    _BUILT[memo] = (exe, bool(store))
+    return exe
