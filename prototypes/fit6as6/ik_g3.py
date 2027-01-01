@@ -42,10 +42,6 @@ def residual(dn, extra_rows=()):
     return res
 
 
-def resid(x, dn, extra_rows=()):
-    return residual(dn, extra_rows)(x)
-
-
 random_starts = F.random_starts
 
 

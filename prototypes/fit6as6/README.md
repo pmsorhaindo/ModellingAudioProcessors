@@ -1165,7 +1165,7 @@ ngspice -b check_6as6.cir && python compare.py` → `spice_check.json`.
     - gm(g3) bounds: RMS log < 0.7, median < 35 %, bias −25…0 %.
     - Per-curve RMS log on the #25 fit points: < 0.27.
   - `tests/test_ik_g3.py` (#53) checks that KR = 0, XA = 1 is exactly the #51 model and that the extension is
-    bounded and finite. It reruns `refit_53` and the diagnostic from their best starts, and checks that every
+    bounded and finite. It reruns the `refit_53` and diagnostic fits (all 19 starts) and the KR profile, and checks that every
     reported #53 metric reproduces and the restart counts hold. It also checks the identifiability findings
     (flat KR profile, KR too large without screen data, sheet-sized with them), the plate μ against the sheet's,
     and the KR/XA SPICE expressions against Python.
