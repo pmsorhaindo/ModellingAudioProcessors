@@ -37,10 +37,10 @@ def compiled():
         pytest.skip(kernel.status())
 
 
-def stage6(mode="P1", bias=0.45, hardness=1.0, shape="RSD-1", **kw):
+def stage6(mode="P1", bias=0.45, hardness=1.0, shape="RSD-1", fs=FS, **kw):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", S6.ExperimentalWarning)
-        return S6.Stage(FS, mode=mode, bias=bias, grid_hardness=hardness, grid_shape=shape, experimental=True, **kw)
+        return S6.Stage(fs, mode=mode, bias=bias, grid_hardness=hardness, grid_shape=shape, experimental=True, **kw)
 
 
 def blocks(drive, f, seed=0):
@@ -90,6 +90,15 @@ def test_12ax7_is_bit_identical(compiled, quality, filt, bias, drive, f):
 @pytest.mark.parametrize("mode,bias,hardness,shape", MODES)
 def test_6as6_is_bit_identical(compiled, mode, bias, hardness, shape, quality, drive, f):
     assert_same(lambda: stage6(mode, bias, hardness, shape, quality=quality), blocks(drive, f), SIGNALS_6)
+
+
+@pytest.mark.parametrize("fs", [44100.0, 96000.0])
+@pytest.mark.parametrize("tier", S6.TIERS)
+@pytest.mark.parametrize("mode,bias", [("P1", 0.45), ("T", 0.35)])
+def test_6as6_offered_tiers_are_bit_identical(compiled, mode, bias, tier, fs):
+    """#113's offered tiers (HQ is 32x at 44.1 kHz), at a host rate with its own k140 design and one without (#214)."""
+    quality = S6.tier_quality(tier, fs)
+    assert_same(lambda: stage6(mode, bias, quality=quality, fs=fs), blocks(8.0, 5000.0), SIGNALS_6)
 
 
 def test_other_valve_parameters_and_subclasses(compiled):
