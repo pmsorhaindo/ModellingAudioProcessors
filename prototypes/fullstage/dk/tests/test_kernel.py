@@ -359,8 +359,8 @@ def test_processes_starting_at_once_share_one_build(compiled, tmp_path):
         got = list(ex.map(_worker, [str(tmp_path / "cache")] * 8))
     assert len(set(got)) == 1 and got[0][1].startswith("compiled")
     assert os.listdir(tmp_path / "cache") == [kernel.STORE]
-    entries = [e for e in os.listdir(tmp_path / "cache" / kernel.STORE) if not e.endswith(".lock")]
-    assert sorted(entries) == ["CACHEDIR.TAG", entries[-1]] and entries[-1].startswith("stage_kernel-")
+    tag, entry = sorted(e for e in os.listdir(tmp_path / "cache" / kernel.STORE) if not e.endswith(".lock"))
+    assert tag == "CACHEDIR.TAG" and entry.startswith("stage_kernel-")
 
 
 def test_the_cache_deletes_only_its_own_old_entries(compiled, fresh, tmp_path):
