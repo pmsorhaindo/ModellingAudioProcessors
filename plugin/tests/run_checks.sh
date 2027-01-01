@@ -109,14 +109,23 @@ lane_au() {
 LOGS="$(mktemp -d)"
 RUNNING=()        # "lane pid" of each started lane whose output is not printed yet
 FAILED=()
-# at exit (also on a timeout or ^C): the output so far of any lane still running, then stop it
+# kill_tree pid: TERM pid and every process under it, deepest first (a lane's check can be nested: a pipe, auval in a
+# command substitution, a check's own child). Each process is stopped before its children are listed, so it cannot
+# start another one meanwhile; a stopped process gets the TERM when it is continued.
+kill_tree() {
+    local child
+    kill -STOP "$1" 2>/dev/null || return 0
+    for child in $(pgrep -P "$1"); do kill_tree "$child"; done
+    kill -TERM "$1" 2>/dev/null || true
+    kill -CONT "$1" 2>/dev/null || true
+}
+# at exit (also on a timeout or ^C): the output so far of any lane still running, then stop it with all its checks
 on_exit() {
     local entry
     for entry in "${RUNNING[@]+"${RUNNING[@]}"}"; do
         echo "== ${entry% *} did not finish; its output so far:"
         cat "$LOGS/${entry% *}" 2>/dev/null || true
-        pkill -P "${entry#* }" 2>/dev/null || true       # the lane's running check, then the lane
-        kill "${entry#* }" 2>/dev/null || true
+        kill_tree "${entry#* }"
     done
     rm -rf "$LOGS"
 }
