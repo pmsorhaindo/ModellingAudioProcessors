@@ -2,7 +2,7 @@
 $GITHUB_OUTPUT. Only pull requests are filtered: pushes to main and manual runs always run everything.
 
   documentation (*.md, docs/, LICENSE)       neither half (no test reads them)
-  plugin/                                    the plugin job
+  plugin/, and PACKAGED documentation        the plugin job (its package check copies and scans PACKAGED)
   prototypes/                                the Python test and aliasing jobs; also the plugin job for the C++ core
                                              (prototypes/fullstage/cpp/) and any other header (dk/fastmath*.h)
   anything else (.github/, ruff.toml, ...)   both
@@ -12,9 +12,17 @@ $GITHUB_OUTPUT. Only pull requests are filtered: pushes to main and manual runs 
 """
 import sys
 
+# Copied into the release zip by plugin/release/package.sh, which the plugin job runs; it fails if one is missing or
+# names a home directory. Keep in step with package.sh's `cp "$repo/..."` line.
+PACKAGED = {"LICENSE", "THIRD_PARTY_NOTICES.md", "docs/gyre-user-manual.txt", "docs/gyre-user-manual.md"}
+
 
 def is_doc(path):
-    return path.endswith(".md") or path.startswith("docs/") or path == "LICENSE"
+    return (path.endswith(".md") or path.startswith("docs/") or path == "LICENSE") and path not in PACKAGED
+
+
+def plugin_only(path):
+    return path.startswith("plugin/") or path in PACKAGED
 
 
 def needs(paths):
@@ -22,7 +30,7 @@ def needs(paths):
     if not paths:
         return True, True
     code = [p for p in paths if not is_doc(p)]
-    python = any(not p.startswith("plugin/") for p in code)
+    python = any(not plugin_only(p) for p in code)
     plugin = any(not p.startswith("prototypes/") or p.startswith("prototypes/fullstage/cpp/") or p.endswith(".h")
                  for p in code)
     return python, plugin
@@ -30,7 +38,14 @@ def needs(paths):
 
 def self_test():
     cases = [
-        (["README.md", "docs/gyre-user-manual.txt", "prototypes/fullstage/dk/RESULTS.md"], (False, False)),
+        (["README.md", "docs/licensing-and-wrapper-plan.md", "prototypes/fullstage/dk/RESULTS.md"], (False, False)),
+        (["docs/gyre-user-manual.txt"], (False, True)),           # packaged: the plugin job's package check reads them
+        (["docs/gyre-user-manual.md", "README.md"], (False, True)),
+        (["THIRD_PARTY_NOTICES.md"], (False, True)),
+        (["LICENSE"], (False, True)),
+        (["plugin/release/INSTALL.txt"], (False, True)),
+        (["plugin/tests/test_run_checks.sh"], (False, True)),     # its self-test runs in ruff, on every event
+        ([".github/actions/plugin-build-check/action.yml"], (True, True)),
         (["plugin/src/map_engine.cpp", "plugin/README.md"], (False, True)),
         (["prototypes/fullstage/dk6as6/stage.py", "prototypes/fullstage/dk6as6/RESULTS.md"], (True, False)),
         (["prototypes/fullstage/cpp/dk6as6_core.h"], (True, True)),

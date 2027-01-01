@@ -24,7 +24,7 @@ GATE = "ci gate"
 PLUGIN = "plugin (AU + VST3, macos arm64)"
 # The name GitHub gave the skipped macOS matrix job on main's push run 44887386353 (after #128).
 TEMPLATE = "test (fullstage${{ ((matrix.shard && format(' {0}', matrix.shard)) || '') }}, macos arm64)"
-ALWAYS = ("changes", "ruff")          # run on every event, whatever changed
+ALWAYS = ("changes", "ruff", "release publish test")  # run on every event, whatever changed
 EXPECTED = [
     "changes",
     "test (valvelab)",
@@ -137,6 +137,9 @@ def self_test():
     cases = [(*c[:4], True, c[4]) for c in cases] + [          # (name, jobs, macOS, plugin, python expected, passes)
         ("docs only: both halves skipped", docs, True, False, False, True),
         ("docs only: ruff failed", [dict(j, conclusion="failure") if j["name"] == "ruff" else j for j in docs],
+         True, False, False, False),
+        ("docs only: release publish test skipped",
+         [dict(j, conclusion="skipped") if j["name"] == "release publish test" else j for j in docs],
          True, False, False, False),
         ("docs only: `changes` failed", [dict(j, conclusion="failure") if j["name"] == "changes" else j for j in docs],
          True, False, False, False),
