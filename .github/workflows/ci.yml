@@ -306,6 +306,9 @@ jobs:
       - run: python -m pip install ruff==0.17.3
       - name: Ruff (pyflakes + pycodestyle, settings from ruff.toml)
         run: ruff check --output-format github prototypes
+      # Offline rules of the cancel-closed-PR script (cancel-closed-pr.yml runs main's copy, after a PR closes).
+      - name: Cancel-closed-PR script self-test
+        run: python3 .github/scripts/cancel_closed_pr.py --self-test
 
   # The pre-release publish step (#141) offline: plugin/release/publish.sh against a stub gh (draft, both uploads, then
   # publish; a moved or deleted tag, a failed upload or an existing release publishes nothing and leaves no draft).
