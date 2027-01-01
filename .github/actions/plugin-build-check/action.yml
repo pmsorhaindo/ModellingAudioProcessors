@@ -11,10 +11,9 @@ runs:
       run: cmake -S plugin -B plugin/build -DCMAKE_BUILD_TYPE=Release
     - name: Build
       shell: bash
-      run: >-
-        cmake --build plugin/build -j "$(sysctl -n hw.ncpu)"
-        --target map_vst3 map_au validator map_engine_test map_smoothing_test map_switch_cpu map_null_vst3 map_null_au
-        map_level_vst3 map_presets_test map_ui_test
+      # One target: with several, make builds them one after another and leaves cores idle. map_all
+      # (plugin/CMakeLists.txt) depends on every target the checks use, plus map_rt_hooks.
+      run: cmake --build plugin/build -j "$(sysctl -n hw.ncpu)" --target map_all
     # The VST 3 SDK signs the .vst3 before it writes Resources/moduleinfo.json, and the AU carries only the linker's
     # signature, so neither passes a strict verify as built. Re-sign both ad hoc (as plugin/install.sh does) before
     # the checks, so the checks run on the signed bundles that CI archives and the release ships.
