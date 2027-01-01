@@ -64,6 +64,7 @@ python spice/run_refs.py --write-netlist           # rewrites the GENERATED spic
 python -m dk.validate                              # -> dk/results.json (~6 min on 8 cores; all settings + aliasing sweep)
 python -m dk.aliasing                              # regenerates the 64x aliasing ground truth (~11 min on 8 cores)
 python -m pytest -q                                # dk/tests + spice/tests (netlists vs VALUES, #4)
+python -m pytest -q -n auto --dist loadgroup       # the same on every core, as CI runs it (-n 2 on a shared machine)
 python -m dk.aliasing_guard                        # CI aliasing guard: limits + baseline ratchet (~8 s on 8 cores)
 python -m dk.aliasing_guard --fs 44100              # #96: separate FIR budget and baseline at 44.1 kHz
 python -m dk.bench_triode                          # #16: triode eval before/after, Python + C (gcc) -> dk/bench_triode.json (~5 s)
