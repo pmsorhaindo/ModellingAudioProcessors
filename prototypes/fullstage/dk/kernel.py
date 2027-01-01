@@ -11,7 +11,10 @@ When the Python loop runs instead (a run_*() returned None):
     found. Silent: the results are the same, status() says why;
   - a check failed (below). This warns once per process (KernelMismatchWarning), and Python is used from then on;
   - the block is one the kernel does not cover: triode_math="fast", a solver or valve-law function replaced by a test,
-    an empty, non-finite or non-1-D input, or an operation where Python would raise (kernel.c gives the block back).
+    an empty, non-finite or non-1-D input, an ndarray subclass (a masked array: the Python loop sees its mask), an
+    operation where Python would raise (kernel.c gives the block back), or a floating-point exception the kernel
+    raised that numpy's error state (np.errstate / np.seterr) does not ignore: the Python loop's numpy operations could
+    then warn, raise or call, so the block is run again in Python, which does what numpy says.
 
 Checks, in every process, on first use:
   - numpy's `@` calls BLAS for these small products, and its rounding is the library's own. The kernel calls the same
@@ -21,9 +24,10 @@ Checks, in every process, on first use:
     from the state of the first stage that asks. Every signal, state and counter must be equal. A stage on which
     Python raises on PROBE (a very low max_it) gives no verdict: its block runs in Python and the next block asks.
 
-The library is kept in $DKCORE_BUILD_CACHE (default ~/.cache/dkcore-build, "" to compile in every process), as the
-C++ harnesses' executables are: one process compiles while the others wait, and an entry appears whole or not at all.
-Its key holds kernel.c, the command, the machine and the Python and numpy versions.
+The library is kept in $DKCORE_BUILD_CACHE/stage-kernel (default ~/.cache/dkcore-build, "" to compile in every
+process), by the C++ harnesses' cache code (cpp/build.py, #199) in a store of its own: one process compiles while the
+others wait, an entry appears whole or not at all, and pruning touches only that store's own entries. Its key holds
+kernel.c, the command, the machine and the Python and numpy versions.
 `python -m dk.kernel` prints the status."""
 import contextlib
 import copy
@@ -45,7 +49,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SOURCE = os.path.join(HERE, "kernel.c")
 # -ffp-contract=off: no fused multiply-adds (Python has none). -fno-builtin-pow: pow(x, 2.0) must stay a libm call.
 CFLAGS = ["-std=c11", "-O2", "-ffp-contract=off", "-fno-builtin-pow", "-fPIC", "-shared"]
-CACHE_DAYS = 14
+STORE, NAME = "stage-kernel", "stage_kernel"                  # $DKCORE_BUILD_CACHE/stage-kernel/stage_kernel-<key>/
+TAG = ("Signature: 8a477f597d28d172789f06886806bc55\n"
+       "# The compiled DK stage loop of prototypes/fullstage/dk/kernel.py. See https://bford.info/cachedir/\n")
 # cblas_dgemv as numpy links it, and whether its integers are 64-bit: Accelerate (macOS wheels), the bundled OpenBLAS of
 # the Linux wheels (scipy-openblas64, then the older openblas64_), then 32-bit builds
 GEMV_NAMES = (("cblas_dgemv$NEWLAPACK$ILP64", True), ("scipy_cblas_dgemv64_", True), ("cblas_dgemv64_", True),
@@ -73,6 +79,7 @@ class Pristine:
 
 _PRISTINE = Pristine(solver, triode)
 SAMPLES = dict(kernel=0, python=0)                            # internal samples run by each loop in this process
+FPE = ((1, "divide"), (2, "over"), (4, "under"), (8, "invalid"))  # kernel_fpe()'s bits, by np.geterr() name
 
 
 # ---- build and load ------------------------------------------------------------------------------------------------
@@ -89,60 +96,27 @@ def cache_dir():
     return os.path.join(os.path.expanduser("~"), ".cache", "dkcore-build") if d is None else d
 
 
-@contextlib.contextmanager
-def _file_lock(path):
-    """One process compiles a key while the others wait for it (no-op without fcntl, on Windows)."""
-    try:
-        import fcntl
-    except ImportError:
-        yield
-        return
-    with open(path, "w") as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
-        yield
-
-
-def _prune(root):
-    old = time.time() - CACHE_DAYS * 86400
-    for e in os.scandir(root):
-        with contextlib.suppress(OSError):                    # another process may be deleting it too
-            if e.stat().st_mtime < old:
-                shutil.rmtree(e.path) if e.is_dir() else os.unlink(e.path)
-
-
 def build():
-    """The shared library's path, compiled if the cache does not have it. Raises FileNotFoundError without a compiler,
-    CalledProcessError if it fails."""
+    """(the shared library's path, whether it is a temporary copy to delete once loaded), compiled if the cache does
+    not have it. Raises FileNotFoundError without a compiler, CalledProcessError if it fails."""
+    from cpp import build as cache                            # #199's store, locks and pruning (standard library)
     cc = compiler()
     if cc is None:
         raise FileNotFoundError("no C compiler (set CC)")
     cmd = [cc, *CFLAGS, SOURCE, "-lm"]
-    name = "kernel.so"
 
     def compile_to(path):
         subprocess.run([*cmd, "-o", path], check=True, capture_output=True, text=True)
     root = cache_dir()
-    if not root:
-        path = os.path.join(tempfile.mkdtemp(prefix="dkkernel_"), name)
+    store = cache._store(root, STORE, TAG) if root and cache.fcntl else None
+    if store is None:
+        path = os.path.join(tempfile.mkdtemp(prefix="dkkernel_"), NAME)
         compile_to(path)
-        return path
+        return path, True
     with open(SOURCE, "rb") as f:
         key = hashlib.sha256(repr((f.read(), cc, CFLAGS, os.uname(), platform.architecture()[0], sys.version,
                                    np.__version__)).encode()).hexdigest()[:32]
-    os.makedirs(root, mode=0o700, exist_ok=True)
-    entry = os.path.join(root, f"stage_kernel-{key}")
-    with _file_lock(entry + ".lock"):
-        if not os.path.exists(os.path.join(entry, name)):
-            _prune(root)
-            tmp = tempfile.mkdtemp(prefix="tmp_", dir=root)
-            try:
-                compile_to(os.path.join(tmp, name))
-                os.rename(tmp, entry)
-            except BaseException:
-                shutil.rmtree(tmp, ignore_errors=True)
-                raise
-        os.utime(entry)
-    return os.path.join(entry, name)
+    return cache._cached(store, NAME, key, compile_to), False
 
 
 def _numpy_gemv():
@@ -172,9 +146,9 @@ class _Kernel:
             found = _numpy_gemv()
             if found is None:
                 raise OSError("numpy's cblas_dgemv not found")
-            path = build()
+            path, temporary = build()
             lib = ctypes.CDLL(path)
-            if not cache_dir():
+            if temporary:
                 shutil.rmtree(os.path.dirname(path), ignore_errors=True)
             self.gemv, address, ilp64 = found
             lib.kernel_init(ctypes.c_void_p(address), int(ilp64), int(_sum_is_compensated()))
@@ -242,9 +216,32 @@ def status():
     return f"compiled loop (dk/kernel.c, gemv {k.gemv}{checked})"
 
 
-def loop_name():
-    """What a CPU timing of Stage.process measures: "pure Python" or "compiled loop"."""
-    return "pure Python" if _get().lib is None else "compiled loop, dk/kernel.c"
+@contextlib.contextmanager
+def counting():
+    """The internal samples this thread's stages run in the with block, by loop: {"kernel": n, "python": n}."""
+    n = dict(kernel=0, python=0)
+    _local.counters = getattr(_local, "counters", ()) + (n,)
+    try:
+        yield n
+    finally:
+        _local.counters = tuple(c for c in _local.counters if c is not n)
+
+
+def _count(loop, n):
+    SAMPLES[loop] += n
+    for c in getattr(_local, "counters", ()):
+        c[loop] += n
+
+
+def loop_name(counts):
+    """What a CPU timing of Stage.process measures, from counting()'s counts for it: "pure Python", "compiled loop,
+    dk/kernel.c", or both with the share of samples compiled."""
+    total = counts["kernel"] + counts["python"]
+    if counts["kernel"] == total:
+        return "compiled loop, dk/kernel.c" if total else "no DK stage samples"
+    if counts["kernel"] == 0:
+        return "pure Python"
+    return f"compiled loop, dk/kernel.c, for {counts['kernel']} of {total} internal samples, the rest pure Python"
 
 
 # ---- one block -------------------------------------------------------------------------------------------------------
@@ -300,11 +297,10 @@ def _run(stage, vin, record, covered, kind, function, circuit, state, block):
     """The shared part of run_*(): whether the kernel may take this block, its check, the recorded node voltages.
     block(lib, vin, _Circuit, x, state copies, (node count, their rows, their output), rec, iters) runs it in place and
     returns run_*()'s counters, or None."""
-    if getattr(_local, "python", False):
-        return None
     n = len(vin)
+    checking = getattr(_local, "checking", False)             # the kernel's own run of PROBE in _compare
     done = None
-    if covered and n:
+    if covered and n and not getattr(_local, "python", False) and _plain(vin):
         k, vin = _get(), np.asarray(vin)
         lib = k.lib                                           # another thread may refuse it meanwhile
         if (lib is not None and vin.ndim == 1 and vin.dtype.kind in "fiu" and vin.dtype.itemsize <= 8
@@ -319,11 +315,31 @@ def _run(stage, vin, record, covered, kind, function, circuit, state, block):
                 volts, iters = np.empty((max(len(nodes), 1), n)), np.empty(n, dtype=np.int16)
                 x, state = stage.x.copy(), [np.array(s, dtype=float) for s in state]
                 tail = block(lib, vin, c[0], x, state, (len(nodes), _ptr(idx), _ptr(volts)), rec, iters)
+                if tail is not None and _numpy_would_act(lib.kernel_fpe()):
+                    tail = None
                 if tail is not None:
                     rec.update((r, volts[j]) for j, r in enumerate(nodes) if r not in SIGNALS)
                     done = (rec, x, *(s.tolist() for s in state), iters, *tail)
-    SAMPLES["python" if done is None else "kernel"] += n
+    if checking:
+        _local.probe_ran = done is not None                   # this thread's own answer, not a shared counter
+    else:
+        _count("python" if done is None else "kernel", n)
     return done
+
+
+def _plain(vin):
+    """An ndarray itself, or a list or tuple of Python ints and floats: input whose values are all the Python loop
+    sees. A subclass (np.ma.MaskedArray, np.matrix) has its own element access and arithmetic."""
+    if type(vin) is np.ndarray:
+        return True
+    return type(vin) in (list, tuple) and all(type(v) in (int, float) for v in vin)
+
+
+def _numpy_would_act(flags):
+    """Whether numpy's error state acts (warns, raises, calls, logs or prints) on one of the floating-point exceptions
+    in kernel_fpe()'s flags: then the Python loop must run the block."""
+    err = np.geterr()
+    return any(flags & bit and err[name] != "ignore" for bit, name in FPE)
 
 
 def _checked(k, stage, kind, function):
@@ -352,9 +368,9 @@ def _checked(k, stage, kind, function):
 def _compare(stage, function):
     """(whether the kernel took PROBE, what differs or ""): function (the stage class's process_internal) with either
     loop, on copies of `stage`."""
-    counted, results = dict(SAMPLES), []
+    results, _local.probe_ran = [], False
     try:
-        with warnings.catch_warnings():
+        with warnings.catch_warnings(), np.errstate(all="ignore"):   # the bits, whatever the caller's error state
             warnings.simplefilter("ignore")
             for loop in (python_loop, contextlib.nullcontext):
                 s = copy.copy(stage)
@@ -364,11 +380,9 @@ def _compare(stage, function):
                     rec = function(s, PROBE, record)
                 state = {a: np.array(v) for a, v in vars(s).items() if a in STATE}
                 results.append(dict(rec, **state, iters=s.iters[0]))
-        ran = SAMPLES["kernel"] > counted["kernel"]
+        ran = _local.probe_ran
     except (ArithmeticError, ValueError):                     # Python raises on PROBE at this setting
         return False, ""
-    finally:
-        SAMPLES.update(counted)
     a, b = results
     return ran, ", ".join(sorted(n for n in a if a[n].astype(float).tobytes() != b[n].astype(float).tobytes()))
 

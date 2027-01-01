@@ -5,11 +5,14 @@ import contextlib
 import multiprocessing
 import os
 import sys
+import threading
+import time
 import warnings
 from concurrent.futures import ProcessPoolExecutor
 import numpy as np
 import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from cpp import build as cache  # noqa: E402 -- after the sys.path setup
 from dk import kernel, solver, stage as S12  # noqa: E402 -- after the sys.path setup
 from dk6as6 import lpf, pentode, solver as solver6, stage as S6  # noqa: E402 -- after the sys.path setup
 
@@ -63,14 +66,15 @@ def run(st, xs, record, between=lambda st, k: None):
     return out + [np.concatenate(st.iters)], [(i.category, str(i.message)) for i in w]
 
 
-def assert_same(make, xs, record, **kw):
+def assert_same(make, xs, record, errstate=None, **kw):
     """make()'s stage gives the same bits, dtypes and warnings from both loops, the kernel running every sample. Only a
     block with a non-finite value may go to Python: with Newton capped the stage is chaotic, and one libm's rounding
-    can take it there where another's does not."""
+    can take it there where another's does not. errstate: numpy's error state for both runs."""
     before = dict(kernel.SAMPLES)
-    a, wa = run(make(), xs, record, **kw)
+    with np.errstate(**(errstate or {})):
+        a, wa = run(make(), xs, record, **kw)
     ran = {k: kernel.SAMPLES[k] - before[k] for k in before}
-    with kernel.python_loop():
+    with kernel.python_loop(), np.errstate(**(errstate or {})):
         b, wb = run(make(), xs, record, **kw)
     assert ran["kernel"] + ran["python"] == sum(len(i) for i in xs) * make().os
     assert ran["python"] == 0 or not all(np.isfinite(p).all() for p in b), (ran, kernel.status())
@@ -115,7 +119,12 @@ def capped(st, max_it):
 @pytest.mark.parametrize("make", [lambda: S12.Stage(FS), stage6, lambda: stage6("T", 0.5),
                                   lambda: stage6(hardness=0.0)])
 def test_nonconverged_samples_keep_the_same_iterate_count_and_warning(compiled, make):
-    _, warned = assert_same(lambda: capped(make(), 2), blocks(20.0, 5000.0), ("out", "vgk"))
+    """With 2 iterations, wild trial steps overflow the 6AS6 law: math's OverflowError in Python, which its solver
+    catches, and the overflow flag in C, which under numpy's default state sends the block to Python (by design:
+    test_numpy_error_state_is_obeyed). So the two loops are compared with those flags ignored."""
+    make().process(np.ones(4))                                # the kind is checked (the probe raises at 2 iterations)
+    _, warned = assert_same(lambda: capped(make(), 2), blocks(20.0, 5000.0), ("out", "vgk"),
+                            errstate=dict(over="ignore", invalid="ignore"))
     assert any(c is S12.NonConvergenceWarning for c, _ in warned)
 
 
@@ -175,6 +184,47 @@ def test_input_the_kernel_leaves_to_python(compiled):
         assert a.process_internal(x)["out"].tobytes() == want.tobytes()
 
 
+MAKERS = [lambda: S12.Stage(FS), stage6, lambda: stage6(hardness=0.0)]
+
+
+def outcome(make, x, loop, errstate=None):
+    """What process_internal(x) does with one loop under an error state: (its output's bits, or the exception's type
+    and message; the warnings and error-state calls it gave; the samples each loop ran)."""
+    st, before, calls = make(), dict(kernel.SAMPLES), []
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        try:
+            with loop(), np.errstate(call=lambda kind, flag: calls.append(kind), **(errstate or {})):
+                got = st.process_internal(x)["out"].tobytes()
+        except Exception as e:                                # noqa: BLE001 -- the exception is the outcome
+            got = (type(e), str(e))
+    return (got, [(i.category, str(i.message)) for i in w] + calls), {k: kernel.SAMPLES[k] - before[k] for k in before}
+
+
+@pytest.mark.parametrize("make", MAKERS)
+def test_a_masked_array_runs_in_python(compiled, make):
+    """The Python loop sees a masked array's mask (a masked sample is np.ma.masked), so only it runs one."""
+    x = np.ma.masked_array([0.0, 25.0, 1.0], mask=[False, True, False])
+    want, _ = outcome(make, x, kernel.python_loop)
+    got, ran = outcome(make, x, contextlib.nullcontext)
+    assert got == want and ran == dict(kernel=0, python=3)
+
+
+@pytest.mark.parametrize("make", MAKERS)
+@pytest.mark.parametrize("errstate", [dict(under="raise"), dict(under="warn"), dict(under="call"), dict(all="raise")])
+def test_numpy_error_state_is_obeyed(compiled, make, errstate):
+    """A sample that underflows in the Python loop's numpy operations: under an error state that acts on underflow the
+    kernel's raised flags send the block to Python, which raises, warns or calls; under the default state, which
+    ignores underflow, the block is compiled and equal."""
+    x, n = np.array([1e-310, 0.5]), 2                    # internal samples: process_internal takes them as they are
+    want, _ = outcome(make, x, kernel.python_loop, errstate)
+    got, ran = outcome(make, x, contextlib.nullcontext, errstate)
+    assert want != outcome(make, x, kernel.python_loop)[0]    # the state does act here
+    assert got == want and ran == dict(kernel=0, python=n)
+    got, ran = outcome(make, x, contextlib.nullcontext)
+    assert got == outcome(make, x, kernel.python_loop)[0] and ran == dict(kernel=n, python=0)
+
+
 @pytest.mark.parametrize("module,name", [(solver, "_resid"), (solver, "pnjlim"), (S12, "solve")])
 def test_a_replaced_function_runs_in_python(compiled, monkeypatch, module, name):
     calls, orig = [], getattr(module, name)
@@ -207,8 +257,50 @@ def python_output():
 def test_off_switch(fresh, setting):
     fresh.setenv("DK_KERNEL", setting)
     before = kernel.SAMPLES["kernel"]
-    assert output() == python_output() and kernel.SAMPLES["kernel"] == before
-    assert "switched off" in kernel.status() and kernel.loop_name() == "pure Python"
+    with kernel.counting() as ran:
+        assert output() == python_output() and kernel.SAMPLES["kernel"] == before
+    assert "switched off" in kernel.status() and kernel.loop_name(ran) == "pure Python"
+
+
+def test_a_timing_is_labelled_by_the_loop_that_ran_it(compiled):
+    """validate.py's CPU records name the loop from the samples they timed: the fast maths is never compiled."""
+    labels = []
+    for make in (lambda: S12.Stage(FS), lambda: S12.Stage(FS, triode_math="fast")):
+        with kernel.counting() as ran:
+            make().process(np.ones(4))
+        labels.append(kernel.loop_name(ran))
+    with kernel.counting() as ran:
+        S12.Stage(FS).process(np.ones(4))
+        S12.Stage(FS, triode_math="fast").process(np.ones(4))
+    assert labels == ["compiled loop, dk/kernel.c", "pure Python"]
+    assert kernel.loop_name(ran) == "compiled loop, dk/kernel.c, for 32 of 64 internal samples, the rest pure Python"
+
+
+def test_a_probe_the_kernel_gives_back_is_no_verdict_whatever_other_threads_run(compiled, fresh):
+    """While one thread checks a kind, a compiled block of another kind on another thread neither certifies the probe
+    nor goes uncounted (#208 review)."""
+    S12.Stage(FS).process(np.ones(4))                         # the 12AX7 kind is checked
+    inside, other_done = threading.Event(), threading.Event()
+    real = kernel._numpy_would_act
+
+    def gives_back_in_the_probe(flags):                       # the probe's compiled run hands its block to Python
+        if getattr(kernel._local, "checking", False):
+            inside.set()
+            assert other_done.wait(30)
+            return True
+        return real(flags)
+    fresh.setattr(kernel, "_numpy_would_act", gives_back_in_the_probe)
+
+    def other():
+        assert inside.wait(30)
+        S12.Stage(FS).process(np.ones(4))
+        other_done.set()
+    before, t = dict(kernel.SAMPLES), threading.Thread(target=other)
+    t.start()
+    stage6().process(np.ones(4))
+    t.join()
+    assert not any(kind[0].startswith("6AS6") for kind in kernel._get().stages)
+    assert kernel.SAMPLES == dict(kernel=before["kernel"] + 32, python=before["python"] + 32)
 
 
 def edited(fresh, tmp_path, old, new):
@@ -254,7 +346,7 @@ def test_no_compiler_or_a_failed_build_is_silent(fresh, tmp_path):
         edited(fresh, tmp_path, "#include <math.h>", "not C")
         kernel.reload()
         assert output() == want and "CalledProcessError" in kernel.status()
-        assert not [n for n in os.listdir(tmp_path / "cache") if n.startswith("tmp_")]
+        assert not [n for n in os.listdir(tmp_path / "cache" / kernel.STORE) if n.startswith(cache._TMP)]
 
 
 def _worker(cache):
@@ -266,5 +358,29 @@ def test_processes_starting_at_once_share_one_build(compiled, tmp_path):
     with ProcessPoolExecutor(4, mp_context=multiprocessing.get_context("spawn")) as ex:
         got = list(ex.map(_worker, [str(tmp_path / "cache")] * 8))
     assert len(set(got)) == 1 and got[0][1].startswith("compiled")
-    entries = [e for e in os.listdir(tmp_path / "cache") if not e.endswith(".lock")]
-    assert len(entries) == 1 and entries[0].startswith("stage_kernel-")
+    assert os.listdir(tmp_path / "cache") == [kernel.STORE]
+    entries = [e for e in os.listdir(tmp_path / "cache" / kernel.STORE) if not e.endswith(".lock")]
+    assert sorted(entries) == ["CACHEDIR.TAG", entries[-1]] and entries[-1].startswith("stage_kernel-")
+
+
+def test_the_cache_deletes_only_its_own_old_entries(compiled, fresh, tmp_path):
+    """A build prunes old entries of its own store only: not the C++ harnesses' store, nor anything else in the cache
+    (#208 review)."""
+    root, old = tmp_path / "cache", time.time() - 2 * cache.CACHE_DAYS * 86400
+    kernel.build()                                            # makes the store
+    store = root / kernel.STORE
+    harness = cache._store(str(root))                         # cpp/build.py's own store, with one old entry
+    # old: a file and an entry-like directory in the cache, an entry of the harnesses' store, a file in this store
+    paths = [root / "notes.txt", root / ("stage_kernel-" + "0" * 32), os.path.join(harness, "test_core-" + "1" * 32),
+             store / "notes.txt"]
+    stale = store / ("stage_kernel-" + "3" * 32)              # old, and this store's own: the one to prune
+    for p in (paths[1], paths[2], stale):
+        os.makedirs(p)
+        open(os.path.join(p, os.path.basename(str(p)).split("-")[0]), "w").close()
+    for p in (paths[0], paths[3]):
+        open(p, "w").close()
+    for p in [*paths, stale, harness]:
+        os.utime(p, (old, old))
+    edited(fresh, tmp_path, "#include <math.h>", "#include <math.h>\n/* another key */")
+    kernel.build()                                            # a miss: compiles, and prunes
+    assert all(os.path.exists(p) for p in [*paths, harness]) and not os.path.exists(stale)

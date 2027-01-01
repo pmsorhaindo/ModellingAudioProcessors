@@ -170,13 +170,15 @@ def run(T=0.5, quality="standard", filt="fir", triode_math="libm", fs=FS, measur
         out["vs"][mname] = o
     out["ac_gain_1k_db"] = float(small_signal(st, [1000.0])[0][0])
 
-    out["sine"], times, its = {}, {}, {}
+    out["sine"], times, its, loops = {}, {}, {}, dict(kernel=0, python=0)
     n = int(T * fs)
     for a in AMPS:
         s = Stage(fs, quality=quality, filt=filt, triode_math=triode_math)
         t = np.arange(n + s.latency_samples) / fs
         t0 = time.perf_counter() if measure_cpu else None
-        y = aligned(s, float(a) * np.sin(2 * np.pi * 1000 * t))["out"]
+        with kernel.counting() as ran:                        # which loop the timing measures
+            y = aligned(s, float(a) * np.sin(2 * np.pi * 1000 * t))["out"]
+        loops = {k: loops[k] + ran[k] for k in loops}
         if measure_cpu:
             times[a] = (time.perf_counter() - t0) / (len(t) / fs)
         h = harmonics(y, fs, 1000.0, 100)
@@ -202,7 +204,7 @@ def run(T=0.5, quality="standard", filt="fir", triode_math="libm", fs=FS, measur
         out["vs"][mname]["burst"] = burst_compare(out["burst"], r["burst"])
     out["iterations"] = its
     if measure_cpu:
-        out["cpu"] = dict(method=f"time.perf_counter around Stage.process ({kernel.loop_name()}, one core, "
+        out["cpu"] = dict(method=f"time.perf_counter around Stage.process ({kernel.loop_name(loops)}, one core, "
                                  f"{fs:g} Hz base, "
                                  f"{st.os}x OS, "
                                  f"{filt} half-band resampling included); value = seconds of CPU per second of audio",

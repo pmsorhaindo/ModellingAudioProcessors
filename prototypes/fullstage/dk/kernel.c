@@ -9,10 +9,20 @@
  *     on the library, and a loop written here would not reproduce it.
  *   - Where Python would raise (OverflowError, ZeroDivisionError) outside solver._resid3_safe, or a value is not
  *     finite, a run returns 1; the caller then discards it and runs the block in Python, which decides what happens.
- *   - PMAX(a, b) is Python's max(a, b), NaN included. */
+ *   - PMAX(a, b) is Python's max(a, b), NaN included.
+ *   - Each run starts with the floating-point exception flags clear, and kernel_fpe() reports which it raised: kernel.py
+ *     gives the block to Python when numpy's error state does not ignore one of them (np.errstate), since the numpy
+ *     operations of the Python loop, a subset of these, could then warn, raise or call. */
+#include <fenv.h>
 #include <math.h>
 #include <stdint.h>
 #include <string.h>
+
+/* The flags are observed: no trapping operation may be evaluated speculatively (clang would otherwise compute both
+ * sides of `sk > 0.0 ? pk / sk : 0.0` and raise 0/0's invalid flag). GCC does not speculate them (-ftrapping-math). */
+#ifdef __clang__
+#pragma STDC FENV_ACCESS ON
+#endif
 
 typedef void (*Gemv64)(int, int, int64_t, int64_t, double, const double *, int64_t, const double *, int64_t, double,
                        double *, int64_t);
@@ -24,6 +34,11 @@ static int SUM_COMPENSATED;                    /* Python >= 3.12: sum() of float
 
 void kernel_init(void *gemv, int ilp64, int sum_compensated) {
     GEMV = gemv; GEMV_ILP64 = ilp64; SUM_COMPENSATED = sum_compensated;
+}
+/* The exception flags raised since the last run started: 1 divide, 2 over, 4 under, 8 invalid (numpy's names) */
+int kernel_fpe(void) {
+    const int f = fetestexcept(FE_ALL_EXCEPT);
+    return (f & FE_DIVBYZERO ? 1 : 0) | (f & FE_OVERFLOW ? 2 : 0) | (f & FE_UNDERFLOW ? 4 : 0) | (f & FE_INVALID ? 8 : 0);
 }
 /* y = M x, M r x c in C order: numpy's own call for it (column major, transposed) */
 void kernel_gemv(const double *M, int r, int c, const double *x, double *y) {
@@ -195,6 +210,7 @@ static inline void output_and_update(const Circuit *m, double *x, double s, cons
 int kernel_run_12ax7(int64_t N, const double *vin, const Circuit *m, const Triode *t, const Newton *nw, double *x,
                      double *v, double *q, int nrec, const int *idx, double *rec, double *vgk, int16_t *iters,
                      int64_t *bad) {
+    feclearexcept(FE_ALL_EXCEPT);
     *bad = 0;
     for (int64_t n = 0; n < N; n++) {
         const double s = vin[n];
@@ -478,6 +494,7 @@ static int solve_grid_restarts(const double p[4], const double *K, const double 
 int kernel_run_6as6(int64_t N, const double *vin, const Circuit *m, const Pentode *t, const Newton *nw, double *x,
                     double *i, double *q, int nrec, const int *idx, double *rec, double *const *sig, int16_t *iters,
                     int64_t *count) {
+    feclearexcept(FE_ALL_EXCEPT);
     const int ni = m->ni;
     count[0] = count[1] = count[2] = 0;
     for (int64_t n = 0; n < N; n++) {
