@@ -1,10 +1,11 @@
 /* null_common.h -- shared by the null tests (#22, #114): the test signal, the direct-core references, the comparison.
  *
  * The reference is the path's core called directly with the same settings, set_drive(drive * kVoltsPerFullScale),
- * set_output(output * kFullScalePerVolt), float I/O, one call for the whole signal:
+ * set_output(output * full_scale_per_volt(valve)), float I/O, one call for the whole signal:
  *   12AX7  dkcore::StereoStage::prepare(fs, quality, bias)
  *   6AS6   one dk6as6::Stage per channel, Stage::prepare(fs, quality, settings) with the settings written out here from
- *          #114's rules, not taken from the engine: Eco runs STANDARD, T at most 0.5 mA, P2 experimental, the filter.
+ *          #114's rules and #113's, not taken from the engine: the tier factors per host rate (quality_6as6 below),
+ *          T at most 0.35 mA, P2 experimental, the filter.
  * The plugin side goes through the host API (AU render / VST 3 process) and the wrapper's engine, in blocks of varying
  * size. The plugin's output is the core's delayed by an exact integer pad (delayed() below), so they are compared sample
  * by sample after that shift.
@@ -34,19 +35,28 @@ struct Settings {
     double seconds = 2.0;
     int valve = mapvs::k12AX7;                          // the pre-#114 nulls' path
     double bias6 = 0.3;                                 // 6AS6 path, mA
-    int mode6 = mapvs::kP1, filter6 = mapvs::kFilterOff;
+    int mode6 = mapvs::kP1, filter6 = mapvs::kFilterOff, math6 = mapvs::kFast;
 };
 
 // The 6AS6 settings #114 asks for, written out independently of the engine's mapping
 inline dk6as6::Settings settings_6as6(const Settings& s) {
     dk6as6::Settings set;
     set.mode = s.mode6 == mapvs::kT ? dk6as6::Mode::T : (s.mode6 == mapvs::kP2 ? dk6as6::Mode::P2 : dk6as6::Mode::P1);
-    set.bias_ma = (s.mode6 == mapvs::kT && s.bias6 > 0.5) ? 0.5 : s.bias6;   // T capped at 0.5 mA
+    set.bias_ma = (s.mode6 == mapvs::kT && s.bias6 > 0.35) ? 0.35 : s.bias6;   // T capped at 0.35 mA (#113)
     set.lpf = s.filter6 == mapvs::kFilter4k ? dk6as6::Lpf::k4 : (s.filter6 == mapvs::kFilter7k ? dk6as6::Lpf::k7 : dk6as6::Lpf::off);
+    set.math = s.math6 == mapvs::kExact ? dk6as6::LawMath::libm : dk6as6::LawMath::fast;
     set.experimental = s.mode6 == mapvs::kP2;           // P2: experimental only
     return set;
 }
-inline dkcore::Quality quality_6as6(int q) { return q == mapvs::kHQ ? dk6as6::HQ : dk6as6::STANDARD; }   // no eco
+/* #113 (Michael, 25 Dec 2026): Eco / Standard / HQ are 8x / 16x / 32x at 44.1 / 48 kHz, halved per doubling of the
+ * host rate. Written out per rate, not computed as dk6as6::tier_os does; 0 (no quality) at a rate not listed. */
+inline dkcore::Quality quality_6as6(int q, double fs) {
+    static const int at48[3] = {8, 16, 32}, at96[3] = {4, 8, 16}, at192[3] = {2, 4, 8};
+    const int k = mapvs::clamp_quality(q);
+    const int os = (fs == 44100.0 || fs == 48000.0) ? at48[k] : (fs == 88200.0 || fs == 96000.0) ? at96[k]
+                 : (fs == 176400.0 || fs == 192000.0) ? at192[k] : 0;
+    return dkcore::Quality{os, 0.0};
+}
 
 // L: two tones with a slow swell (0 .. 0.9 FS); R: deterministic white noise (LCG), 0.5 FS peak, plus a quiet
 // 50 Hz tone. Both channels differ, so a channel swap or mono collapse would not null.
@@ -73,9 +83,9 @@ inline bool reference(const Settings& s, const std::vector<float>& L, const std:
         oL.assign(L.size(), 0.0f);
         oR.assign(R.size(), 0.0f);
         for (int c = 0; c < 2; ++c) {
-            if (ref[c].prepare(s.fs, quality_6as6(s.quality), set) != dk6as6::Status::ok) return false;
+            if (ref[c].prepare(s.fs, quality_6as6(s.quality, s.fs), set) != dk6as6::Status::ok) return false;
             ref[c].set_drive(s.drive * mapvs::kVoltsPerFullScale);
-            ref[c].set_output(s.output * mapvs::kFullScalePerVolt);
+            ref[c].set_output(s.output * mapvs::kFullScalePerVolt6AS6);
             ref[c].process((c == 0 ? L : R).data(), (c == 0 ? oL : oR).data(), L.size());
         }
         latency = ref[0].latency_samples();
@@ -84,7 +94,7 @@ inline bool reference(const Settings& s, const std::vector<float>& L, const std:
     dkcore::StereoStage ref;
     if (ref.prepare(s.fs, mapvs::Engine::core_quality(s.quality), s.bias) != dkcore::BuildStatus::ok) return false;
     ref.set_drive(s.drive * mapvs::kVoltsPerFullScale);
-    ref.set_output(s.output * mapvs::kFullScalePerVolt);
+    ref.set_output(s.output * mapvs::kFullScalePerVolt12AX7);
     oL.assign(L.size(), 0.0f);
     oR.assign(R.size(), 0.0f);
     ref.process(L.data(), R.data(), oL.data(), oR.data(), L.size());
@@ -125,9 +135,10 @@ inline const char* valve_name(int v) { return mapvs::kValveNames[mapvs::clamp_in
 inline std::string describe(const Settings& s) {
     char buf[256];
     if (s.valve == mapvs::k6AS6)
-        std::snprintf(buf, sizeof buf, "%s %s, bias %.6g mA, %s, %.0f Hz, %s", valve_name(s.valve),
+        std::snprintf(buf, sizeof buf, "%s %s, bias %.6g mA, %s, %s, %.0f Hz, %s", valve_name(s.valve),
                       mapvs::kMode6Names[mapvs::clamp_index(s.mode6, mapvs::kNumModes6)], s.bias6,
-                      mapvs::kFilter6Names[mapvs::clamp_index(s.filter6, mapvs::kNumFilters6)], s.fs, quality_name(s.quality));
+                      mapvs::kFilter6Names[mapvs::clamp_index(s.filter6, mapvs::kNumFilters6)],
+                      mapvs::kMath6Names[mapvs::clamp_index(s.math6, mapvs::kNumMaths6)], s.fs, quality_name(s.quality));
     else
         std::snprintf(buf, sizeof buf, "%s bias %.6g x Rk, %.0f Hz, %s", valve_name(s.valve), s.bias, s.fs,
                       quality_name(s.quality));
@@ -147,6 +158,7 @@ inline void parse_args(int argc, char** argv, Settings& s) {
         else if (k == "--valve") s.valve = int(v);
         else if (k == "--bias6") s.bias6 = v;
         else if (k == "--mode6") s.mode6 = int(v);
+        else if (k == "--math6") s.math6 = int(v);
         else if (k == "--filter6") s.filter6 = int(v);
         else { std::fprintf(stderr, "unknown option %s\n", argv[i]); std::exit(2); }
     }

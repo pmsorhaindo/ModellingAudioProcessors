@@ -332,19 +332,28 @@ def test_host_rate_python_parity(fs, quality):
     assert cpp.iteration_stats()["nonconverged"] == py.iteration_stats()["nonconverged"] == 0
 
 
-def test_fir_rate_rule_and_geometry_match_python():
-    from dk.resample import Resampler, first_fir_taps
-    # Include unswept pull-up/down and low rates: they retain historical geometry, not inferred certification.
-    rates = (22050, 32000, 44056, 44100, 44144, 46000, 47952, 48000, 88200, 96000, 176400, 192000)
-    cases = [(fs, os_) for fs in rates for os_ in (2, 4, 8, 16)]
-    p = subprocess.run([_exe(), "fir-geometry"], input="".join(f"{fs} {os_}\n" for fs, os_ in cases),
+@pytest.mark.parametrize("design", ("shipped", "k140"))
+def test_fir_rate_rule_and_geometry_match_python(design):
+    """#214: C++ first_fir_rate / first_fir_taps / fir_geometry pick the same first stage as
+    dk.resample.first_stage_rate (the 12AX7's shipped FIR) and dk6as6.stage.fir_design (the 6AS6's k140) at listed,
+    unlisted, low and odd rates, with the same latency, pad, interpolator delay and multiplies."""
+    from dk.resample import Resampler, first_fir_taps, first_stage_rate, FIRST_FIR_TAPS_BY_RATE
+    from dk6as6.stage import fir_design, K140
+    rates = (900, 1234.5678, 22050, 32000, 40000, 44056, 44099, 44100, 44100.5, 44101, 44144, 46000, 47952, 47999,
+             48000, 48001, 88200, 96000, 176400, 192000, 384000)
+    cases = [(fs, os_) for fs in rates for os_ in (2, 4, 8, 16, 32)]
+    p = subprocess.run([_exe(), "fir-geometry", design], input="".join(f"{fs!r} {os_}\n" for fs, os_ in cases),
                        capture_output=True, text=True, check=True)
     rows = [json.loads(line) for line in p.stdout.splitlines()]
     assert len(rows) == len(cases)
     for (fs, os_), row in zip(cases, rows):
-        rs = Resampler(fs, os_)
-        assert row == dict(first_taps=first_fir_taps(fs), latency=rs.latency_samples, pad=rs.pad,
-                           up_delay=rs.up_delay_internal, macs=rs.macs()[0])
+        if design == "k140":
+            fir = fir_design("k140", fs)
+            rs, rate, taps = Resampler(fs, os_, "fir", fir=fir), first_stage_rate(fs, K140), fir[0][0]
+        else:
+            rs, rate, taps = Resampler(fs, os_), first_stage_rate(fs, FIRST_FIR_TAPS_BY_RATE), first_fir_taps(fs)
+        assert row == dict(first_rate=rate, first_taps=taps, latency=rs.latency_samples, pad=rs.pad,
+                           up_delay=rs.up_delay_internal, macs=rs.macs()[0]), (design, fs, os_)
 
 
 def test_first_fir_capacity_tracks_longest_registry_entry(tmp_path):

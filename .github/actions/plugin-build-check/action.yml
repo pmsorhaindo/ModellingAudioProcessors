@@ -1,0 +1,44 @@
+name: Build and check the plugin
+description: >-
+  Build the universal (arm64 + x86_64) AU and VST 3 in plugin/build, ad-hoc sign and strictly verify both bundles,
+  and run plugin/tests/run_checks.sh --au with pluginval. Shared by ci.yml (plugin-macos) and release.yml (#141), so
+  a release ships bundles that passed exactly the CI checks. Needs a macOS runner and a checkout of the repo root.
+runs:
+  using: composite
+  steps:
+    - name: Configure
+      shell: bash
+      run: cmake -S plugin -B plugin/build -DCMAKE_BUILD_TYPE=Release
+    - name: Build
+      shell: bash
+      run: >-
+        cmake --build plugin/build -j "$(sysctl -n hw.ncpu)"
+        --target map_vst3 map_au validator map_engine_test map_smoothing_test map_switch_cpu map_null_vst3 map_null_au
+        map_level_vst3 map_presets_test map_ui_test
+    # The VST 3 SDK signs the .vst3 before it writes Resources/moduleinfo.json, and the AU carries only the linker's
+    # signature, so neither passes a strict verify as built. Re-sign both ad hoc (as plugin/install.sh does) before
+    # the checks, so the checks run on the signed bundles that CI archives and the release ships.
+    - name: Ad-hoc sign and verify (codesign --verify --deep --strict)
+      shell: bash
+      run: |
+        for bundle in plugin/build/VST3/Release/Gyre.vst3 plugin/build/AU/Gyre.component; do
+          codesign --force --sign - --timestamp=none "$bundle"
+          codesign --verify --deep --strict --verbose=2 "$bundle"
+        done
+    - name: Download pluginval v1.0.4
+      shell: bash
+      run: |
+        mkdir -p "$RUNNER_TEMP/pluginval"
+        cd "$RUNNER_TEMP/pluginval"
+        curl --fail --silent --show-error --location --retry 5 --retry-all-errors \
+          https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_macOS.zip \
+          --output pluginval_macOS.zip
+        shasum -a 256 -c <<'EOF'
+        3c4c533bda0c5059eea3ddaea752d757ee2025041f0f47e6bcb0e87f6082b29f  pluginval_macOS.zip
+        EOF
+        ditto -x -k pluginval_macOS.zip .
+    - name: Checks (engine, Steinberg validator, nulls, auval, pluginval strictness 10)
+      shell: bash
+      env:
+        PLUGINVAL: ${{ runner.temp }}/pluginval/pluginval.app/Contents/MacOS/pluginval
+      run: plugin/tests/run_checks.sh plugin/build --au

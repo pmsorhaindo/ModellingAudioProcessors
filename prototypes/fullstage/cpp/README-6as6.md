@@ -9,13 +9,15 @@ exposes the two is #114 (`plugin/README.md`, "Valve paths": one Valve parameter)
 | file | what |
 |---|---|
 | `dk6as6_core.h` | the core: valve law, solvers, netlist and matrices, Rk solve, operating point, post-filter, `dk6as6::Stage` |
+| `dk6as6_stereo.h` | `StereoStage` and `LiveStereoStage` share the two-lane Newton kernel (#135, #164) |
 | `dk_core.h` | shared infrastructure: the streaming half-band FIR resampler (`ResamplerT`, now with a `FirDesign`), `ScopedFlushDenormals`, `DZ_12AX7_RSD1` (the grid law's shape) |
 | `export_vectors_6as6.py` → `vectors_6as6.txt` | reference vectors from the Python stage |
 | `test_core_6as6.cpp` | the C++ tests; also the `cli` used by the Python harnesses, and the `law` / `solve*` pipes for the bit-exact tests |
 | `tests/test_cpp_core_6as6.py` | pytest: vectors, bit-exact checks, freshness, k140 derivation, the ngspice validation reproduced, benchmark smoke, aliasing records |
 | `validate_cpp_6as6.py` → `results_6as6.json` | `dk6as6.validate` (the ngspice criteria) on the C++ core |
 | `matrix_rounding_6as6.py` | why the C++-built stage differs from Python where it does: matrix rounding (both builds), not the per-sample code |
-| `aliasing_6as6.py` → `aliasing_6as6.json`, `aliasing_6as6_baseline[_44100].json` | the aliasing sweep, the antialiasing decision and the per-tone guard |
+| `aliasing_6as6.py` → `aliasing_6as6.json`, `aliasing_6as6_baseline[_44100].json` | the aliasing sweep, the antialiasing decision and the per-tone dBc guard (CI before #113) |
+| `inaudible_6as6.py` → `inaudible_6as6.json`, `inaudible_6as6_baseline[_44100].json`, `tests/test_cpp_inaudible_6as6.py` | #113: the offered quality tiers under the inaudibility criterion, and the CI aliasing guard |
 | `bench_6as6.cpp` (with `bench_common.h`, `bench.py --core 6as6`) → `bench_6as6_*.json` | the CPU benchmark, the #20 method (records: x86-64 CI runners, the loaded M1) |
 | `test_live_6as6.cpp`, `live_ref_6as6.h`, `tests/test_cpp_live_6as6.py`, [`RESULTS-smoothing-6as6.md`](RESULTS-smoothing-6as6.md) | #115: live bias (the bias line) and mode switching (`LiveStage`) measured against continuous references, and the results |
 
@@ -47,8 +49,12 @@ Every value keeps the source label it has in Python (copied into the header's co
 - **Post-filter (#103, PR #119).** `lpf.PostFilter`: both TPT SVFs (Q 0.4277, f0 9535 × 4/7 and 9535 Hz, pre-warped
   at 15.7 kHz) run inside the oversampled block after the nonlinearity and before decimation; Off / 4k / 7k with the
   15 ms linear crossfade on a change (`set_lpf()`, any thread). "off" is the unfiltered output bit for bit.
-- **Quality.** Standard 8× and hq 16×, no pre-warp (`stage.QUALITY`). There is no eco: eco is not a 6AS6 setting,
-  and `prepare()` refuses a pre-warped quality. The 12AX7's `PREWARP_HZ` is not used.
+- **Quality.** Plain oversampling, no pre-warp: `prepare()` refuses a pre-warped quality and the 12AX7's `PREWARP_HZ`
+  is not used. `OS8` / `OS16` / `OS32` are fixed factors (`OS8` and `OS16` are the factors of the pre-#113 standard and
+  hq, `stage.QUALITY`, at which every record, vector and benchmark here was made). The **offered tiers** (#113,
+  Michael, 25 Dec 2026) are target internal rates: `tier_quality(Tier::eco / standard / hq, fs)` gives 8× / 16× / 32×
+  at 44.1 / 48 kHz, halved per doubling of the host rate (`tier_os`, mirrored by `stage.tier_os`), and `MAX_OS` is 32.
+  Their aliasing bars and guard: "Quality tiers (#113)" below.
 - **Solver.** `solver.py`'s method and tolerances (dk/solver.py's TOL_V = TOL_F = 1e-6 V, MAX_IT 50, LS_MAX 10):
   Newton on the currents, R(i) = i − i(p − K i), dR/di = I + J K, converged when ‖K Δi‖∞ < TOL_V and ‖K R‖∞ < TOL_F,
   backtracking line search, no step limiter. Warm start: linear extrapolation of the currents, 2 i[n−1] − i[n−2].
@@ -81,7 +87,7 @@ The Python stage has no such path (NaN would propagate).
 dk6as6::Stage s;                                   // one per channel (two lanes: StereoStage, "CPU" below)
 dk6as6::Settings set;                              // P1, 0.45 mA, grid current on, filter off
 set.bias_ma = 0.3;
-if (s.prepare(48000.0, dk6as6::STANDARD, set) != dk6as6::Status::ok) { /* unsupported, out of range, ... */ }
+if (s.prepare(48000.0, dk6as6::tier_quality(dk6as6::Tier::standard, 48000.0), set) != dk6as6::Status::ok) { /* ... */ }
 s.set_drive(1.0); s.set_output(1.0);               // any thread
 s.set_lpf(dk6as6::Lpf::k7);                        // any thread: 15 ms crossfade
 s.process(in, out, n);                             // audio thread; latency_samples() of delay
@@ -122,12 +128,31 @@ ls.set_bias(0.2); ls.set_mode(dk6as6::Mode::T);     // any thread
 ls.process(in, out, n);                             // audio thread
 ```
 
+### Live stereo in Gyre (#164)
+
+`LiveStereoStage` uses the same sub-block timing and per-channel bridge fits as two `LiveStage` instances.
+The two lanes share one bias-line update and one SIMD Newton solve per internal sample. Independent FIR and
+post-filter histories let a mono block run only the left voice. On the first stereo block the engine calls
+`reset_right()` after sending targets. If the left is still switching or ramping, the two channels process
+independently until they can share a pack again. Only the right history is rebased when joining.
+`paired()` says whether the lanes share the kernel, and `kernel_iterations()` counts the Newton iterations the
+two-lane kernel ran since `prepare` / `reset` (only paired samples). `test_live_6as6 --stereo` checks that the
+channels pair again after a mono stretch with `reset_right()` mid-switch and mid-ramp (#194).
+The stereo driver reaches each channel through `StageT`'s `export_state` / `import_state` and
+`mirror_line_from`, and through `LiveStageT`'s sub-block driver, never through their fields (#194).
+
+Call `prepare` off the audio thread, then `set_targets(mode, bias_ma, lpf, math)` and `process` on that thread.
+The engine applies gains outside this stage. Fast uses `VecFastLaw` and Exact uses `PerLaneLaw<LibmLaw>`.
+The core default remains libm. Gyre defaults to Fast. See [measurements](RESULTS-cpu-6as6.md#live-stereo-in-gyre-164).
+
 ## Resampler: #113's k140 by default
 
 The stage uses `dk_core.h`'s resampler. Its design is a parameter (`FirDesign`): `SHIPPED_FIR` is `dk/resample.py`'s
 (Kaiser β 9; first stage 127 taps, 215 at 44.1 kHz; later stages 23), the resampler of every committed Python result
 and of the 12AX7 core, whose vectors still pass bit for bit. `K140_FIR` is #113's recommendation (PR #129): β 14.47,
-123 / 219 first-stage taps (48 / 44.1 kHz), 47 later, re-derived from #113's rule by `test_k140_derivation`.
+123 / 219 first-stage taps (48 / 44.1 kHz), 47 later, re-derived from #113's rule by `test_k140_derivation`. Another
+host rate runs the first stage of its highest design rate at or below it (`first_fir_rate`, #214; `README.md`, "44.1 kHz
+FIR and aliasing policy").
 `dk/resample.py` gained the same `fir=` option as PR #129 (byte-identical hunk), so the exporter writes k140 vectors.
 An invalid or oversized design (not 4m + 3 taps, longer than the instance holds, or an overflowing delay) gives no
 geometry and `prepare()` returns `bad_argument` (`test_fir_design_rejected`).
@@ -144,8 +169,8 @@ The stage's resampler instance holds either design (`ResamplerT<double, 219, 47>
 
 ## Tests and tolerances
 
-`python -m pytest -q cpp/tests/test_cpp_core_6as6.py` (from `prototypes/fullstage`). CI runs it as its own shard
-on Linux (g++) and macOS (Apple clang).
+`python -m pytest -q cpp/tests/test_cpp_core_6as6.py` (from `prototypes/fullstage`). CI runs it with the other
+C++ core tests in the `test (fullstage)` job on Linux (g++) and macOS (Apple clang), in pytest-xdist workers.
 
 **Vectors** (`export_vectors_6as6.py`, 45 stage cases: every mode at 0.1 / 0.25 / 0.45 / 0.6 mA with and without
 the grid current at 8 V, the 0.45 mA cases at 2 V, hq, 44.1 kHz, the post-filter in both positions and a switch, gains,
@@ -292,7 +317,11 @@ nor ADAA changes it; k140 puts the same points 44.6–57.3 dB inside the gate. T
   validated small-signal and harmonic accuracy are not known. Building and measuring one (a stateful formulation, also
   as a way to run a lower oversampling factor for CPU) is #136.
 
-**Guard (CI, `aliasing (6as6 C++ core, 48000 / 44100 Hz)`).** Per rate, every supported setting × standard / hq ×
+**The #113 tier guard replaced this guard in CI** (below, "Quality tiers (#113)"); this module's sweep, tables and
+baselines are kept as the record of the 8× / 16× dBc decision, and its settings include T 0.5 mA, which since #113 runs
+only as experimental.
+
+**Guard (CI before #113, `aliasing (6as6 C++ core, 48000 / 44100 Hz)`).** Per rate, every supported setting × standard / hq ×
 2 / 8 V at its full sweep's worst tone, 19037 Hz and the four band-edge tones (19937–19997 Hz), on the stage's own
 default design: the CLI runs `DEFAULT_FIR` ("default") and reports its name, which is part of every key, so changing
 the default fails the guard until the baselines are updated on purpose. Full 1 s windows after the 1.25 s settle (140
@@ -312,7 +341,29 @@ One change to the rule: with k140 at 2 V the 0.1 s window's analysis floor (−1
 (−162.9 dBc), so each limit also counts its tones' CI-window readings. The P1 0.6 mA 2 V keys' limit is therefore
 −146.5 dBc, 28 dB inside the −118.3 dBc gate. The real −162.9 dBc is resolved by this core's guard, with 1 s windows.
 
+## Quality tiers (#113): the inaudibility criterion, and the guard
+
+`cpp/inaudible_6as6.py` measures the offered tiers on this core (`test_core_6as6 cli`, libm, mono) under
+`dk6as6/inaudible.py` (every alias product in 20 Hz–20 kHz below −100 dBFS and ≥ 10 dB under Terhardt's threshold of
+hearing; 0 dBFS = the output peak, a 0 dBFS sine = 105 dB SPL, an assumption): Eco 8×, Standard 16×, HQ 32× (k140) ×
+P1 0.1 / 0.25 / 0.45 / 0.6 mA and T 0.1 / 0.25 / 0.35 mA × 2 / 8 V × post-filter off / 4k / 7k × 29 tones below
+20 kHz × 44.1 / 48 kHz (`inaudible_6as6.json`, 7,308 points), plus a spot check at 88.2–192 kHz. The results, the
+bars and what they mean are in `dk6as6/RESULTS.md`, "Quality tiers (#113)".
+
+**Guard (CI, `aliasing (6as6 C++ core, 48000 / 44100 Hz)`).** Per rate, for every tier × setting × drive × post-filter
+position, the sweep's worst tone (126 points per rate), re-measured with full 1 s windows after the 1.25 s settle:
+Standard must pass the criterion (margin ≥ 0), HQ by ≥ 18.45 dB (`stage.HQ_BAR_DB`, the decision's 18.5 dB to one
+decimal, on the measured tone grid `GRID_HZ` up to 19,997 Hz, #217; dk6as6/RESULTS.md), Eco only its ratchet; every point within 1.5 dB of its committed margin
+(`inaudible_6as6_baseline[_44100].json`); and, as #104's guard, any point with a non-converged or out-of-law sample
+fails whatever its margin (`FAIL solver`). A second step runs the same keys on the fast law and the two-lane kernel
+(what the plugin runs) against the same bars and baselines. To update a baseline intentionally:
+`python -m cpp.inaudible_6as6 guard --fs N --update-baseline --reason "..."` (refused while any Standard or HQ point is
+under its bar, or any point has a non-converged or out-of-law sample).
+
 ## CPU
+
+For the current plugin engine, see [live stereo measurements](RESULTS-cpu-6as6.md#live-stereo-in-gyre-164)
+with both maths settings, in steady state and during mode switches.
 
 **#135** measured three ways to cut this cost: fast maths for the valve law (`Settings::math = LawMath::fast`), a lazier
 Jacobian (no measurable gain: a research switch, `-DDK6AS6_LAZY_JACOBIAN`) and a two-lane stereo kernel
@@ -389,9 +440,8 @@ The v0.1 default is Standard (Michael, 27 Nov 2026). It misses the #113 criterio
 ## Limitations
 
 - One valve parameter set tested (`DUAL_CONTROL`), the `circuit.VALUES` circuit, standard and hq. Eco does not exist.
-- Grid hardness is fixed for a prepared stage. Mode and bias move live only through `LiveStage` (#115); a `Stage`
-  keeps them for its run. The post-filter position can change live on both.
-- The plugin does not use the two-lane kernel (`StereoStage`, #135) yet: its 6AS6 stereo is two mono stages (#164).
+- Grid hardness is fixed for a prepared stage. Mode and bias move in `LiveStage` and `LiveStereoStage`.
+  A fixed `Stage` or `StereoStage` keeps them for its run. All four can change the post-filter live.
 - FIR resampler only. 44.1 and 48 kHz are the rates with aliasing measurements; others run with the 48 kHz-rate
   geometry and are only checked to prepare and run.
 - The core is validated against the Python stage and, through it, the same-model ngspice references; the valve fit,
