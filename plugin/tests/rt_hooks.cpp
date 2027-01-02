@@ -9,9 +9,13 @@
  * What it cannot see: inline system calls that bypass libSystem's wrappers, and kernel waits taken through functions
  * not listed (e.g. __ulock_wait, which is private; the public lock functions that use it are listed). It is a
  * tripwire for the common cases, next to the allocation counter and the lock-free static_asserts in map_engine.cpp.
+ *
+ * It can also make pthread_create fail (EAGAIN) on every thread while map_rt_fail_threads(true) holds, so a test can
+ * reach the path of a worker thread that cannot be started (engine_test 12, PR #204 review).
  */
 #include <atomic>
 #include <cstddef>
+#include <cerrno>
 #include <cstdlib>
 
 #include <dispatch/dispatch.h>
@@ -34,6 +38,7 @@ namespace {
 std::atomic<pthread_t> g_thread{nullptr};
 std::atomic<long> g_count{0};
 std::atomic<const char*> g_last{""};
+std::atomic<bool> g_fail_threads{false};
 inline void hit(const char* what) {
     if (pthread_self() == g_thread.load(std::memory_order_relaxed)) {
         g_count.fetch_add(1, std::memory_order_relaxed);
@@ -52,6 +57,9 @@ __attribute__((visibility("default"))) void map_rt_clear() {
     g_last.store("", std::memory_order_relaxed);
 }
 __attribute__((visibility("default"))) const char* map_rt_last() { return g_last.load(std::memory_order_relaxed); }
+__attribute__((visibility("default"))) void map_rt_fail_threads(bool on) {
+    g_fail_threads.store(on, std::memory_order_relaxed);
+}
 }
 
 namespace {
@@ -103,6 +111,10 @@ int h_kevent(int kq, const struct kevent* c, int nc, struct kevent* e, int ne, c
     return kevent(kq, c, nc, e, ne, t);
 }
 int h_sysctl(int* name, u_int nl, void* o, size_t* ol, void* n, size_t nn) { hit("sysctl"); return sysctl(name, nl, o, ol, n, nn); }
+int h_pthread_create(pthread_t* t, const pthread_attr_t* a, void* (*f)(void*), void* arg) {
+    if (g_fail_threads.load(std::memory_order_relaxed)) return EAGAIN;
+    return pthread_create(t, a, f, arg);
+}
 mach_msg_return_t h_mach_msg(mach_msg_header_t* m, mach_msg_option_t o, mach_msg_size_t s, mach_msg_size_t r,
                              mach_port_name_t p, mach_msg_timeout_t t, mach_port_name_t n) {
     hit("mach_msg");
@@ -131,4 +143,5 @@ __attribute__((used)) static const struct { const void* replacement; const void*
         MAP_INTERPOSE(h_close, close), MAP_INTERPOSE(h_mmap, mmap), MAP_INTERPOSE(h_munmap, munmap),
         MAP_INTERPOSE(h_madvise, madvise), MAP_INTERPOSE(h_poll, poll), MAP_INTERPOSE(h_select, select),
         MAP_INTERPOSE(h_kevent, kevent), MAP_INTERPOSE(h_sysctl, sysctl), MAP_INTERPOSE(h_mach_msg, mach_msg),
+        MAP_INTERPOSE(h_pthread_create, pthread_create),
 };

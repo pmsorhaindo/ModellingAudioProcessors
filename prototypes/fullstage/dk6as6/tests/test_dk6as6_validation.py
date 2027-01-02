@@ -1,4 +1,4 @@
-"""Live validation of the 6AS6 DK stage against its same-model ngspice references, second shard (PR #128 review,
+"""Live validation of the 6AS6 DK stage against its same-model ngspice references, second file (PR #128 review,
 #127): the default stage (dualg) at hq at the ends of P1's grid references and at standard at the top of T's supported
 envelope, and the no-grid stage (grid_hardness=0) at T 0.25 mA (#121's case). The checks are validation_checks.py;
 test_dk6as6_stage.py runs the other cases.
