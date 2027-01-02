@@ -209,6 +209,9 @@ target_link_libraries(map_smoothing_test PRIVATE map_engine)
 add_executable(map_switch_cpu tests/switch_cpu.cpp)               # #115: callback CPU around 6AS6 mode switches (a tool)
 target_link_libraries(map_switch_cpu PRIVATE map_engine)
 
+add_executable(map_lines_bench tests/lines_bench.cpp)             # PR #203: prepare() with and without the shared lines (a tool)
+target_link_libraries(map_lines_bench PRIVATE map_engine)
+
 add_executable(map_null_au tests/null_au.cpp)
 target_link_libraries(map_null_au PRIVATE map_engine map_rt_hooks
     "-framework AudioToolbox" "-framework CoreAudio" "-framework CoreFoundation")
@@ -265,7 +268,7 @@ target_compile_definitions(map_ui_test PRIVATE MAP_TEST_VST3_PATH="${MAP_VST3_PA
 add_dependencies(map_ui_test map_vst3 map_au)
 
 # the validator is EXCLUDE_FROM_ALL with the SDK; build it with the default target
-add_custom_target(map_all ALL DEPENDS map_vst3 map_au validator map_engine_test map_rt_hooks map_smoothing_test
-    map_switch_cpu map_null_au map_null_vst3 map_level_vst3 map_presets_test map_ui_test)
+add_custom_target(map_all ALL DEPENDS map_vst3 map_au validator map_engine_test map_unload_module map_rt_hooks
+    map_smoothing_test map_switch_cpu map_lines_bench map_null_au map_null_vst3 map_level_vst3 map_presets_test map_ui_test)
 message(STATUS "[MAP] VST 3 bundle: ${MAP_VST3_PACKAGE}")
 message(STATUS "[MAP] AU bundle:    ${MAP_AU_BUNDLE}")
