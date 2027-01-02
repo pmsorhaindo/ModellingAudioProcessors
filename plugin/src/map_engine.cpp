@@ -206,7 +206,7 @@ bool Engine::prepare(double sample_rate) {
     ramp_len_ = seconds_to_samples(kRampSeconds, fs_);
     bypass_len_ = seconds_to_samples(kBypassSeconds, fs_);
     switch_len_ = seconds_to_samples(kSwitchSeconds, fs_);
-    sleep_len_ = seconds_to_samples(kSleepSeconds, fs_);
+    sleep_len_ = std::max(1, seconds_to_samples(kSleepSeconds, fs_));   // never 0 (below 5 Hz), PR #202 review
     m_window_ = std::max(1, seconds_to_samples(kMeterSeconds, fs_));
     // m_published_ keeps counting across activations: window numbers are never reused (#105 review)
     reset_audio_state(load_targets());
@@ -425,7 +425,7 @@ void Engine::process_chunk(const float* const* in, float* const* out, int nch, i
     }
     if (!silent || nch != last_nch_ || sw_ != Switch::idle) quiet_ = 0;
     last_nch_ = nch;
-    const bool asleep = quiet_ >= sleep_len_;
+    const bool asleep = silent && quiet_ >= sleep_len_;   // never with input, whatever the window
     asleep_.store(asleep, std::memory_order_relaxed);
 
     // 2. The stage in place, at unity gain. Mono runs only the left 6AS6 channel.

@@ -1662,6 +1662,18 @@ int main(int argc, char** argv) {
             check(g_allocs == 0 && map_rt_count() == 0, "no allocation, lock or syscall falling asleep, asleep or waking: " + name,
                   fmt("%.0f allocations, %.0f calls", double(g_allocs), double(map_rt_count())));
         }
+        // the lowest rates: kSleepSeconds is no whole sample below 5 Hz, and the stage still runs whenever there is
+        // input (PR #202 review: at 4 Hz a window of 0 samples slept through it). Null against the core, as in 1; the
+        // 12AX7 path only, as the 6AS6 core is not built at 4 Hz.
+        {
+            const int valve = k12AX7;
+            Engine e4;
+            Settings s4;
+            s4.valve = valve;
+            s4.fs = 4.0;
+            s4.seconds = 64.0;                                      // 256 samples
+            null_case(e4, s4, std::string(valve_name(valve)) + " 4 Hz (sleep window under one sample)");
+        }
     }
 
     std::printf("%s (%d failed)\n", g_fail ? "FAIL" : "PASS", g_fail);
