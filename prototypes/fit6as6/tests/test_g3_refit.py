@@ -54,8 +54,8 @@ def test_ic3_data_lie_only_at_positive_g3():
 
 def test_refit_reproduces(live):
     """g3_refit.run() reproduces the committed record (refits ~3 s): parameters, restarts and every error.
-    Tolerances: an earlier import of fit.py in the same session rewrites fit_results.json, whose last digits are
-    platform-dependent (#55's MU moves by 6e-8 relative between macOS and Linux). Perturbing every held #55
+    Tolerances: #55's fit, and so the held parameters in fit_results.json, differ in their last digits between platforms
+    (#55's MU moves by 6e-8 relative between macOS and Linux). Perturbing every held #55
     parameter by up to 1e-7 relative moves the refits' parameters by <= 2.3e-3 (with_gm's RI, a weakly determined
     direction; the others <= 2.2e-4), their errors by <= 1.8e-4 and their costs by <= 1.1e-6 (measured for #123).
     So: parameters to 5e-3, errors to 1e-3 (the README quotes 3-4 figures), costs to 5e-6."""
