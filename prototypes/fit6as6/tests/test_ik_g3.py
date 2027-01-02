@@ -78,6 +78,7 @@ def check_restarts(g, r, cost):
     """The refit's restarts g against the record r (best cost `cost`); see test_study_refit_reproduces."""
     def at_min(c):
         return abs(c - cost) <= S.SAME * cost
+    assert len(g["lowest_cost_by_start"]) == len(r["lowest_cost_by_start"]) == r["seeded"] + r["random"]
     reached = [i for i, (a, b) in enumerate(zip(g["lowest_cost_by_start"], r["lowest_cost_by_start"]))
                if at_min(a) and not at_min(b)]
     for i, (a, b) in enumerate(zip(g["lowest_cost_by_start"], r["lowest_cost_by_start"])):
@@ -93,7 +94,8 @@ def check_restarts(g, r, cost):
 def test_restart_check_takes_only_a_stall_that_reaches_the_minimum():
     """check_restarts passes the record itself and the diagnostic's restarts from a CI runner without AVX-512
     (start 7 at 27.34066455317561, 11 of 12 random starts at the minimum; #221), and nothing else nearby: a stall
-    without the count, a start recorded at the minimum that stalls, or a stall that stops somewhere else."""
+    without the count, a start recorded at the minimum that stalls, a stall that stops somewhere else, or a cost list
+    of the wrong length (empty, one short, one long, one long ending in NaN)."""
     rep = R["diagnostic_p11_ic2_in_fit"]
     r, cost = rep["restarts"], rep["cost"]
 
@@ -104,7 +106,8 @@ def test_restart_check_takes_only_a_stall_that_reaches_the_minimum():
     check_restarts(restarts(c[:7] + [27.34066455317561] + c[8:], random_same_minimum=11), r, cost)
     for bad in (restarts(c[:7] + [27.34066455317561] + c[8:]),
                 restarts([35592.6] + c[1:], seeded_same_minimum=6),
-                restarts(c[:7] + [850.3793693038482] + c[8:])):
+                restarts(c[:7] + [850.3793693038482] + c[8:]),
+                restarts([]), restarts(c[:-1]), restarts(c + [c[-1]]), restarts(c + [float("nan")])):
         with pytest.raises(AssertionError):
             check_restarts(bad, r, cost)
 
