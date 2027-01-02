@@ -1288,11 +1288,14 @@ int main() {
     // in use is printed for information only: the loader and the allocator move it by hundreds of bytes per cycle.
     {
         using Cycle = int (*)(double);
-        const auto cycle = [](bool& unloaded) {
+        using Arm = void (*)(int*);
+        const auto cycle = [](bool& unloaded, int* late = nullptr) {    // late: arm the module's late static with it
             void* h = dlopen(MAP_TEST_UNLOAD_MODULE, RTLD_NOW | RTLD_LOCAL);
             if (!h) return false;
             const auto f = reinterpret_cast<Cycle>(dlsym(h, "map_unload_cycle"));
-            const bool ok = f && f(48000.0) == 1;
+            const auto arm = reinterpret_cast<Arm>(dlsym(h, "map_unload_arm_late"));
+            if (late && arm) arm(late);
+            const bool ok = f && f(48000.0) == 1 && (!late || arm);
             dlclose(h);
             void* still = dlopen(MAP_TEST_UNLOAD_MODULE, RTLD_NOW | RTLD_NOLOAD);   // null once it is unloaded
             unloaded = !still;
@@ -1322,6 +1325,18 @@ int main() {
               "path and unloaded 100 times leaves no allocation",
               fmt("%.0f allocations left, unloaded every time %.0f; heap in use %+.0f B per cycle (information)",
                   double(left), double(unloaded), (heap() - heap0) / kCycles));
+
+        // LineCache::shared() from a static's destructor after the registry is gone (PR #203 review, round 1): the
+        // module's late static asks for the cache then; it gets one of its own, whose lines build, and nothing is left
+        int late = 0;
+        const long live1 = g_live.load();
+        const bool late_ok = cycle(u, &late);
+        const long late_left = g_live.load() - live1;
+        check(late_ok && u && late == 1 && late_left == 0,
+              "the shared cache after its registry is gone (a static's destructor at unload): a cache of its own, "
+              "its lines built, an Engine constructed and destroyed; no allocation left",
+              fmt("result %.0f (1 = as expected, 2 = the registry's cache, 3 = no lines), %.0f allocations left",
+                  double(late), double(late_left)));
     }
 
     std::printf("%s (%d failed)\n", g_fail ? "FAIL" : "PASS", g_fail);

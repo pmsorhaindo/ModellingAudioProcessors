@@ -32,20 +32,26 @@ static_assert(std::atomic<double>::is_always_lock_free && std::atomic<int>::is_a
               std::atomic<bool>::is_always_lock_free && std::atomic<std::uint8_t>::is_always_lock_free,
               "the audio thread's atomics are lock-free");
 
+namespace {
+// Set by the registry's destructor (LineCache::shared()). At namespace scope and constant-initialized, with no
+// destructor: it can be read during static destruction, after the registry is gone, without passing through the
+// definition of a destroyed block-scope static ([basic.start.term]: undefined; PR #203 review, round 1).
+bool g_line_registry_gone = false;
+}  // namespace
+
 std::shared_ptr<LineCache> LineCache::shared() {
     // This image's registry, destroyed with the image's other statics (exit, or a host that unloads the plugin: PR
     // #203 review), so nothing of it is left behind. Only Engine's constructor calls this, and an Engine's cache does
     // not need the registry to live on. An Engine built after the registry is gone (from another static's destructor
-    // during exit) gets a cache of its own instead of a destroyed mutex; registry_gone is trivially destructible, so
-    // it can still be read then.
-    static bool registry_gone = false;
+    // at exit or unload) gets a cache of its own: the check comes before the registry's definition, so control never
+    // reaches that definition once the registry is destroyed (engine_test 12).
+    if (g_line_registry_gone) return std::shared_ptr<LineCache>(new LineCache);
     struct Registry {
         std::mutex mu;
         std::weak_ptr<LineCache> cache;                 // the engines own it
-        ~Registry() { registry_gone = true; }
+        ~Registry() { g_line_registry_gone = true; }
     };
     static Registry registry;
-    if (registry_gone) return std::shared_ptr<LineCache>(new LineCache);
     std::lock_guard<std::mutex> lk(registry.mu);
     std::shared_ptr<LineCache> c = registry.cache.lock();
     // not make_shared: an expired weak_ptr would keep the cache's storage (about 1.7 kB), this keeps a control block
