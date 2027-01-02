@@ -1,0 +1,19 @@
+name: ci pass save
+description: >-
+  Record that this job passed on the inputs its key names (ci-pass-check). Use it after the job's checks, and after
+  `ci_inputs.py --verify` where the job has a trace.
+inputs:
+  key:
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        mkdir -p .ci-pass
+        run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+        echo "$run (attempt $GITHUB_RUN_ATTEMPT, $GITHUB_EVENT_NAME, $GITHUB_SHA)" > .ci-pass/run
+    - uses: actions/cache/save@v4
+      with:
+        path: .ci-pass
+        key: ${{ inputs.key }}

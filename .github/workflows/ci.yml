@@ -75,23 +75,37 @@ jobs:
         working-directory: prototypes/${{ matrix.prototype }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      # Skip the work when this job already passed on the same inputs (.github/scripts/ci_inputs.py); PRs only.
+      # It also sets up Python and resolves the job's packages, which are part of the key, and installs them on a miss.
+      - uses: ./.github/actions/ci-pass-check
+        id: pass
         with:
+          job: test-${{ matrix.prototype }}/${{ matrix.shard }}
+          requirements: prototypes/${{ matrix.prototype }}/requirements.txt
           python-version: ${{ env.PYTHON_VERSION }}
-          cache: pip
-          cache-dependency-path: prototypes/${{ matrix.prototype }}/requirements.txt
-      - name: Install requirements
-        run: python -m pip install -r requirements.txt
       # fit.py writes figures into plots/, which is gitignored.
       - name: Prepare output dirs
-        if: matrix.prototype == 'fit6as6'
+        if: matrix.prototype == 'fit6as6' && steps.pass.outputs.hit != 'true'
         run: mkdir -p plots
       # The DK and WDF tests compare against committed ngspice reference JSONs
       # (spice/reference_*.json), so ngspice itself is not needed here.
       - name: Pytest
+        if: steps.pass.outputs.hit != 'true'
         env:          # one BLAS thread per xdist worker (empty = OpenBLAS's default, for the single-process suites)
           OPENBLAS_NUM_THREADS: ${{ matrix.prototype == 'fullstage' && '1' || '' }}
+          PYTHONPATH: ${{ github.workspace }}/.github/scripts/ci_inputs_trace
+          CI_INPUTS_LOG: ${{ runner.temp }}/ci-inputs.log
         run: python -m pytest -q ${{ matrix.pytest_args }}
+      # Every tracked file the job's Python opened (logged via ci_inputs_trace) must be in its key, or nothing is stored.
+      - name: The job's inputs list every file it read
+        if: steps.pass.outputs.hit != 'true'
+        env:
+          JOB: test-${{ matrix.prototype }}/${{ matrix.shard }}
+        run: python "$GITHUB_WORKSPACE/.github/scripts/ci_inputs.py" --verify "$JOB" "$RUNNER_TEMP/ci-inputs.log"
+      - uses: ./.github/actions/ci-pass-save
+        if: steps.pass.outputs.hit != 'true'
+        with:
+          key: ${{ steps.pass.outputs.key }}
 
   # Apple silicon (#72): the plugin's first target (AU is macOS-only). The same fullstage suite as above, on an
   # arm64 macOS runner (Apple clang, numpy on Accelerate). Blocking since #70 was fixed.
@@ -118,15 +132,30 @@ jobs:
         working-directory: prototypes/fullstage
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      # Skip the work when this job already passed on the same inputs (.github/scripts/ci_inputs.py); PRs only.
+      # It also sets up Python and resolves the job's packages, which are part of the key, and installs them on a miss.
+      - uses: ./.github/actions/ci-pass-check
+        id: pass
         with:
+          job: test-fullstage-macos/${{ matrix.shard }}
+          requirements: prototypes/fullstage/requirements.txt
           python-version: ${{ env.PYTHON_VERSION }}
-          cache: pip
-          cache-dependency-path: prototypes/fullstage/requirements.txt
-      - name: Install requirements
-        run: python -m pip install -r requirements.txt
       - name: Pytest
+        if: steps.pass.outputs.hit != 'true'
+        env:
+          PYTHONPATH: ${{ github.workspace }}/.github/scripts/ci_inputs_trace
+          CI_INPUTS_LOG: ${{ runner.temp }}/ci-inputs.log
         run: python -m pytest -q -n auto --dist loadgroup ${{ matrix.pytest_args }}
+      # Every tracked file the job's Python opened (logged via ci_inputs_trace) must be in its key, or nothing is stored.
+      - name: The job's inputs list every file it read
+        if: steps.pass.outputs.hit != 'true'
+        env:
+          JOB: test-fullstage-macos/${{ matrix.shard }}
+        run: python "$GITHUB_WORKSPACE/.github/scripts/ci_inputs.py" --verify "$JOB" "$RUNNER_TEMP/ci-inputs.log"
+      - uses: ./.github/actions/ci-pass-save
+        if: steps.pass.outputs.hit != 'true'
+        with:
+          key: ${{ steps.pass.outputs.key }}
 
   # Validate the universal AU and VST 3 bundles on main, ready PRs and manual dispatch (#140).
   plugin-macos:
@@ -137,12 +166,23 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      # Skip the work when this job already passed on the same inputs (.github/scripts/ci_inputs.py); PRs only.
+      - uses: ./.github/actions/ci-pass-check
+        id: pass
+        with:
+          job: plugin-macos
       # Build, ad-hoc sign and strictly verify, then the checks; release.yml runs the same action (#141).
       - uses: ./.github/actions/plugin-build-check
+        if: steps.pass.outputs.hit != 'true'
       # The release zip from the bundles just checked (#141), so a packaging fault shows here before a tag is pushed.
       # Not uploaded: the release workflow publishes it, and manual runs upload the archives below.
       - name: Package check (release zip, not uploaded)
+        if: steps.pass.outputs.hit != 'true'
         run: plugin/release/package.sh plugin/build "$RUNNER_TEMP/release-check" Gyre-ci-check
+      - uses: ./.github/actions/ci-pass-save
+        if: steps.pass.outputs.hit != 'true'
+        with:
+          key: ${{ steps.pass.outputs.key }}
       # Archive first so GitHub's artifact ZIP preserves the bundle executables' modes inside the tarball.
       # Manual runs make the validated test builds available for seven days.
       - name: Archive validated bundles with licenses and manual
@@ -192,21 +232,29 @@ jobs:
         working-directory: prototypes/fullstage
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      # Skip the work when this job already passed on the same inputs (.github/scripts/ci_inputs.py); PRs only.
+      # It also sets up Python and resolves the job's packages, which are part of the key, and installs them on a miss.
+      - uses: ./.github/actions/ci-pass-check
+        id: pass
         with:
+          job: aliasing
+          requirements: prototypes/fullstage/requirements.txt
           python-version: ${{ env.PYTHON_VERSION }}
-          cache: pip
-          cache-dependency-path: prototypes/fullstage/requirements.txt
-      - name: Install requirements
-        run: python -m pip install -r requirements.txt
       - name: Aliasing guard (limits + baseline ratchet)
+        if: steps.pass.outputs.hit != 'true'
+        env:
+          PYTHONPATH: ${{ github.workspace }}/.github/scripts/ci_inputs_trace
+          CI_INPUTS_LOG: ${{ runner.temp }}/ci-inputs.log
         run: python -m dk.aliasing_guard --workers "$(nproc)" --json aliasing_guard_results.json
       # #96: 11 FIR points, verified against full/short 44.1 kHz sweeps. Separate baseline; retain 48 kHz above.
       - name: Aliasing guard at 44.1 kHz (FIR limits + baseline ratchet)
-        if: success() || failure()
+        if: (success() || failure()) && steps.pass.outputs.hit != 'true'
+        env:
+          PYTHONPATH: ${{ github.workspace }}/.github/scripts/ci_inputs_trace
+          CI_INPUTS_LOG: ${{ runner.temp }}/ci-inputs.log
         run: python -m dk.aliasing_guard --fs 44100 --workers "$(nproc)" --json aliasing_guard_44100_results.json
       - name: Upload results
-        if: always()
+        if: always() && steps.pass.outputs.hit != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: aliasing-guard-results
@@ -214,6 +262,16 @@ jobs:
             prototypes/fullstage/aliasing_guard_results.json
             prototypes/fullstage/aliasing_guard_44100_results.json
           if-no-files-found: warn
+      # Every tracked file the job's Python opened (logged via ci_inputs_trace) must be in its key, or nothing is stored.
+      - name: The job's inputs list every file it read
+        if: steps.pass.outputs.hit != 'true'
+        env:
+          JOB: aliasing
+        run: python "$GITHUB_WORKSPACE/.github/scripts/ci_inputs.py" --verify "$JOB" "$RUNNER_TEMP/ci-inputs.log"
+      - uses: ./.github/actions/ci-pass-save
+        if: steps.pass.outputs.hit != 'true'
+        with:
+          key: ${{ steps.pass.outputs.key }}
 
   # Blocking 6AS6 aliasing guard (#113): the same method as `aliasing` on dk6as6.stage.Stage, a lean subset of the
   # full sweeps (dk6as6/aliasing_quality.json) against each key's limit (worst + 3 dB) and each tone's own committed
@@ -237,21 +295,36 @@ jobs:
         working-directory: prototypes/fullstage
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      # Skip the work when this job already passed on the same inputs (.github/scripts/ci_inputs.py); PRs only.
+      # It also sets up Python and resolves the job's packages, which are part of the key, and installs them on a miss.
+      - uses: ./.github/actions/ci-pass-check
+        id: pass
         with:
+          job: aliasing-6as6/${{ matrix.fs }}
+          requirements: prototypes/fullstage/requirements.txt
           python-version: ${{ env.PYTHON_VERSION }}
-          cache: pip
-          cache-dependency-path: prototypes/fullstage/requirements.txt
-      - name: Install requirements
-        run: python -m pip install -r requirements.txt
       - name: 6AS6 aliasing guard (limits + baseline ratchet)
+        if: steps.pass.outputs.hit != 'true'
+        env:
+          PYTHONPATH: ${{ github.workspace }}/.github/scripts/ci_inputs_trace
+          CI_INPUTS_LOG: ${{ runner.temp }}/ci-inputs.log
         run: python -m dk6as6.aliasing_guard --fs ${{ matrix.fs }} --workers "$(nproc)" --json aliasing6as6_guard_${{ matrix.fs }}_results.json
       - name: Upload results
-        if: always()
+        if: always() && steps.pass.outputs.hit != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: aliasing-6as6-guard-results-${{ matrix.fs }}
           path: prototypes/fullstage/aliasing6as6_guard_${{ matrix.fs }}_results.json
+      # Every tracked file the job's Python opened (logged via ci_inputs_trace) must be in its key, or nothing is stored.
+      - name: The job's inputs list every file it read
+        if: steps.pass.outputs.hit != 'true'
+        env:
+          JOB: aliasing-6as6/${{ matrix.fs }}
+        run: python "$GITHUB_WORKSPACE/.github/scripts/ci_inputs.py" --verify "$JOB" "$RUNNER_TEMP/ci-inputs.log"
+      - uses: ./.github/actions/ci-pass-save
+        if: steps.pass.outputs.hit != 'true'
+        with:
+          key: ${{ steps.pass.outputs.key }}
 
   # The C++ 6AS6 core's aliasing guard on the offered quality tiers (#113, Michael's decision of 25 Dec 2026; it
   # replaces #104's dBc guard, cpp/aliasing_6as6.py, whose records stay): Eco 8x / Standard 16x / HQ 32x (k140) x every
@@ -277,22 +350,30 @@ jobs:
         working-directory: prototypes/fullstage
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      # Skip the work when this job already passed on the same inputs (.github/scripts/ci_inputs.py); PRs only.
+      # It also sets up Python and resolves the job's packages, which are part of the key, and installs them on a miss.
+      - uses: ./.github/actions/ci-pass-check
+        id: pass
         with:
+          job: aliasing-6as6-cpp/${{ matrix.fs }}
+          requirements: prototypes/fullstage/requirements.txt
           python-version: ${{ env.PYTHON_VERSION }}
-          cache: pip
-          cache-dependency-path: prototypes/fullstage/requirements.txt
-      - name: Install requirements
-        run: python -m pip install -r requirements.txt
       - name: 6AS6 C++ aliasing guard, quality tiers (criterion / HQ margin / Eco ratchet + baseline ratchet)
+        if: steps.pass.outputs.hit != 'true'
+        env:
+          PYTHONPATH: ${{ github.workspace }}/.github/scripts/ci_inputs_trace
+          CI_INPUTS_LOG: ${{ runner.temp }}/ci-inputs.log
         run: python -m cpp.inaudible_6as6 guard --fs ${{ matrix.fs }} --workers "$(nproc)" --json inaudible_6as6_cpp_${{ matrix.fs }}.json
       # #135: the same bars and baselines on the fast valve law, run on the two-lane kernel (what the plugin runs)
       # (PR #210: a key's 2 V and 8 V points share a run, one per lane, and both are measured)
       - name: 6AS6 C++ aliasing guard, fast maths on the two-lane kernel (#135)
-        if: success() || failure()
+        if: (success() || failure()) && steps.pass.outputs.hit != 'true'
+        env:
+          PYTHONPATH: ${{ github.workspace }}/.github/scripts/ci_inputs_trace
+          CI_INPUTS_LOG: ${{ runner.temp }}/ci-inputs.log
         run: python -m cpp.inaudible_6as6 guard --fs ${{ matrix.fs }} --workers "$(nproc)" --math fast --stereo --json inaudible_6as6_cpp_fast_stereo_${{ matrix.fs }}.json
       - name: Upload results
-        if: always()
+        if: always() && steps.pass.outputs.hit != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: aliasing-6as6-cpp-${{ matrix.fs }}
@@ -300,6 +381,16 @@ jobs:
             prototypes/fullstage/inaudible_6as6_cpp_${{ matrix.fs }}.json
             prototypes/fullstage/inaudible_6as6_cpp_fast_stereo_${{ matrix.fs }}.json
           if-no-files-found: warn
+      # Every tracked file the job's Python opened (logged via ci_inputs_trace) must be in its key, or nothing is stored.
+      - name: The job's inputs list every file it read
+        if: steps.pass.outputs.hit != 'true'
+        env:
+          JOB: aliasing-6as6-cpp/${{ matrix.fs }}
+        run: python "$GITHUB_WORKSPACE/.github/scripts/ci_inputs.py" --verify "$JOB" "$RUNNER_TEMP/ci-inputs.log"
+      - uses: ./.github/actions/ci-pass-save
+        if: steps.pass.outputs.hit != 'true'
+        with:
+          key: ${{ steps.pass.outputs.key }}
 
   # Blocking lint (#87). Settings (line length 120, select E and F) are in ruff.toml at the repo root, shared with
   # the pre-commit hook (.pre-commit-config.yaml); keep the ruff version here and the hook's rev the same.
@@ -315,6 +406,9 @@ jobs:
       - run: python -m pip install ruff==0.17.3
       - name: Ruff (pyflakes + pycodestyle, settings from ruff.toml)
         run: ruff check --output-format github prototypes
+      # Offline rules of the CI pass keys and their file trace (.github/scripts/ci_inputs.py).
+      - name: CI pass key self-test
+        run: python3 .github/scripts/ci_inputs.py --self-test
       # Offline rules of the cancel-closed-PR script (cancel-closed-pr.yml runs main's copy, after a PR closes).
       - name: Cancel-closed-PR script self-test
         run: python3 .github/scripts/cancel_closed_pr.py --self-test
