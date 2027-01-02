@@ -1702,6 +1702,38 @@ int main(int argc, char** argv) {
             s4.seconds = 64.0;                                      // 256 samples
             null_case(e4, s4, std::string(valve_name(valve)) + " 4 Hz (sleep window under one sample)");
         }
+        // ... and the stage does not sleep while an input sample is still in its FIR history, which spans about twice
+        // the latency (PR #202 review round 2: at 24 Hz, with one-sample callbacks, the response to an impulse was cut
+        // off, 1e-14 FS instead of 0.18 FS). An impulse, then silence, one sample per call, against the same engine fed
+        // 1e-30 instead of 0 (never asleep); a small impulse too, whose early FIR taps lie inside the rest band.
+        for (int valve : {k12AX7, k6AS6})
+            for (double fs : {24.0, 100.0, 1000.0, 2000.0, 2600.0, 8000.0})
+                for (float amp : {1.0f, 1e-6f, 1e-9f}) {
+                    Engine x, r;
+                    for (Engine* e : {&x, &r}) { e->set_valve(valve); e->set_drive(2.0); }
+                    if (!x.prepare(fs) || !r.prepare(fs) || x.build_status() != 0) continue;   // no core at this rate
+                    const std::size_t n = std::size_t(4 * Engine::reported_latency_for(fs) + 64 + std::lround(3.0 * fs));
+                    double worst = 0.0, peak = 0.0;
+                    bool slept = false;
+                    for (std::size_t i = 0; i < n; ++i) {
+                        const float in = i == 0 ? amp : 0.0f, in_r = i == 0 ? amp : 1e-30f;
+                        float ol = 0.0f, or_ = 0.0f, rl = 0.0f, rr = 0.0f;
+                        const float* xi[2] = {&in, &in};
+                        const float* ri[2] = {&in_r, &in_r};
+                        float* xo[2] = {&ol, &or_};
+                        float* ro[2] = {&rl, &rr};
+                        x.process(xi, xo, 2, 1);
+                        r.process(ri, ro, 2, 1);
+                        worst = std::max({worst, std::fabs(double(ol) - rl), std::fabs(double(or_) - rr)});
+                        peak = std::max(peak, std::fabs(double(rl)));
+                        slept = slept || x.asleep();
+                    }
+                    const double limit = 2.0 * Engine::kSleepVolts * full_scale_per_volt(valve) + 1e-6 * peak;
+                    check(slept && worst <= limit,
+                          std::string(valve_name(valve)) + fmt(" %.0f Hz, impulse %.0e FS, one-sample calls: the response is ", fs,
+                                                                double(amp)) + "not cut off by sleep",
+                          fmt("max diff %.3g FS (limit %.3g), peak %.3g FS", worst, limit, peak));
+                }
     }
 
     std::printf("%s (%d failed)\n", g_fail ? "FAIL" : "PASS", g_fail);

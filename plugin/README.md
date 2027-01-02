@@ -553,10 +553,11 @@ the host of anything. The AU tail time and VST 3 `getTailSamples()` follow the r
 A stage whose input is exactly zero settles to a constant output and then computes that constant at 60–75 % of its
 playing cost. The engine stops running it, and holds its last output, once the driven input has been exactly 0 and the
 stage's output has stayed within a band of 1e-8 V (at Output 1: 1.0e-9 FS, -180 dBFS, on the 6AS6 path; 1.6e-10 FS,
--196 dBFS, on the 12AX7 path) for 0.1 s, with no reset, slot switch, channel-count change or stage parameter change
-(12AX7 Bias; 6AS6 Bias, Mode, Filter, Maths) in that time. After loud material that takes about 2–3 s of silence on the
-6AS6 path. The state is kept, so the first chunk with input, or with
-any such change, carries on from it. Bypass does not matter: a bypassed instance sleeps in silence too, and runs its
+-196 dBFS, on the 12AX7 path) for 0.1 s (below about 2.6 kHz, for the longer time an input sample takes to leave the
+oversampling filters: twice the latency, plus two samples), with no reset, slot switch, channel-count change or stage
+parameter change (12AX7 Bias; 6AS6 Bias, Mode, Filter, Maths) in that time. After loud material that takes about 2–3 s
+of silence on the 6AS6 path. The state is kept, so the first chunk with input, or with any such change, carries on from
+it. Bypass does not matter: a bypassed instance sleeps in silence too, and runs its
 stage when there is input, as before.
 
 This is not bit-exact and cannot be: about half the settings never reach a bitwise fixed point (they dither around

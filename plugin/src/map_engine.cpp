@@ -206,7 +206,11 @@ bool Engine::prepare(double sample_rate) {
     ramp_len_ = seconds_to_samples(kRampSeconds, fs_);
     bypass_len_ = seconds_to_samples(kBypassSeconds, fs_);
     switch_len_ = seconds_to_samples(kSwitchSeconds, fs_);
-    sleep_len_ = std::max(1, seconds_to_samples(kSleepSeconds, fs_));   // never 0 (below 5 Hz), PR #202 review
+    // the sleep window: kSleepSeconds, and never less than an input sample's stay in the FIR cascade (linear phase: up
+    // to twice the reported latency, which is the largest of any stage here, plus a sample each for the input and the
+    // rounding). That is longer below about 2.6 kHz, where a shorter window cut off an impulse's response (PR #202
+    // review round 2); never 0 samples (below 5 Hz, round 1).
+    sleep_len_ = std::max(seconds_to_samples(kSleepSeconds, fs_), 2 * reported + 2);
     m_window_ = std::max(1, seconds_to_samples(kMeterSeconds, fs_));
     // m_published_ keeps counting across activations: window numbers are never reused (#105 review)
     reset_audio_state(load_targets());
