@@ -588,14 +588,124 @@ inline Solution2 solve_grid_restarts2(const dkcore::simd::V2 (&p)[4], const doub
 
 // ---- the stereo stage -------------------------------------------------------------------------------------------
 
-template <int MaxOs> class StereoStageT {
+// The same two-lane DK state and Newton kernel for fixed packs and the live bias line.
+struct StereoKernel {
+    using V2 = dkcore::simd::V2;
+    V2 x_[NX]{}, i_[NI_MAX]{}, q_[NI_MAX]{};
+    // Newton iterations the kernel ran (Solution2::kernel, summed): StereoStage::kernel_iterations() and
+    // LiveStereoStage::kernel_iterations() report it
+    std::uint64_t kernel_iterations_ = 0;
+
+    // two voices' histories into the lanes (lane 0 = l), and back (#194: LiveStereoStageT)
+    void load(const VoiceState& l, const VoiceState& r) noexcept {
+        using dkcore::simd::make;
+        for (int j = 0; j < NX; ++j) x_[j] = make(l.x[j], r.x[j]);
+        for (int k = 0; k < NI_MAX; ++k) {
+            i_[k] = make(l.i[k], r.i[k]);
+            q_[k] = make(l.q[k], r.q[k]);
+        }
+    }
+    void store(int lane_index, VoiceState& s) const noexcept {
+        using dkcore::simd::lane;
+        for (int j = 0; j < NX; ++j) s.x[j] = lane(x_[j], lane_index);
+        for (int k = 0; k < NI_MAX; ++k) {
+            s.i[k] = lane(i_[k], lane_index);
+            s.q[k] = lane(q_[k], lane_index);
+        }
+    }
+
+    // StageT::tick on both lanes: the same expressions with V2 for double
+    template <bool GRID, class L> V2 tick(const Pack& c, V2 s, const Record* const (&rec)[2],
+                                          std::size_t idx, Stats& left, Stats& right) noexcept {
+        using namespace simd2;
+        V2 p[NV];
+        for (int r = 0; r < NV; ++r) {
+            V2 a = splat(c.G[r][0]) * x_[0];
+            for (int j = 1; j < NX; ++j) a = a + splat(c.G[r][j]) * x_[j];
+            p[r] = a + splat(c.H[r][0]) * s + splat(c.p_dc[r]);
+        }
+        V2 e[NI_MAX];
+        for (int k = 0; k < NI_MAX; ++k) e[k] = splat(2.0) * i_[k] - q_[k];
+        for (int k = 0; k < NI_MAX; ++k) q_[k] = i_[k];
+        Solution2 r;
+        if (GRID) {
+            const V2 starts[3][3] = {{e[0], e[1], e[2]}, {q_[0], q_[1], q_[2]},
+                                     {splat(c.i_dc[0]), splat(c.i_dc[1]), splat(c.i_dc[2])}};
+            r = solve_grid_restarts2<L>(p, c.K, starts, c.par, c.g, c.newton);
+        } else {
+            r = solve2<L>(p, c.K, e[0], e[1], c.par, c.newton);
+        }
+        for (int k = 0; k < NI_MAX; ++k) i_[k] = r.i[k];      // kept even when !ok: the best finite iterate (#7)
+        for (int l = 0; l < 2; ++l) {
+            Stats& st = l ? right : left;
+            const int it = r.it[l];
+            ++st.samples;
+            st.iterations += std::uint64_t(it);
+            ++st.histogram[it < Stats::HIST ? it : Stats::HIST - 1];
+            if (it > st.max_iterations) st.max_iterations = it;
+            if (!r.ok[l]) { ++st.nonconverged; ++st.nonconv_block; }
+            if (GRID && r.attempts[l] > 1) ++st.restarted;
+            const double v0 = lane(r.v[0], l), v3 = lane(r.v[3], l);
+            if ((GRID ? lane(r.i[0], l) + lane(r.i[1], l) < 0.0 : v0 > 0.0) || v3 < 0.0) { ++st.out_of_law; ++st.out_of_law_block; }
+            if (const Record* q = rec[l]) {                // StageT::tick's record, per lane
+                if (q->vgk) q->vgk[idx] = v0;
+                if (q->vg2k) q->vg2k[idx] = lane(r.v[1], l);
+                if (q->vak) q->vak[idx] = v3;
+                if (q->ig1) q->ig1[idx] = GRID ? lane(r.i[2], l) : 0.0;
+                if (q->ipk) q->ipk[idx] = lane(r.i[0], l) + lane(r.i[1], l);
+                if (q->it) q->it[idx] = std::uint16_t(it);
+            }
+        }
+        kernel_iterations_ += std::uint64_t(r.kernel);
+        V2 inl[NI_MAX];
+        constexpr int NI = GRID ? 3 : 2;
+        for (int k = 0; k < NI; ++k) inl[k] = i_[k] - splat(c.i_dc[k]);
+        V2 dx = splat(c.D[0][0]) * x_[0];
+        for (int j = 1; j < NX; ++j) dx = dx + splat(c.D[0][j]) * x_[j];
+        V2 fi = splat(c.F[0][0]) * inl[0];
+        for (int k = 1; k < NI; ++k) fi = fi + splat(c.F[0][k]) * inl[k];
+        const V2 y = dx + splat(c.E[0][0]) * s + fi + splat(c.y_dc[0]);
+        V2 xn[NX];
+        for (int i = 0; i < NX; ++i) {
+            V2 a = splat(c.A[i][0]) * x_[0];
+            for (int j = 1; j < NX; ++j) a = a + splat(c.A[i][j]) * x_[j];
+            V2 ci = splat(c.C[i][0]) * inl[0];
+            for (int k = 1; k < NI; ++k) ci = ci + splat(c.C[i][k]) * inl[k];
+            xn[i] = a + splat(c.B[i][0]) * s + ci;
+        }
+        for (int i = 0; i < NX; ++i) x_[i] = xn[i];
+        return y;
+    }
+    static int nonfinite_lanes(V2 v) noexcept {
+        const V2 zero = dkcore::simd::splat(0.0);
+        return dkcore::simd::bits(dkcore::simd::ne(v * zero, zero));
+    }
+    int nonfinite_state_lanes() const noexcept {
+        const V2 zero = dkcore::simd::splat(0.0);
+        V2 z = zero;
+        for (const V2& v : x_) z = z + v * zero;
+        for (int k = 0; k < NI_MAX; ++k) z = z + i_[k] * zero + q_[k] * zero;
+        return dkcore::simd::bits(dkcore::simd::ne(z, zero));
+    }
+    void reset_state_lanes(int b, const Pack& pack) noexcept {
+        using dkcore::simd::keep;
+        using dkcore::simd::splat;
+        for (V2& v : x_) v = keep(b, splat(0.0), v);
+        for (int k = 0; k < NI_MAX; ++k) {
+            i_[k] = keep(b, splat(pack.i_dc[k]), i_[k]);
+            q_[k] = keep(b, splat(pack.i_dc[k]), q_[k]);
+        }
+    }
+};
+
+template <int MaxOs> class StereoStageT : private StereoKernel {
 public:
     using V2 = dkcore::simd::V2;
     using Resampler = dkcore::ResamplerT<V2, dkcore::K140_FIRST_MAX_TAPS, dkcore::K140_LATER_TAPS, MaxOs>;
 
     // ---- non-RT, never concurrently with process() ------------------------------------------------------------
     // as StageT::prepare / prepare_pack, one pack for both channels
-    Status prepare(double fs_base, Quality q = STANDARD, const Settings& s = Settings{}) {
+    Status prepare(double fs_base, Quality q = OS8, const Settings& s = Settings{}) {
         prepared_ = false;
         if (!(fs_base > 0.0) || !std::isfinite(fs_base) || q.prewarp_hz > 0.0) return Status::bad_argument;
         Pack p;
@@ -673,69 +783,6 @@ private:
         for (auto& s : stats_) { s.nonconv_block = 0; s.out_of_law_block = 0; }
     }
 
-    // StageT::tick on both lanes: the same expressions with V2 for double
-    template <bool GRID, class L> V2 tick(V2 s, const Record* const (&rec)[2], std::size_t idx) noexcept {
-        using namespace simd2;
-        const Pack& c = pack_;
-        V2 p[NV];
-        for (int r = 0; r < NV; ++r) {
-            V2 a = splat(c.G[r][0]) * x_[0];
-            for (int j = 1; j < NX; ++j) a = a + splat(c.G[r][j]) * x_[j];
-            p[r] = a + splat(c.H[r][0]) * s + splat(c.p_dc[r]);
-        }
-        V2 e[NI_MAX];
-        for (int k = 0; k < NI_MAX; ++k) e[k] = splat(2.0) * i_[k] - q_[k];
-        for (int k = 0; k < NI_MAX; ++k) q_[k] = i_[k];
-        Solution2 r;
-        if (GRID) {
-            const V2 starts[3][3] = {{e[0], e[1], e[2]}, {q_[0], q_[1], q_[2]},
-                                     {splat(c.i_dc[0]), splat(c.i_dc[1]), splat(c.i_dc[2])}};
-            r = solve_grid_restarts2<L>(p, c.K, starts, c.par, c.g, c.newton);
-        } else {
-            r = solve2<L>(p, c.K, e[0], e[1], c.par, c.newton);
-        }
-        for (int k = 0; k < NI_MAX; ++k) i_[k] = r.i[k];      // kept even when !ok: the best finite iterate (#7)
-        for (int l = 0; l < 2; ++l) {
-            Stats& st = stats_[l];
-            const int it = r.it[l];
-            ++st.samples;
-            st.iterations += std::uint64_t(it);
-            ++st.histogram[it < Stats::HIST ? it : Stats::HIST - 1];
-            if (it > st.max_iterations) st.max_iterations = it;
-            if (!r.ok[l]) { ++st.nonconverged; ++st.nonconv_block; }
-            if (GRID && r.attempts[l] > 1) ++st.restarted;
-            const double v0 = lane(r.v[0], l), v3 = lane(r.v[3], l);
-            if ((GRID ? lane(r.i[0], l) + lane(r.i[1], l) < 0.0 : v0 > 0.0) || v3 < 0.0) { ++st.out_of_law; ++st.out_of_law_block; }
-            if (const Record* q = rec[l]) {                // StageT::tick's record, per lane
-                if (q->vgk) q->vgk[idx] = v0;
-                if (q->vg2k) q->vg2k[idx] = lane(r.v[1], l);
-                if (q->vak) q->vak[idx] = v3;
-                if (q->ig1) q->ig1[idx] = GRID ? lane(r.i[2], l) : 0.0;
-                if (q->ipk) q->ipk[idx] = lane(r.i[0], l) + lane(r.i[1], l);
-                if (q->it) q->it[idx] = std::uint16_t(it);
-            }
-        }
-        kernel_iterations_ += std::uint64_t(r.kernel);
-        V2 inl[NI_MAX];
-        constexpr int NI = GRID ? 3 : 2;
-        for (int k = 0; k < NI; ++k) inl[k] = i_[k] - splat(c.i_dc[k]);
-        V2 dx = splat(c.D[0][0]) * x_[0];
-        for (int j = 1; j < NX; ++j) dx = dx + splat(c.D[0][j]) * x_[j];
-        V2 fi = splat(c.F[0][0]) * inl[0];
-        for (int k = 1; k < NI; ++k) fi = fi + splat(c.F[0][k]) * inl[k];
-        const V2 y = dx + splat(c.E[0][0]) * s + fi + splat(c.y_dc[0]);
-        V2 xn[NX];
-        for (int i = 0; i < NX; ++i) {
-            V2 a = splat(c.A[i][0]) * x_[0];
-            for (int j = 1; j < NX; ++j) a = a + splat(c.A[i][j]) * x_[j];
-            V2 ci = splat(c.C[i][0]) * inl[0];
-            for (int k = 1; k < NI; ++k) ci = ci + splat(c.C[i][k]) * inl[k];
-            xn[i] = a + splat(c.B[i][0]) * s + ci;
-        }
-        for (int i = 0; i < NX; ++i) x_[i] = xn[i];
-        return y;
-    }
-
     template <bool GRID, class L, class S>
     void run(const S* inL, const S* inR, S* outL, S* outR, std::size_t n, V2 drive, V2 og,
              const Record* const (&rec)[2]) noexcept {
@@ -749,7 +796,8 @@ private:
             if (!std::isfinite(xr)) { xr = 0.0; ++stats_[1].nonfinite_inputs; }
             rs_.up(dkcore::simd::make(xl, xr), u);
             for (int j = 0; j < os; ++j) {
-                const V2 t = tick<GRID, L>(u[j], rec, i * std::size_t(os) + std::size_t(j));
+                const auto idx = i * std::size_t(os) + std::size_t(j);
+                const V2 t = tick<GRID, L>(pack_, u[j], rec, idx, stats_[0], stats_[1]);
                 y[j] = dkcore::simd::make(lpf_[0].tick(lane(t, 0)), lpf_[1].tick(lane(t, 1)));
             }
             const V2 yd = rs_.down(y);
@@ -760,26 +808,9 @@ private:
             outR[i] = out_lane<S>(o, 1, bad);
         }
     }
-    static int nonfinite_lanes(V2 v) noexcept {
-        const V2 zero = dkcore::simd::splat(0.0);
-        return dkcore::simd::bits(dkcore::simd::ne(v * zero, zero));
-    }
-    int nonfinite_state_lanes() const noexcept {
-        const V2 zero = dkcore::simd::splat(0.0);
-        V2 z = zero;
-        for (const V2& v : x_) z = z + v * zero;
-        for (int k = 0; k < NI_MAX; ++k) z = z + i_[k] * zero + q_[k] * zero;
-        return dkcore::simd::bits(dkcore::simd::ne(z, zero));
-    }
     // StageT::recover on the lanes of b only
     void recover(int b) noexcept {
-        using dkcore::simd::keep;
-        using dkcore::simd::splat;
-        for (V2& v : x_) v = keep(b, splat(0.0), v);
-        for (int k = 0; k < NI_MAX; ++k) {
-            i_[k] = keep(b, splat(pack_.i_dc[k]), i_[k]);
-            q_[k] = keep(b, splat(pack_.i_dc[k]), q_[k]);
-        }
+        reset_state_lanes(b, pack_);
         rs_.reset_lanes(b);
         for (int k = 0; k < 2; ++k) if (b >> k & 1) { lpf_[k].clear_states(); ++stats_[k].recoveries; }
     }
@@ -810,12 +841,10 @@ private:
     }
 
     // audio-thread state: lane 0 = left, lane 1 = right
-    V2 x_[NX]{}, i_[NI_MAX]{}, q_[NI_MAX]{};
+    Stats stats_[2];
     Pack pack_{};
     Resampler rs_;
     PostFilter lpf_[2];
-    Stats stats_[2];
-    std::uint64_t kernel_iterations_ = 0;
     Lpf lpf_seen_ = Lpf::off;
     bool prepared_ = false;
     // shared
@@ -825,6 +854,162 @@ private:
     static_assert(std::atomic<LaneMath>::is_always_lock_free, "lock-free lane maths switch");
 };
 using StereoStage = StereoStageT<dkcore::MAX_OS>;
+
+/* Gyre's live stereo voice (#164). Keep the resampler, filter, bridge fit and switch clock per channel: #183
+ * requires a fresh right channel even if the left is halfway through a switch or ramp. When the clocks agree,
+ * run StereoStage's Newton kernel and advance one pack per internal sample. The scalar states at sub-block
+ * boundaries also let mono run just the left voice. No history conversion or replay on a channel-count change.
+ * Like LiveStage, prepare off the audio thread. All other calls belong to the audio thread. Unity gains (the
+ * engine ramps them outside the stage). Maths only changes the next solve, never the DC point or histories.
+ * The channels are reached through LiveStageT's sub-block driver and StageT's shared-kernel hooks, export_state /
+ * import_state and mirror_line_from (#194), never through their fields. */
+template <int MaxOs> class LiveStereoStageT {
+    using Live = LiveStageT<MaxOs>;
+    using Voice = StageT<MaxOs>;
+    Live ch_[2];
+    StereoKernel kernel_;
+    LawMath math_ = LawMath::libm;
+    bool prepared_ = false, paired_ = false;
+
+public:
+    Status prepare(double fs, int os, const Lines& lines, const Pack& start, Lpf lpf = Lpf::off,
+                   const FirDesign& fir = DEFAULT_FIR, double ramp_s = LIVE_RAMP_S) {
+        prepared_ = paired_ = false;
+        for (auto& ch : ch_) {
+            const Status st = ch.prepare(fs, os, lines, start, lpf, fir, ramp_s);
+            if (st != Status::ok) return st;
+        }
+        math_ = start.math;
+        kernel_.kernel_iterations_ = 0;
+        prepared_ = paired_ = true;
+        return Status::ok;
+    }
+    void set_targets(Mode mode, double bias, Lpf filter, LawMath math) noexcept {
+        math_ = math;
+        for (auto& ch : ch_) {
+            ch.set_mode(mode);
+            ch.set_bias(bias);
+            ch.set_lpf(filter);
+        }
+    }
+    void reset() noexcept {
+        for (auto& ch : ch_) ch.reset();
+        kernel_.kernel_iterations_ = 0;
+        paired_ = false;
+        if (prepared_) try_pair();
+    }
+    void reset_right() noexcept { ch_[1].reset(); paired_ = false; }
+    const Live& channel(int c) const { return ch_[c]; }
+    bool paired() const { return paired_; }
+    // Newton iterations the two-lane kernel ran since prepare() / reset(), as StereoStage::kernel_iterations(): per
+    // internal sample, the larger count of the lanes, summed. Only paired samples count (unpaired, each channel's
+    // voice counts its own, channel(c).voice().stats()), so it stops growing while the channels run apart.
+    std::uint64_t kernel_iterations() const { return kernel_.kernel_iterations_; }
+
+    // Null right input and output for mono. After mono call reset_right() before resuming stereo.
+    void process(const double* inL, const double* inR, double* outL, double* outR, std::size_t n) noexcept {
+        dkcore::ScopedFlushDenormals ftz;
+        if (!prepared_) {
+            for (std::size_t i = 0; i < n; ++i) { outL[i] = 0.0; if (outR) outR[i] = 0.0; }
+            return;
+        }
+        Live& l = ch_[0];
+        Live& r = ch_[1];
+        l.read_targets();
+        if (inR) r.read_targets();
+        else paired_ = false;
+        for (std::size_t off = 0; off < n;) {
+            const std::size_t nl = l.sub_length(n - off);
+            const std::size_t nr = inR ? r.sub_length(n - off) : nl;
+            const std::size_t len = nl < nr ? nl : nr;
+            if (inR && !paired_) try_pair();
+            const double bl = l.bias_ramp(), br = r.bias_ramp();   // the ramps' positions before this sub-block
+            const double* pl = l.begin_sub(inL + off, len);
+            const double* pr = inR ? r.begin_sub(inR + off, len) : nullptr;
+            if (paired_) {
+                if (math_ == LawMath::fast) run<VecFastLaw>(inL + off, inR + off, len, pl, bl);
+                else run<PerLaneLaw<LibmLaw>>(inL + off, inR + off, len, pl, bl);
+            } else {
+                l.voice_rt().set_math(math_);
+                l.voice_rt().process_line(inL + off, l.sub_out(), len, pl, bl);
+                if (inR) {
+                    r.voice_rt().set_math(math_);
+                    r.voice_rt().process_line(inR + off, r.sub_out(), len, pr, br);
+                }
+            }
+            l.end_sub(outL + off, len);
+            if (inR) r.end_sub(outR + off, len);
+            off += len;
+        }
+    }
+
+private:
+    void try_pair() noexcept {
+        const Live& l = ch_[0];
+        const Live& r = ch_[1];
+        if (l.switching() || r.switching() || l.bias_moving() || r.bias_moving() || l.switch_failed() ||
+            r.switch_failed() || l.mode() != r.mode() || l.bias() != r.bias() || l.bias_ramp() != r.bias_ramp() ||
+            !l.voice().line_exact() || !r.voice().line_exact()) return;
+        // A prepared pack and a line endpoint can differ by DC solve rounding. The right voice takes the left's pack
+        // (the same bias, exact on both), its history rebased to the left's reference: x + x_dc unchanged.
+        ch_[1].voice_rt().mirror_line_from(l.voice());
+        paired_ = true;
+    }
+
+    template <class Law>
+    void run(const double* inL, const double* inR, std::size_t len, const double* bias, double start) noexcept {
+        using namespace simd2;
+        Voice& a = ch_[0].voice_rt();
+        Voice& b = ch_[1].voice_rt();
+        StereoKernel& k = kernel_;
+        a.begin_block();
+        b.begin_block();
+        VoiceState s[2];
+        a.export_state(s[0]);
+        b.export_state(s[1]);
+        k.load(s[0], s[1]);
+        Stats& sa = a.lane_stats();
+        Stats& sb = b.lane_stats();
+        const auto updates = sa.line_updates;
+        const int os = a.oversampling();
+        const Pack& pack = a.pack();                    // a's: line_follow moves it in place
+        const Record* const rec[2] = {};
+        const double* in[2] = {inL, inR};
+        double u[2][MaxOs], y[2][MaxOs];
+        for (std::size_t i = 0; i < len; ++i) {
+            a.lane_up(in[0][i], u[0]);
+            b.lane_up(in[1][i], u[1]);
+            const double b0 = bias && i ? bias[i - 1] : start;
+            for (int j = 0; j < os; ++j) {
+                if (bias) a.lane_follow(j == os - 1 ? bias[i] : b0 + (bias[i] - b0) * double(j + 1) / double(os), k.x_);
+                const V2 x = make(u[0][j], u[1][j]);
+                const V2 t = pack.grid ? k.tick<true, Law>(pack, x, rec, 0, sa, sb)
+                                       : k.tick<false, Law>(pack, x, rec, 0, sa, sb);
+                y[0][j] = a.lane_filter(lane(t, 0));
+                y[1][j] = b.lane_filter(lane(t, 1));
+            }
+            const V2 yd = make(a.lane_down(y[0]), b.lane_down(y[1]));
+            const int bad = k.nonfinite_lanes(yd) | k.nonfinite_state_lanes();
+            if (bad) k.reset_state_lanes(bad, pack);
+            for (int c = 0; c < 2; ++c) {
+                if (bad >> c & 1) ch_[c].voice_rt().recover();
+                ch_[c].sub_out()[i] = (bad >> c & 1) ? 0.0 : lane(yd, c);
+            }
+        }
+        if (bias) {
+            // Both controllers planned the same move. Mirror the shared pack and its progress so either
+            // channel can continue alone at the next boundary (including a re-plan during this ramp). The
+            // rebase mirror_line_from makes is overwritten below: the lanes already run on a's reference.
+            b.mirror_line_from(a);
+            sb.line_updates += sa.line_updates - updates;
+        }
+        k.store(0, s[0]);
+        k.store(1, s[1]);
+        a.import_state(s[0]);
+        b.import_state(s[1]);
+    }
+};
+using LiveStereoStage = LiveStereoStageT<dkcore::MAX_OS>;
 
 }  // namespace dk6as6
 #endif

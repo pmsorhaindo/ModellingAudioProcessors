@@ -1,6 +1,6 @@
 """The live validation checks of the 6AS6 DK stage against its same-model ngspice references (dk/validate.CRIT), shared
 by test_dk6as6_stage.py and test_dk6as6_validation.py, which each define the `res` fixture over their own cases (two
-CI shards; PR #128 review, #127). Not collected itself (no test_ prefix).
+files, one CI job since the pytest-xdist layout; PR #128 review, #127). Not collected itself (no test_ prefix).
 """
 import os
 import sys
