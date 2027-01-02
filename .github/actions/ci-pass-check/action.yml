@@ -2,26 +2,56 @@ name: ci pass check
 description: >-
   Has this job already passed on exactly the inputs it reads, on the same runner image (.github/scripts/ci_inputs.py)?
   Asked on pull requests only, so pushes to main and manual runs always do the work. A PR run checks out the PR's merge
-  with its base, so the key follows what main has since changed.
+  with its base, so the key follows what main has since changed. With `requirements`, it also sets up Python, resolves
+  the requirements with pip (no install), and keys on the Python and pip versions and every resolved package and file
+  hash; install with `-c <constraints>` so a run that does the work installs exactly what the key names.
 inputs:
   job:
     description: a job of ci_inputs.INPUTS, "<job>/<shard>" for a matrix leg
     required: true
+  requirements:
+    description: the job's requirements.txt (from the repository root); empty for a job without Python packages
+    default: ""
+  python-version:
+    description: for actions/setup-python, with `requirements`
+    default: ""
 outputs:
   key:
     value: ${{ steps.key.outputs.key }}
   hit:
     description: "'true' if it has"
     value: ${{ steps.pass.outputs.cache-hit }}
+  constraints:
+    description: with `requirements`, the resolved packages as a pip constraints file
+    value: ${{ steps.resolve.outputs.constraints }}
 runs:
   using: composite
   steps:
+    - if: inputs.requirements != ''
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+        cache: pip
+        cache-dependency-path: ${{ inputs.requirements }}
+    - id: resolve
+      if: inputs.requirements != ''
+      shell: bash
+      env:
+        REQ: ${{ inputs.requirements }}
+      run: |
+        report="$RUNNER_TEMP/ci-pass-report.json" constraints="$RUNNER_TEMP/ci-pass-constraints.txt"
+        python -m pip install --dry-run --ignore-installed --quiet --report "$report" -r "$REQ"
+        python .github/scripts/ci_inputs.py --lock "$report" > "$constraints"
+        { python -VV; python -m pip --version | cut -d' ' -f1-2; cat "$constraints"; } > "$RUNNER_TEMP/ci-pass-env.txt"
+        cat "$RUNNER_TEMP/ci-pass-env.txt"
+        echo "constraints=$constraints" >> "$GITHUB_OUTPUT"
     - id: key
       shell: bash
       env:
         JOB: ${{ inputs.job }}
+        ENV_FILE: ${{ inputs.requirements != '' && format('{0}/ci-pass-env.txt', runner.temp) || '' }}
       run: |
-        key=$(python3 .github/scripts/ci_inputs.py "$JOB")
+        key=$(python3 .github/scripts/ci_inputs.py "$JOB" ${ENV_FILE:+--env "$ENV_FILE"})
         echo "key=$key" >> "$GITHUB_OUTPUT"
     - id: pass
       if: github.event_name == 'pull_request'

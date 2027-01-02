@@ -1,5 +1,5 @@
-"""A key for "this CI job has passed on exactly these inputs": a hash of every tracked file the job reads and the runner
-image it ran on.
+"""A key for "this CI job has passed on exactly these inputs": a hash of every tracked file the job reads, the runner
+image it ran on, and for a Python job the Python and pip versions and every package pip resolved (ci-pass-check).
 
 ci.yml stores the key in the Actions cache when a job passes, and a pull request run skips the job's slow steps when the
 key is already there: a draft marked ready runs again on the commit it was already green on, and most PRs leave a
@@ -12,11 +12,15 @@ logs every file each process (and every worker) opens and every file a subproces
 sources), and --verify fails the job, before its pass is stored, if one of those tracked files, or a file one of their
 C / C++ sources includes with #include "...", is not listed.
 
-  python3 .github/scripts/ci_inputs.py <job>                   print the key (standard library and git only)
+  python3 .github/scripts/ci_inputs.py <job> [--env FILE]      print the key (standard library and git only); FILE
+                                                               is hashed too (Python, pip, the resolved packages)
+  python3 .github/scripts/ci_inputs.py --lock <report.json>    a `pip install --dry-run --report` as pip constraints,
+                                                               each package with its file's hash
   python3 .github/scripts/ci_inputs.py --verify <job> <log>    fail if the trace log names a file <job> does not list
   python3 .github/scripts/ci_inputs.py --self-test             offline checks of the key and the verification
 """
 import hashlib
+import json
 import os
 import re
 import subprocess
@@ -30,6 +34,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 F, FIT = "prototypes/fullstage/", "prototypes/fit6as6/"
 COMMON = [".github/workflows/ci.yml", ".github/actions", ".github/scripts/ci_inputs.py",
           ".github/scripts/ci_inputs_trace", ".github/scripts/ci_changes.py"]
+# Optional: absent today, but pytest finds its configuration and rootdir in the parent directories of a job's tests
+# (no prototype has its own), so adding one of these must change every key. A match is not required.
+OPTIONAL = [d + n for d in ("", "prototypes/")
+            for n in ("pytest.ini", ".pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg", "setup.py", "conftest.py")]
 # The runner: a new image can bring a new compiler or Python patch release, so a pass is not reused on another image.
 RUNNER = ("RUNNER_OS", "RUNNER_ARCH", "ImageOS", "ImageVersion")
 # dk/kernel.py (#208) keeps its compiled library in cpp/build.py's store (#199).
@@ -71,14 +79,28 @@ def listed(job, root=ROOT, inputs=None):
     for p in spec:
         if subprocess.run(["git", "ls-files", "--error-unmatch", "--", p], cwd=root, capture_output=True).returncode:
             sys.exit(f"ci_inputs: {p} of {job} matches no tracked file")
-    return git(root, "ls-files", "-s", "--", *spec)
+    return git(root, "ls-files", "-s", "--", *spec, *(f":(literal){p}" for p in OPTIONAL))
 
 
-def key(job, root=ROOT, inputs=None, env=os.environ):
+def key(job, root=ROOT, inputs=None, env=os.environ, extra=""):
+    """extra: what else the pass depends on (ci-pass-check: the Python and pip versions and the resolved packages)."""
     runner = "".join(f"{v}={env.get(v, '')}\n" for v in RUNNER)
-    digest = hashlib.sha256((runner + listed(job, root, inputs)).encode()).hexdigest()[:32]
+    digest = hashlib.sha256((runner + extra + "\0" + listed(job, root, inputs)).encode()).hexdigest()[:32]
     name = "".join(c if c.isalnum() else "-" for c in job)
     return f"ci-pass-v2-{name}-{digest}"
+
+
+def lock(report):
+    """`pip install --dry-run --ignore-installed --report` JSON -> constraints: one "name==version  # sha256=..." line
+    per package, sorted. The hash pins the file pip chose, so a new wheel for the same version changes the key too."""
+    lines = []
+    for item in report["install"]:
+        meta, info = item["metadata"], item.get("download_info", {})
+        hashes = info.get("archive_info", {}).get("hashes") or {}
+        digest = (f"sha256={hashes['sha256']}" if "sha256" in hashes else
+                  info.get("archive_info", {}).get("hash") or info.get("url", ""))
+        lines.append(f"{meta['name'].lower()}=={meta['version']}  # {digest}")
+    return "".join(f"{line}\n" for line in sorted(lines))
 
 
 def source(path):
@@ -179,6 +201,23 @@ def self_test():
             check("a pattern matching no file fails", False)
         except SystemExit:
             pass
+        k3 = k()
+        check("the environment text is in the key", key("job", tmp, inputs, {}, "numpy==1\n") not in
+              (k3, key("job", tmp, inputs, {}, "numpy==2\n")))
+        for cfg in ("pytest.ini", "prototypes/pyproject.toml"):
+            write(cfg, "[pytest]\n")
+            commit()
+            check(f"adding a parent pytest configuration ({cfg}) changes the key", k() != k3)
+            os.remove(os.path.join(tmp, cfg))
+            commit()
+        check("an optional file that is absent is not an error", k() == k3)
+        report = {"install": [
+            {"metadata": {"name": "Pluggy", "version": "1.6.0"},
+             "download_info": {"url": "u1", "archive_info": {"hashes": {"sha256": "aa"}}}},
+            {"metadata": {"name": "execnet", "version": "2.1.1"},
+             "download_info": {"url": "u2", "archive_info": {"hash": "sha256=bb"}}}]}
+        check("a pip report becomes sorted, hashed constraints",
+              lock(report) == "execnet==2.1.1  # sha256=bb\npluggy==1.6.0  # sha256=aa\n")
 
         def verify(job, paths):
             log = os.path.join(tmp, "log")
@@ -228,7 +267,14 @@ def self_test():
 if __name__ == "__main__":
     if sys.argv[1] == "--self-test":
         sys.exit(0 if self_test() else "ci_inputs: self-test failed")
+    if sys.argv[1] == "--lock":
+        with open(sys.argv[2]) as fh:
+            sys.exit(print(lock(json.load(fh)), end=""))
     if sys.argv[1] == "--verify":
         bad = unlisted(sys.argv[2], sys.argv[3])
         sys.exit(f"ci_inputs: {sys.argv[2]} opened files it does not list (add them to INPUTS): {bad}" if bad else 0)
-    print(key(sys.argv[1]))
+    extra = ""
+    if sys.argv[2:3] == ["--env"]:
+        with open(sys.argv[3]) as fh:
+            extra = fh.read()
+    print(key(sys.argv[1], extra=extra))
