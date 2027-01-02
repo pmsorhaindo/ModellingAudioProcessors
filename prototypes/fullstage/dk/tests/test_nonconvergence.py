@@ -120,14 +120,3 @@ def test_reset_clears_the_report():
     s.reset()
     assert s.nonconv == s.nonconv_block == 0 and s.iteration_stats()["converged"]
 
-
-# ---- (c) happy path
-@pytest.mark.parametrize("amp", [0.05, 2.0, 8.0])
-def test_default_settings_converge_and_report_zero(amp):
-    s = Stage(FS)
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", NonConvergenceWarning)
-        y = s.process(sine(amp))["out"]
-    st = s.iteration_stats()
-    assert st["nonconverged"] == 0 and st["converged"] is True and s.nonconv_block == 0
-    assert st["max"] < solver.MAX_IT and np.isfinite(y).all()

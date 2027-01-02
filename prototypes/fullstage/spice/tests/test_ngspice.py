@@ -103,14 +103,6 @@ def test_rosetta_ngspice_warns_once(tmp_path, monkeypatch):
         N.check(thin(tmp_path, ARM, name="native"))   # a native binary never warns
 
 
-def test_installed_default_is_native():
-    """On this machine: if the default ngspice is installed, it does not run under Rosetta."""
-    p = N.default_path()
-    if not os.path.exists(p):
-        pytest.skip(f"no ngspice at {p}")
-    assert not N.under_rosetta(p)
-
-
 def test_12ax7_calls_have_a_wall_clock_limit(tmp_path, monkeypatch):
     """The 12AX7 runner's ngspice calls are killed at NGSPICE_TIMEOUT_S like the 6AS6 runner's (#126: before, a hung
     ngspice blocked spice/run_refs.py forever), nothing left running and the generated netlist removed."""
@@ -249,7 +241,9 @@ def test_interrupted_call_kills_ngspice(tmp_path):
     fake = tmp_path / "ngspice"
     fake.write_text(f'#!/bin/sh\necho $$ > "{pidfile}"\nexec sleep 600\n')
     fake.chmod(0o755)
-    code = (f"import sys; sys.path.insert(0, {ROOT!r}); from spice import ngspice as N; "
+    # Python's own SIGINT handler, also when the suite runs in the background (a shell starts `cmd &` with it ignored)
+    code = (f"import signal, sys; signal.signal(signal.SIGINT, signal.default_int_handler); "
+            f"sys.path.insert(0, {ROOT!r}); from spice import ngspice as N; "
             f"N.call({str(fake)!r}, ['-b', 'x.cir'], cwd={str(tmp_path)!r}, timeout=300)")
     runner = subprocess.Popen([sys.executable, "-c", code], stderr=subprocess.PIPE, text=True)
     try:

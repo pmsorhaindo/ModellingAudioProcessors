@@ -36,7 +36,7 @@ from concurrent.futures import ProcessPoolExecutor
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 from dk import aliasing_guard as G  # noqa: E402 -- after the sys.path setup
-from dk.aliasing import CI_WINDOW_S, BAND_HZ, MASK_BINS  # noqa: E402 -- after the sys.path setup
+from dk.aliasing import CI_WINDOW_S, BAND_HZ, MASK_BINS, tone_bin  # noqa: E402 -- after the sys.path setup
 from dk6as6 import aliasing as A6  # noqa: E402 -- after the sys.path setup
 from dk6as6.stage import ExperimentalWarning  # noqa: E402 -- after the sys.path setup
 from dk6as6.pentode import HARDNESS  # noqa: E402 -- after the sys.path setup
@@ -69,7 +69,9 @@ def key(mode, bias, setting, drive):
 # measured at the key in GRID_JSON (#113's grid and band-edge scan, plus 19957 / 19977 / 19997 Hz; k140, the stage
 # default since #134), and over the key's CI tones read in the CI window (GRID_JSON ci_window: the window's floor at
 # k140 2 V), + 3 dB, rounded up to 0.1 dB (derive(), module docstring); the tones are the highest (at most)
-# MAX_TONES of those within 3 dB of the worst, which bounds CI time where a key is flat across the top of the band.
+# MAX_TONES of those within 3 dB of the worst, which bounds CI time where a key is flat across the top of the band,
+# less any whose CI-window signal (ci_bin()) a higher one of them already is: at 48 kHz 19987 Hz is bin 1999 of 4800,
+# as 19997 Hz is.
 # Keys: #113's (each setting x drive's worst supported case on the shipped-FIR assessment, aliasing_quality.json, and at
 # standard / 8 V also the other mode's worst, so each mode keeps a key). With k140 the 44.1 kHz P1 0.6 mA 2 V keys
 # guard the band edge where the shipped FIR failed the quality gate (19957 Hz and up). The C++ core's guard
@@ -82,15 +84,15 @@ CI = {
     48000: {
         ("T", 0.5, "4x", 2.0): (-101.8, (19237, 19437, 19637)),
         #   worst -104.87 dBc at 19237 Hz over 29 tones (k140, grid current)
-        ("T", 0.5, "4x", 8.0): (-40.8, (19997, 19987, 19977)),
+        ("T", 0.5, "4x", 8.0): (-40.8, (19997, 19977)),
         #   worst -43.87 dBc at 19997 Hz over 29 tones (k140, grid current)
-        ("P1", 0.6, "standard", 2.0): (-146.5, (19997, 19987, 19977)),
+        ("P1", 0.6, "standard", 2.0): (-146.5, (19997, 19977)),
         #   worst -162.80 dBc at 19997 Hz over 29 tones; CI window -149.56 at 19997 Hz (k140, grid current)
-        ("T", 0.5, "standard", 8.0): (-60.3, (19997, 19987, 19977)),
+        ("T", 0.5, "standard", 8.0): (-60.3, (19997, 19977)),
         #   worst -63.38 dBc at 19997 Hz over 29 tones (k140, grid current)
-        ("P1", 0.6, "standard", 8.0): (-93.5, (19997, 19987, 19237)),
+        ("P1", 0.6, "standard", 8.0): (-93.5, (19997, 19237)),
         #   worst -96.56 dBc at 19997 Hz over 29 tones (k140, grid current)
-        ("P1", 0.6, "hq", 2.0): (-146.5, (19997, 19987, 19977)),
+        ("P1", 0.6, "hq", 2.0): (-146.5, (19997, 19977)),
         #   worst -162.80 dBc at 19997 Hz over 29 tones; CI window -149.56 at 19997 Hz (k140, grid current)
         ("T", 0.5, "hq", 8.0): (-80.7, (19237, 19437, 19637)),
         #   worst -83.79 dBc at 19237 Hz over 29 tones (k140, grid current)
@@ -114,17 +116,27 @@ CI = {
 }
 
 
-def derive(points, ci_points=()):
-    """#113's rule for one key, from its full-grid points [(tone, total dBc)] (1 s windows): (limit, CI tones). Tones =
-    the highest (at most) MAX_TONES within 3 dB of the worst. Limit = the worst + 3 dB (dk.aliasing.MARGIN_DB), rounded
-    up to 0.1 dB, where the worst also counts ci_points [(tone, total dBc)], the same key's readings at those tones in
-    the guard's own CI window: with k140 at 2 V the 0.1 s window's analysis floor (about -149.6 dBc) lies above the
-    1 s grid's worst (about -162.9), so a limit from the grid alone would fail on the window, not on the stage."""
+def ci_bin(tone, fs):
+    """The DFT bin of the tone the guard synthesises for `tone` Hz in its CI window (dk.aliasing.tone_bin)."""
+    return tone_bin(tone, round(CI_WINDOW_S * fs), fs)
+
+
+def derive(points, fs, ci_points=()):
+    """#113's rule for one key at rate fs, from its full-grid points [(tone, total dBc)] (1 s windows): (limit, CI
+    tones). Tones = the highest (at most) MAX_TONES within 3 dB of the worst, less those whose ci_bin() a higher one of
+    them already has (the same CI-window signal, measured twice).
+    Limit = the worst + 3 dB (dk.aliasing.MARGIN_DB), rounded up to 0.1 dB, where the worst also counts ci_points
+    [(tone, total dBc)], the same key's readings at those tones in the guard's own CI window: with k140 at 2 V the
+    0.1 s window's analysis floor (about -149.6 dBc) lies above the 1 s grid's worst (about -162.9), so a limit from
+    the grid alone would fail on the window, not on the stage."""
     import math
     from dk.aliasing import MARGIN_DB
     w = max(t for _, t in points)
     near = sorted((p for p in points if p[1] >= w - MARGIN_DB), key=lambda p: -p[1])
-    tones = tuple(f for f, _ in near[:MAX_TONES])
+    tones = ()
+    for f, _ in near[:MAX_TONES]:
+        if ci_bin(f, fs) not in {ci_bin(g, fs) for g in tones}:
+            tones += (f,)
     w_all = max([w] + [t for f, t in ci_points if f in tones])
     return math.ceil((w_all + MARGIN_DB) * 10) / 10, tones
 

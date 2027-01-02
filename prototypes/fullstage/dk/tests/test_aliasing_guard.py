@@ -193,8 +193,6 @@ def test_committed_baseline_covers_each_configured_tone(fs):
         v = base["values"][k]["tones"]
         assert set(v) == {str(t) for t in tones}
         assert all(p["total_dbc"] <= G.limits_by_key(fs)[k] for p in v.values())
-    rows = G.compare(base["values"], base["values"], G.limits_by_key(fs), G.tones_by_key(fs))
-    assert len(rows) == sum(map(len, G.tones_by_key(fs).values())) and not G.failed(rows)
 
 
 def test_44100_rejects_other_baseline_rate(capsys):

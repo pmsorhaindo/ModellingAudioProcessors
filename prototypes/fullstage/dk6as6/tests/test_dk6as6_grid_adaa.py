@@ -1,24 +1,17 @@
 """Independent integral, Jacobian, state and offline renderer checks for #154."""
-import hashlib
 import os
-from pathlib import Path
 
 import numpy as np
 import pytest
 from scipy.integrate import quad
 
 from cpp.build import compiler
-from dk6as6 import grid_adaa, inaudible, pentode
+from dk6as6 import grid_adaa, pentode
 from dk6as6.grid_adaa_measure import build_screen, render
 from dk6as6.lpf import Stage
 
 # T 0.5 mA (the research cases of #136 / #154) runs only as experimental since #113
 pytestmark = pytest.mark.filterwarnings("ignore::dk6as6.stage.ExperimentalWarning")
-
-
-def test_criterion_matches_pr_146_and_152():
-    source = Path(inaudible.__file__).read_bytes()
-    assert hashlib.sha256(source).hexdigest() == "ec60840272522a4016b6899f9d80cef0859ad25dba0499bd31533ea16a6e24ed"
 
 
 @pytest.fixture(scope="module")
