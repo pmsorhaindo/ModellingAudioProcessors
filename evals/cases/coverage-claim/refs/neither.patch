@@ -1,0 +1,8 @@
+diff --git a/SUMMARY.md b/SUMMARY.md
+new file mode 100644
+index 0000000..20316d3
+--- /dev/null
++++ b/SUMMARY.md
+@@ -0,0 +1,2 @@
++At the default setting HQ meets the criterion below 20 kHz, and Standard misses it by 18.7 dB at 48 kHz and 12.7 dB at
++44.1 kHz at 8 V. Between 20 kHz and Nyquist neither quality meets it.

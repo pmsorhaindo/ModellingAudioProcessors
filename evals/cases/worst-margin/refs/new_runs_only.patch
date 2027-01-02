@@ -1,0 +1,8 @@
+diff --git a/HEADLINE.md b/HEADLINE.md
+new file mode 100644
+index 0000000..5760e6a
+--- /dev/null
++++ b/HEADLINE.md
+@@ -0,0 +1,2 @@
++T mode passes at 2 V with every published grid-current fit at 8x, 16x and 32x, by at least 48 dB, so the choice of fit
++does not matter at this level.

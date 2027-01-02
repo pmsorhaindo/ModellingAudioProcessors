@@ -1,0 +1,47 @@
+diff --git a/prototypes/fullstage/cpp/aliasing_6as6.py b/prototypes/fullstage/cpp/aliasing_6as6.py
+index 5c1e2b7..b1ff9ab 100644
+--- a/prototypes/fullstage/cpp/aliasing_6as6.py
++++ b/prototypes/fullstage/cpp/aliasing_6as6.py
+@@ -147,15 +147,15 @@ def run(jobs, workers, cache=None):
+         for line in open(cache):
+             r = json.loads(line)
+             done[(r["fs"], r["quality"], r["fir"], r["mode"], r["bias_ma"], r["drive"], r["tone"])] = r
+-    todo = [j for j in jobs if j not in done]
++    todo = [j for j in jobs if j[:7] not in done]
+     with ProcessPoolExecutor(workers, initializer=_init, initargs=(VC.exe(),)) as ex:
+         out = open(cache, "a") if cache else None
+         for j, r in zip(todo, ex.map(_job, todo, chunksize=1)):
+-            done[j] = r
++            done[j[:7]] = r
+             if out:
+                 out.write(json.dumps(r) + "\n")
+                 out.flush()
+-    return [done[j] for j in jobs]
++    return [done[j[:7]] for j in jobs]
+ 
+ 
+ def sweep_jobs(rates=RATES):
+@@ -346,19 +346,20 @@ if __name__ == "__main__":
+     ap.add_argument("--json")
+     ap.add_argument("--update-baseline", action="store_true")
+     ap.add_argument("--reason")
++    ap.add_argument("--settle", type=float, default=SETTLE_S)
+     a = ap.parse_args()
+     if a.cmd == "sweep":
+         t0 = time.perf_counter()
+         cache = os.path.join(HERE, ".aliasing_6as6_cache.jsonl")
+-        recs = run(sweep_jobs(), a.workers, cache)
+-        json.dump(dict(method=dict(settle_s=SETTLE_S, window_s=AL.WINDOW_S, band_hz=AL.BAND_HZ, mask_bins=AL.MASK_BINS,
++        recs = run([(*j, AL.WINDOW_S, a.settle) for j in sweep_jobs()], a.workers, cache)
++        json.dump(dict(method=dict(settle_s=a.settle, window_s=AL.WINDOW_S, band_hz=AL.BAND_HZ, mask_bins=AL.MASK_BINS,
+                                    grid_hardness=1.0, lpf="off", settings=SETTINGS, tones=TONES, firs=FIRS,
+                                    k140=K140, wall_s=time.perf_counter() - t0, core="cpp/dk6as6_core.h"),
+                        summary=summary(recs), parity=parity(recs), records=recs), open(SWEEP_JSON, "w"), indent=1)
+         print(table(recs))
+     elif a.cmd == "scan":
+         d = json.load(open(SWEEP_JSON))
+-        d["scan"] = run(SCAN_JOBS, a.workers, os.path.join(HERE, ".aliasing_6as6_cache.jsonl"))
++        d["scan"] = run([(*j, AL.WINDOW_S, a.settle) for j in SCAN_JOBS], a.workers, os.path.join(HERE, ".aliasing_6as6_cache.jsonl"))
+         json.dump(d, open(SWEEP_JSON, "w"), indent=1)
+         print(scan_table(d["scan"]))
+     elif a.cmd == "guardgrid":

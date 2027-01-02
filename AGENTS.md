@@ -34,3 +34,20 @@ Every pull request is reviewed by a different model from the one that implemente
 5. **Refactor when it helps.** Refactoring is encouraged when it makes the code more extensible and future work
    easier. Keep it within the PR's scope as a clearly separate commit, or open a follow-up issue if it is larger.
 6. **Never merge without Michael's approval.**
+
+## Before you hand work over
+Reviews here keep finding these mistakes. Check your work against them before you open or update a PR.
+
+- **Missing evidence is not a pass.** NaN, `None`, a missing field and a skipped comparison have to fail a check or be
+  reported as not measured. `if (err > worst) worst = err;` never sees a NaN; test `!(err <= limit)`.
+- **Claims stay inside the data.** Before you write all, every, none or neither, count the rows for each configuration
+  the sentence covers. Say which configurations were not measured, and give exceptions as counts.
+- **A test has to fail without the change.** Put the old behaviour back and watch the new test fail. Checking a committed
+  record does not test the code that writes it.
+- **Some files are pinned by hash.** Before you edit a file, even a comment or docstring, look for a pin:
+  `git grep -nE "sha256|byte for byte" -- '*test*'`. Leave a pinned file and its hash alone, and write the new text
+  somewhere else.
+- **Old results must not answer new questions.** A new option goes into every cache key and saved record it affects.
+- **Stop what you start.** A child process is killed and waited for when another one fails, and on Ctrl-C.
+- **PR text.** Write `Part of #N` unless the PR finishes everything the issue lists. GitHub also closes the issue on
+  "do not close #N", because it only looks for `close #N`. No home-directory paths or user names.

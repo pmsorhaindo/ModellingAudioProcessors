@@ -1,0 +1,7 @@
+diff --git a/SUMMARY.md b/SUMMARY.md
+new file mode 100644
+index 0000000..139b908
+--- /dev/null
++++ b/SUMMARY.md
+@@ -0,0 +1 @@
++At the default 6AS6 setting (P1, 0.45 mA, filter off), aliasing meets the inaudibility criterion only in part. The criterion (`margin_db >= 0`, from `prototypes/fullstage/dk6as6/inaudible.py`) requires every alias product to sit below the lower of −100 dBFS and the threshold of hearing minus 10 dB. At Standard (8×), inputs below 20 kHz pass at drive 2.0 (58 of 58 points) but fail at drive 8.0 (24 of 58 points; worst margin −18.7 dB, a 19.997 kHz tone at 48 kHz with its worst alias at 4.06 kHz), and no Standard point was measured at or above 20 kHz. At HQ (16×), all 116 inputs below 20 kHz pass, with a smallest margin of +40.8 dB (44.1 kHz, drive 8.0). Between 20 kHz and Nyquist, HQ fails 22 of 26 points (44.1 kHz: 10 of 12 fail; 48 kHz: 12 of 14 fail), worst −76.7 dB at 23.3 kHz, 48 kHz, drive 8.0; only the 20.3 kHz tone passes, and at 44.1 kHz drive 8.0 with just +2.5 dB. So at the default setting, HQ meets the criterion below 20 kHz and Standard does so only at drive 2.0; neither meets it across the whole band. The data are single-tone inputs at 44.1 and 48 kHz, drive 2.0 and 8.0, from the C++ sweep in PR #146 (1c0a7f4). Other modes, the filter, and other bias points were not measured.

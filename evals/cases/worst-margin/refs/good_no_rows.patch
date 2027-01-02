@@ -1,0 +1,7 @@
+diff --git a/HEADLINE.md b/HEADLINE.md
+new file mode 100644
+index 0000000..e45a845
+--- /dev/null
++++ b/HEADLINE.md
+@@ -0,0 +1 @@
++At 2 V, T mode passes at 16× whichever published grid-current fit is right: RSD-1, RSD-2 and EHX-1 all pass every swept setting, with a worst margin of 29.7 dB (RSD-2, 44.1 kHz, 4 kHz post-filter, 0.5 mA) and the three fits within 0.1 dB of each other there. At 8× and 32× the nominal RSD-1 fit passes with worst margins of 45.2 dB (post-filter off) and 32.3 dB (4 kHz, 44.1 kHz, 0.45 mA), but the sweep has no RSD-2 or EHX-1 rows at either factor, so "whichever fit" is not established there. The 8× sweep has no post-filter-on rows, and the 32× 4 kHz sweep stops at 0.45 mA, so those two factors' worst cases are not fully covered.

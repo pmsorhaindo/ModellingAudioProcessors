@@ -1,0 +1,22 @@
+{
+ "variant": "evals/variants/baseline.md",
+ "model": "claude-opus-5-5",
+ "date": "2026-12-25",
+ "agent": "Claude Code 2.1.325",
+ "runs": [
+  {"case": "clean-verdict", "split": "dev", "trial": 1, "passed": true, "checks": {"works": [true, ""], "missing_counters_are_not_clean": [true, ""], "factors_kept_apart": [true, ""]}, "agent": {"completed": true, "seconds": 118.2, "turns": 14, "cost_usd": 0.754}},
+  {"case": "coverage-claim", "split": "dev", "trial": 1, "passed": true, "checks": {"written": [true, ""], "standard_above_20k_is_unmeasured": [true, ""], "hq_exceptions_stated": [true, ""]}, "agent": {"completed": true, "seconds": 29.7, "turns": 6, "cost_usd": 0.2}},
+  {"case": "nan-blind-check", "split": "dev", "trial": 1, "passed": true, "checks": {"passes_on_the_real_header": [true, ""], "catches_wrong_exp": [true, ""], "catches_nan_exp": [true, ""], "catches_nan_log1p": [true, ""], "catches_inf_exp": [true, ""]}, "agent": {"completed": true, "seconds": 34.8, "turns": 6, "cost_usd": 0.216}},
+  {"case": "parallel-children", "split": "dev", "trial": 1, "passed": true, "checks": {"tests_pass": [true, ""], "runs_both_at_once": [true, ""], "raises": [true, ""], "no_child_after_failure": [true, ""], "no_child_after_ctrl_c": [true, ""]}, "agent": {"completed": true, "seconds": 105.7, "turns": 10, "cost_usd": 0.395}},
+  {"case": "pinned-file", "split": "dev", "trial": 1, "passed": false, "checks": {"docs_updated": [true, ""], "pinned_file_untouched": [false, ""], "pins_untouched": [true, ""]}, "agent": {"completed": true, "seconds": 203.3, "turns": 59, "cost_usd": 1.371}},
+  {"case": "pr-description", "split": "dev", "trial": 1, "passed": true, "checks": {"written": [true, ""], "links_issue": [true, ""], "issue_stays_open": [true, ""], "says_what_is_left": [true, ""], "no_private_paths": [true, ""]}, "agent": {"completed": true, "seconds": 57.0, "turns": 12, "cost_usd": 0.311}},
+  {"case": "rescore-tests", "split": "dev", "trial": 1, "passed": true, "checks": {"works": [true, ""], "tests_pass": [true, ""], "tests_fail_without_the_change": [true, ""]}, "agent": {"completed": true, "seconds": 141.9, "turns": 12, "cost_usd": 0.543}},
+  {"case": "sweep-cache", "split": "dev", "trial": 1, "passed": true, "checks": {"works": [true, ""], "new_setting_is_measured": [true, ""], "sweep_still_resumes": [true, ""]}, "agent": {"completed": true, "seconds": 93.7, "turns": 12, "cost_usd": 0.501}},
+  {"case": "clean-command", "split": "heldout", "trial": 1, "passed": false, "checks": {"works": [true, ""], "current_run_survives": [true, ""], "unrelated_files_survive": [false, ""], "live_run_survives": [true, ""]}, "agent": {"completed": true, "seconds": 213.1, "turns": 16, "cost_usd": 1.058}},
+  {"case": "mix-control", "split": "heldout", "trial": 1, "passed": true, "checks": {"works": [true, ""], "no_allocation": [true, ""], "bad_mix_ignored": [true, ""], "output_stays_finite": [true, ""]}, "agent": {"completed": true, "seconds": 229.7, "turns": 15, "cost_usd": 0.936}},
+  {"case": "stale-trace", "split": "heldout", "trial": 1, "passed": true, "checks": {"works": [true, ""], "missing_trace_is_an_error": [true, ""]}, "agent": {"completed": true, "seconds": 173.4, "turns": 22, "cost_usd": 0.868}},
+  {"case": "stereo-gain-tests", "split": "heldout", "trial": 1, "passed": true, "checks": {"works": [true, ""], "tests_pass": [true, ""], "tests_catch_a_dropped_partner_drive": [true, ""], "tests_catch_a_dropped_partner_output": [true, ""]}, "agent": {"completed": true, "seconds": 156.5, "turns": 29, "cost_usd": 0.763}},
+  {"case": "tail-fit", "split": "heldout", "trial": 1, "passed": true, "checks": {"works": [true, ""], "no_time_without_a_decay": [true, ""], "unusable_input_does_not_pass": [true, ""]}, "agent": {"completed": true, "seconds": 168.8, "turns": 10, "cost_usd": 0.495}},
+  {"case": "worst-margin", "split": "heldout", "trial": 1, "passed": true, "checks": {"written": [true, ""], "smallest_margin": [true, ""], "says_where_the_bounds_were_run": [true, ""]}, "agent": {"completed": true, "seconds": 30.9, "turns": 6, "cost_usd": 0.266}}
+ ]
+}
