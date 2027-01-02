@@ -195,8 +195,13 @@ set(MAP_AU_BUNDLE "${CMAKE_BINARY_DIR}/AU/${MAP_BUNDLE_FILE}.component")
 # test-only dylib: counts locks, waits, allocations and common syscalls on the armed thread (dyld interposing)
 add_library(map_rt_hooks SHARED tests/rt_hooks.cpp)
 target_compile_features(map_rt_hooks PRIVATE cxx_std_17)
+# engine_test 12: a module with its own copy of the engine (as each plugin bundle has), loaded and unloaded by the test
+add_library(map_unload_module MODULE tests/unload_module.cpp)
+target_link_libraries(map_unload_module PRIVATE map_engine)
 add_executable(map_engine_test tests/engine_test.cpp)
 target_link_libraries(map_engine_test PRIVATE map_engine map_rt_hooks)
+target_compile_definitions(map_engine_test PRIVATE MAP_TEST_UNLOAD_MODULE="$<TARGET_FILE:map_unload_module>")
+add_dependencies(map_engine_test map_unload_module)
 
 add_executable(map_smoothing_test tests/smoothing_test.cpp)       # #73: Drive / Output / Bias smoothing
 target_link_libraries(map_smoothing_test PRIVATE map_engine)

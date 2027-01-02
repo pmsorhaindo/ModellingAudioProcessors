@@ -34,6 +34,8 @@
 #include "../tests/null_common.h"
 
 #include <cfloat>
+#include <dlfcn.h>
+#include <malloc/malloc.h>
 
 #include <algorithm>
 #include <atomic>
@@ -51,19 +53,26 @@ void map_rt_clear();
 const char* map_rt_last();
 }
 
-// ---- allocation counter (this thread only, while armed) ----------------------------------------------------------
+// ---- allocation counters: this thread's, while armed; and the live ones, every thread (12: also a loaded module's) --
 static thread_local bool g_armed = false;
-static std::atomic<long> g_allocs{0};
+static std::atomic<long> g_allocs{0}, g_live{0};
 void* operator new(std::size_t n) {
     if (g_armed) g_allocs.fetch_add(1, std::memory_order_relaxed);
-    if (void* p = std::malloc(n ? n : 1)) return p;
+    if (void* p = std::malloc(n ? n : 1)) {
+        g_live.fetch_add(1, std::memory_order_relaxed);
+        return p;
+    }
     throw std::bad_alloc();
 }
 void* operator new[](std::size_t n) { return operator new(n); }
-void operator delete(void* p) noexcept { std::free(p); }
-void operator delete[](void* p) noexcept { std::free(p); }
-void operator delete(void* p, std::size_t) noexcept { std::free(p); }
-void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
+static void counted_free(void* p) noexcept {
+    if (p) g_live.fetch_sub(1, std::memory_order_relaxed);
+    std::free(p);
+}
+void operator delete(void* p) noexcept { counted_free(p); }
+void operator delete[](void* p) noexcept { counted_free(p); }
+void operator delete(void* p, std::size_t) noexcept { counted_free(p); }
+void operator delete[](void* p, std::size_t) noexcept { counted_free(p); }
 
 using namespace nulltest;
 
@@ -1130,14 +1139,21 @@ int main() {
             const auto st = cache->lines(held[k], rates[k], settings(int(k % 3), 0.2));
             same = same && st == dk6as6::Status::ok && same_lines(*held[k], *fresh(rates[k]));
         }
+        const LineCache::Counts built = cache->counts();
         for (std::size_t k = 0; k < rates.size(); ++k) {
             std::shared_ptr<const dk6as6::Lines> again;
             cache->lines(again, rates[k], settings(0, 0.45));
             shared = shared && again == held[k];
         }
-        check(same && int(rates.size()) <= LineCache::kRates, "shared bias lines: bit-identical to a fresh build at every "
-              "host rate's and tier's internal rates, all held at once", fmt("%.0f rates", double(rates.size())));
-        check(shared, "shared bias lines: the same object on the second request, every host rate at once");
+        check(same && int(rates.size()) <= LineCache::kRates && built.lines_solved == 1 &&
+                  built.lines_copied == long(rates.size()) - 1,
+              "shared bias lines: bit-identical to a fresh build at every host rate's and tier's internal rates, all "
+              "held at once; solved once, the other rates' DC part copied",
+              fmt("%.0f rates, %.0f solved, %.0f copied", double(rates.size()), double(built.lines_solved),
+                  double(built.lines_copied)));
+        const LineCache::Counts again_built = cache->counts();
+        check(shared && again_built.lines_solved == built.lines_solved && again_built.lines_copied == built.lines_copied,
+              "shared bias lines: the same object on the second request, every host rate at once, with no build");
 
         // bounded: rates no host asks for push the others out; what is still in use stays valid; built again, the same
         std::weak_ptr<const dk6as6::Lines> first;
@@ -1168,6 +1184,35 @@ int main() {
             }
         check(same, "shared Rk: packs bit-identical to build_pack(), remembered or not, past the bound",
               fmt("%.0f settings", double(LineCache::kRks + 8)));
+
+        // the Rk is solved once per (mode, bias), whatever the rate; another mode or an ulp of bias is another solve; an
+        // evicted (mode, bias) is solved again, one still remembered is not (PR #203 review: reuse and eviction seen)
+        {
+            LineCache c;
+            const auto solves = [&c] { return c.counts().rk_solved; };
+            const auto pack_ok = [&c](double fs, const dk6as6::Settings& set) {
+                dk6as6::Pack p, q;
+                return c.pack(p, fs, set) == dk6as6::Status::ok && dk6as6::build_pack(q, fs, set) == dk6as6::Status::ok &&
+                       same_pack(p, q);
+            };
+            const dk6as6::Settings p1 = settings(mapvs::kP1, 0.3), t = settings(mapvs::kT, 0.3),
+                                   p1_ulp = settings(mapvs::kP1, std::nextafter(0.3, 1.0));
+            bool ok = pack_ok(rates[0], p1) && solves() == 1;
+            ok = ok && pack_ok(rates[1], p1) && pack_ok(rates[2], p1) && solves() == 1;      // other rates: reused
+            ok = ok && pack_ok(rates[1], t) && solves() == 2;                                 // another mode
+            ok = ok && pack_ok(rates[1], p1_ulp) && solves() == 3;                            // an ulp of bias
+            const bool reused = ok;
+            for (int k = 0; k < LineCache::kRks - 3; ++k)                 // fills the FIFO: p1 is the oldest, then t
+                ok = ok && pack_ok(rates[0], settings(mapvs::kP1, 0.4 + 0.001 * k));
+            const long full = solves();
+            ok = ok && full == LineCache::kRks && pack_ok(rates[3], p1) && solves() == full;   // full, p1 still in
+            ok = ok && pack_ok(rates[0], settings(mapvs::kP2, 0.25)) && solves() == full + 1;        // evicts p1
+            ok = ok && pack_ok(rates[3], p1) && solves() == full + 2;              // solved again (in place of t)
+            ok = ok && pack_ok(rates[2], p1_ulp) && solves() == full + 2;                            // still in
+            check(reused && ok, "shared Rk: one solve per (mode, bias) at every rate, another for another mode or an ulp "
+                                "of bias; an evicted one is solved again, a remembered one is not, bit-identical throughout",
+                  fmt("%.0f solves", double(solves())));
+        }
 
         // many threads at once on an empty cache: one build per rate, shared
         cache = std::make_unique<LineCache>();
@@ -1235,6 +1280,50 @@ int main() {
         check(ok_a && ok_f && ok_b && aL == bL && aR == bR && !aL.empty(),
               "6AS6 output bit-identical whichever engine built the shared lines first (live mode and bias, then HQ)");
     }
+
+    // 12. the cache's registry goes with the plugin image (PR #203 review): a module with its own copy of the engine, as
+    // each plugin bundle has, loaded, run on the 6AS6 path and unloaded again and again leaves no allocation behind.
+    // The module's operator new / delete are this test's (dyld binds a module's to the main executable's), so g_live
+    // counts its allocations exactly; before the fix each cycle left two (the registry and the cache's block). The heap
+    // in use is printed for information only: the loader and the allocator move it by hundreds of bytes per cycle.
+    {
+        using Cycle = int (*)(double);
+        const auto cycle = [](bool& unloaded) {
+            void* h = dlopen(MAP_TEST_UNLOAD_MODULE, RTLD_NOW | RTLD_LOCAL);
+            if (!h) return false;
+            const auto f = reinterpret_cast<Cycle>(dlsym(h, "map_unload_cycle"));
+            const bool ok = f && f(48000.0) == 1;
+            dlclose(h);
+            void* still = dlopen(MAP_TEST_UNLOAD_MODULE, RTLD_NOW | RTLD_NOLOAD);   // null once it is unloaded
+            unloaded = !still;
+            if (still) dlclose(still);
+            return ok;
+        };
+        const auto heap = [] {
+            malloc_statistics_t st{};
+            malloc_zone_statistics(nullptr, &st);                   // every zone
+            return double(st.size_in_use);
+        };
+        bool ok = true, unloaded = true, u = false;
+        for (int k = 0; k < 5; ++k) {                               // warm-up: first-use memory of the loader and libc++
+            ok = ok && cycle(u);
+            unloaded = unloaded && u;
+        }
+        constexpr int kCycles = 100;
+        const long live0 = g_live.load();
+        const double heap0 = heap();
+        for (int k = 0; k < kCycles; ++k) {
+            ok = ok && cycle(u);
+            unloaded = unloaded && u;
+        }
+        const long left = g_live.load() - live0;
+        check(ok && unloaded && left == 0,
+              "the shared cache's registry goes with the plugin image: a module with the engine loaded, run on the 6AS6 "
+              "path and unloaded 100 times leaves no allocation",
+              fmt("%.0f allocations left, unloaded every time %.0f; heap in use %+.0f B per cycle (information)",
+                  double(left), double(unloaded), (heap() - heap0) / kCycles));
+    }
+
     std::printf("%s (%d failed)\n", g_fail ? "FAIL" : "PASS", g_fail);
     return g_fail ? 1 : 0;
 }
