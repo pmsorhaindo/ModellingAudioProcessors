@@ -86,11 +86,12 @@ public:
     static constexpr int kChunk = 256;          // internal block: the scratch buffers live in the object
     static constexpr int kRing = 512;           // dry / wet delay rings, >= kChunk + the reported latency (130 at 44.1 kHz)
     static constexpr int kMaxChannels = 2;
-    // Sleep on silence (top of this file). Stage volts: 1e-8 V is 1.6e-10 FS (-196 dBFS) at Output 1. A band, not a
-    // distance from 0: a settled stage may keep a constant offset (up to 3.5e-6 V on the 12AX7 path after a Bias move)
-    // and dithers around it in its last bits (1e-10 V). The time covers what a stage may still have in
-    // progress after its last target: two queued 6AS6 mode switches (55 ms), a 20 ms bias ramp, the FIR history (< 3 ms
-    // at 44.1 kHz), and an output that turns around slowly.
+    // Sleep on silence (top of this file). Stage volts: at Output 1, 1e-8 V is 1.0e-9 FS (-180 dBFS) on the 6AS6 path and
+    // 1.6e-10 FS (-196 dBFS) on the 12AX7 path (full_scale_per_volt()). A band, not a distance from 0: a settled stage
+    // may keep a constant offset (up to 3.5e-6 V on the 12AX7 path after a Bias move) and dithers around it in its last
+    // bits (1e-10 V). The time covers what a stage may still have in progress after its last target: two queued 6AS6
+    // mode switches (55 ms), a 20 ms bias ramp, the FIR history (< 3 ms at 44.1 kHz), and an output that turns around
+    // slowly.
     static constexpr double kSleepVolts = 1e-8, kSleepSeconds = 0.1;
 
     // What a slot is built for. On the 12AX7 path mode6 and bias6 are not used (0); on the 6AS6 path bias6 is
