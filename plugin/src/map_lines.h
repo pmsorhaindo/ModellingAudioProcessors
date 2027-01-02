@@ -26,7 +26,8 @@ namespace mapvs {
 
 class LineCache {
 public:
-    static constexpr int kRates = 8;        // 44.1 / 48 / 88.2 / 96 / 176.4 / 192 kHz at 8x and 16x: 8 internal rates
+    // The three tiers at 44.1 to 192 kHz run at 6 internal rates (352.8 / 384 / 705.6 / 768 / 1411.2 / 1536 kHz, #113)
+    static constexpr int kRates = 8;
     static constexpr int kRks = 64;         // a 6AS6 bias is continuous: the last 64 (mode, bias) built
 
     static std::shared_ptr<LineCache> shared();    // the process's one (this image's: an AU and a VST 3 have their own)

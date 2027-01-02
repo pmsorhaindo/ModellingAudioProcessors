@@ -52,7 +52,7 @@ def response(stage, frequencies, order):
 def compare(job):
     lib, name, fs, (mode, bias) = job
     order, os = config(name)
-    stage = Stage(fs, quality=(os, None), mode=mode, bias=bias)
+    stage = Stage(fs, quality=(os, None), mode=mode, bias=bias, experimental=True)   # T 0.5 mA: experimental since #113
     reference = Path(v.ref_file("dualg", bias, mode))
     ref = json.loads(reference.read_text())
     op = v.op_record(stage)

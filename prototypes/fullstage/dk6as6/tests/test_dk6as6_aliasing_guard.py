@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 from dk import aliasing_guard as G
 from dk.aliasing import MARGIN_DB, CI_WINDOW_S, tone_bin
 from dk6as6 import aliasing_guard as AG, aliasing_quality as Q
-from dk6as6.stage import supported
+from dk6as6.stage import supported_record
 
 GRID = json.load(open(AG.GRID_JSON))          # the k140 full grid at the guard's keys (cpp/aliasing_6as6.py guardgrid)
 
@@ -66,7 +66,9 @@ def test_every_limit_is_the_full_sweeps_worst_plus_margin(fs):
     """Each key's limit is derive()'s: the worst over its k140 grid and its CI tones' CI-window readings, + 3 dB."""
     assert AG.CI[fs]
     for (m, b, s, d), (lim, tones) in AG.CI[fs].items():
-        assert supported(m, b) and s in AG.QUALITY
+        # inside the envelope the keys were chosen on (pre-#113: T to 0.5 mA, stage.SUPPORTED_MA_RECORDS); since #113
+        # T above 0.35 mA runs only as experimental, and its keys stay as a ratchet on the model (aliasing_guard.py)
+        assert supported_record(m, b) and s in AG.QUALITY
         rs = full_sweep(fs, m, b, s, d)
         assert rs, (fs, m, b, s, d)
         ci = [(r["tone"], r["total_dbc"]) for r in GRID["ci_window"]
@@ -154,3 +156,89 @@ def test_values_by_key_uses_the_6as6_keys():
                                                                                          "f_hz": 19040.0}}}}
     with pytest.raises(ValueError):
         AG.values_by_key([r, r])
+
+
+def _measure_baseline(offsets, seen):
+    """A stand-in for AG.measure: every tone reads its committed baseline plus offsets[key] dB."""
+    def measure(fs, mode, bias, setting, drive, tone):
+        k = AG.key(mode, bias, setting, drive)
+        seen.append(k)
+        b = G.load_baseline(AG.baseline_path(fs))["values"][k]["tones"][str(tone)]
+        return dict(mode=mode, bias_ma=bias, setting=setting, drive=drive, tone=tone, f_hz=b["f_hz"],
+                    total_dbc=b["total_dbc"] + offsets.get(k, 0.0))
+    return measure
+
+
+def test_only_checks_the_matching_keys_and_still_fails_a_regression(monkeypatch, capsys):
+    """--only measures the matching keys alone, passes on their baselines and fails when one of them reads worse."""
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    bad, seen = AG.key("T", 0.5, "standard", 8.0), []
+    monkeypatch.setattr(AG, "measure", _measure_baseline({bad: G.TOLERANCE_DB + 0.1}, seen))
+    assert AG.main(["--workers", "1", "--only", "P1/0.6mA/standard"]) == 0
+    assert set(seen) == {AG.key("P1", 0.6, "standard", d) for d in (2.0, 8.0)}
+    assert AG.main(["--workers", "1", "--only", bad]) == 1
+    assert AG.main(["--workers", "1"]) == 1                                # the whole guard sees it too
+    capsys.readouterr()
+
+
+@pytest.mark.parametrize("args", [["--only", "no such key"], ["--only", "T", "--update-baseline", "--reason", "x"]])
+def test_only_rejects_unknown_keys_and_baseline_updates(monkeypatch, capsys, args):
+    monkeypatch.setattr(AG, "measure", lambda *a: pytest.fail("must reject before DSP"))
+    with pytest.raises(SystemExit) as e:
+        AG.main(["--workers", "1", *args])
+    err = capsys.readouterr().err
+    assert e.value.code == 2 and "--only" in err
+    if "--update-baseline" not in args:                                   # an unknown key lists the valid ones
+        assert all(k in err for k in AG.limits_by_key(48000))
+
+
+@pytest.mark.parametrize("fs", AG.RATES)
+@pytest.mark.parametrize("via", ["json", "summary", "symlink"])
+def test_a_report_cannot_be_written_over_a_baseline(monkeypatch, capsys, tmp_path, fs, via):
+    """--json or $GITHUB_STEP_SUMMARY naming a baseline (either rate's, or --baseline's) is rejected before any DSP."""
+    monkeypatch.setattr(AG, "measure", lambda *a: pytest.fail("must reject before DSP"))
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    target = AG.baseline_path(fs)
+    with open(target, "rb") as f:
+        before = f.read()
+    args = ["--workers", "1", "--only", "T/0.5mA/4x"]
+    if via == "json":
+        args += ["--json", os.path.relpath(target)]
+    elif via == "summary":
+        monkeypatch.setenv("GITHUB_STEP_SUMMARY", target)
+    else:
+        link = tmp_path / "report.json"
+        link.symlink_to(target)
+        args += ["--json", str(link)]
+    with pytest.raises(SystemExit) as e:
+        AG.main(args)
+    assert e.value.code == 2 and "baseline" in capsys.readouterr().err
+    with open(target, "rb") as f:
+        assert f.read() == before
+
+
+def test_a_custom_baseline_is_protected_too(monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(AG, "measure", lambda *a: pytest.fail("must reject before DSP"))
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    custom = tmp_path / "mine.json"
+    custom.write_bytes(open(AG.baseline_path(48000), "rb").read())
+    with pytest.raises(SystemExit) as e:
+        AG.main(["--workers", "1", "--baseline", str(custom), "--json", str(custom)])
+    assert e.value.code == 2 and "baseline" in capsys.readouterr().err
+
+
+def test_a_partial_json_report_names_its_scope(monkeypatch, capsys, tmp_path):
+    """A partial report says what it checked: `only` is the selector and `checked_keys` the keys measured."""
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    seen = []
+    monkeypatch.setattr(AG, "measure", _measure_baseline({}, seen))
+    out = tmp_path / "partial.json"
+    assert AG.main(["--workers", "1", "--only", "P1/0.6mA/standard", "--json", str(out)]) == 0
+    r = json.load(open(out))
+    want = [AG.key("P1", 0.6, "standard", d) for d in (2.0, 8.0)]
+    assert r["passed"] and r["only"] == "P1/0.6mA/standard" and r["checked_keys"] == want
+    assert sorted(r["measured"]) == sorted(want) and {row["key"] for row in r["rows"]} == set(want)
+    assert AG.main(["--workers", "1", "--json", str(out)]) == 0
+    r = json.load(open(out))
+    assert r["only"] is None and r["checked_keys"] == list(AG.limits_by_key(48000))
+    capsys.readouterr()
