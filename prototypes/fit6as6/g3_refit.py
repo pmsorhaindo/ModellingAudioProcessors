@@ -20,7 +20,7 @@ Ec3 < 0 joined to the fit, log residual with G0 = 10 umho as heldout.py), 'p2_wi
 P2: Ec1 <= -3 V, plus p.8 bottom Ib at Eb 100-220 V), 'cathode_free' (also MU, EX, KG1, KP, FMAX free).
 Metrics (stated in every record): RMS of the log residual, median |relative error|, mean relative error (bias); on
 the region, its parts, P2's window and the held-out curves, for #51, #55, the refit and each variant.
-Run: python g3_refit.py  (from prototypes/fit6as6; ~10 s) -> results/g3_refit.json. Reads results/fit_results.json.
+Run: python g3_refit.py  (from prototypes/fit6as6; ~3 s) -> results/g3_refit.json. Reads results/fit_results.json.
 """
 import csv
 import json
@@ -83,19 +83,33 @@ def _a(rows, *keys):
     return [np.array([r[k] for r in rows]) for k in keys]
 
 
+def current_model(rows):
+    """current(rows, .) with the arrays built once, for the residual."""
+    pts = M.Points(*_a(rows, "Ec1_V", "Ec2_V", "Ec3_V", "Eb_V"))
+    ib = np.array([r["quantity"] == "Ib" for r in rows])
+    return lambda p: np.where(ib, *pts.ip_ig2(p))
+
+
 def current(rows, p):
     """Model current (A): Ib rows -> plate, Ic2 rows -> screen (fit.predict)."""
+    return current_model(rows)(p)
+
+
+def gm_model(rows):
+    """gm(rows, .) with the arrays built once, for the residual."""
     g1, g2, g3, va = _a(rows, "Ec1_V", "Ec2_V", "Ec3_V", "Eb_V")
-    ip, ig2 = M.dual_ip_ig2(g1, g2, g3, va, p)
-    return np.where([r["quantity"] == "Ib" for r in rows], ip, ig2)
+    pts = [M.Points(g1 + d1, g2, g3 + d3, va) for d1, d3 in ((H, 0), (-H, 0), (0, H), (0, -H))]
+    is1 = np.array([r["quantity"] == "gm1" for r in rows])
+
+    def model(p):
+        a, b, c, d = (q.ip_ig2(p)[0] for q in pts)
+        return np.where(is1, a - b, c - d) / (2 * H) * 1e6
+    return model
 
 
 def gm(rows, p):
     """Model gm (umho): gm1 = dIb/dEc1, gm3 = dIb/dEc3 by central differences (heldout.model_gm)."""
-    g1, g2, g3, va = _a(rows, "Ec1_V", "Ec2_V", "Ec3_V", "Eb_V")
-    d1 = M.dual_ip(g1 + H, g2, g3, va, p) - M.dual_ip(g1 - H, g2, g3, va, p)
-    d3 = M.dual_ip(g1, g2, g3 + H, va, p) - M.dual_ip(g1, g2, g3 - H, va, p)
-    return np.where([r["quantity"] == "gm1" for r in rows], d1, d3) / (2 * H) * 1e6
+    return gm_model(rows)(p)
 
 
 def stats(m, d, floor):
@@ -122,12 +136,13 @@ def residual(rows, free, per_curve, with_gm):
     n = Counter((r["graph"], r["curve"]) for r in rows)
     w = np.sqrt([len(rows) / len(n) / n[(r["graph"], r["curve"])] for r in rows]) if per_curve else 1.0
     d = _a(GM_REGION, "gm_umho")[0]
+    current_at, gm_at = current_model(rows), gm_model(GM_REGION)
 
     def res(x):
         p = dict(P55, **dict(zip(free, x)))
-        r = w * np.log((np.maximum(current(rows, p), 0) + I0) / (i + I0))
+        r = w * np.log((np.maximum(current_at(p), 0) + I0) / (i + I0))
         if with_gm:
-            r = np.concatenate([r, np.log((np.maximum(gm(GM_REGION, p), 0) + G0) / (d + G0))])
+            r = np.concatenate([r, np.log((np.maximum(gm_at(p), 0) + G0) / (d + G0))])
         return r
     return res
 

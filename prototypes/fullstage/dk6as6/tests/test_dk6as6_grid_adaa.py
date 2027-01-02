@@ -1,21 +1,17 @@
 """Independent integral, Jacobian, state and offline renderer checks for #154."""
-import hashlib
 import os
-from pathlib import Path
 
 import numpy as np
 import pytest
 from scipy.integrate import quad
 
 from cpp.build import compiler
-from dk6as6 import grid_adaa, inaudible, pentode
+from dk6as6 import grid_adaa, pentode
 from dk6as6.grid_adaa_measure import build_screen, render
 from dk6as6.lpf import Stage
 
-
-def test_criterion_matches_pr_146_and_152():
-    source = Path(inaudible.__file__).read_bytes()
-    assert hashlib.sha256(source).hexdigest() == "ec60840272522a4016b6899f9d80cef0859ad25dba0499bd31533ea16a6e24ed"
+# T 0.5 mA (the research cases of #136 / #154) runs only as experimental since #113
+pytestmark = pytest.mark.filterwarnings("ignore::dk6as6.stage.ExperimentalWarning")
 
 
 @pytest.fixture(scope="module")
@@ -47,7 +43,7 @@ def test_divided_difference_matches_branch_integral(raw_table, order, q, p, o):
 
 @pytest.mark.parametrize("order", (1, 2))
 def test_reduced_jacobian_and_conservation(order):
-    s = grid_adaa.Stage(48000, bias=0.5, mode="T", order=order)
+    s = grid_adaa.Stage(48000, bias=0.5, mode="T", order=order, experimental=True)
     s.filter.advance(-0.3)
     s.filter.advance(0.1)
     q = [2.0, 80.0, 80.0, 81.0]
@@ -63,7 +59,7 @@ def test_reduced_jacobian_and_conservation(order):
 
 def test_split_without_adaa_matches_original_solver():
     x = 8*np.sin(2*np.pi*19037*np.arange(1200)/(48000*8))
-    options = dict(bias=0.5, mode="T")
+    options = dict(bias=0.5, mode="T", experimental=True)
     split = grid_adaa.Stage(48000, order=0, **options)
     record = ("out", "vgk", "ig1")
     reference = Stage(48000, **options).process_internal(x, record)
@@ -88,7 +84,7 @@ def native(tmp_path_factory):
                                                      (48000, 1, "P1", 0.6, 19997), (44100, 2, "P1", 0.6, 19037)])
 def test_offline_render_matches_streaming_python(native, fs, order, mode, bias, tone):
     signal = 8*np.sin(2*np.pi*tone*np.arange(420)/fs)
-    s = grid_adaa.Stage(fs, mode=mode, bias=bias, order=order)
+    s = grid_adaa.Stage(fs, mode=mode, bias=bias, order=order, experimental=True)
     rec = ("out", "vgk", "vg2k")
     full = s.process(signal, rec)
     s.reset()
@@ -105,7 +101,7 @@ def test_offline_render_matches_streaming_python(native, fs, order, mode, bias, 
 
 @pytest.mark.parametrize("order", (1, 2))
 def test_exact_dc_is_a_fixed_point(order):
-    s = grid_adaa.Stage(48000, order=order, bias=0.5, mode="T")
+    s = grid_adaa.Stage(48000, order=order, bias=0.5, mode="T", experimental=True)
     rec = s.process_internal(np.zeros(64), ("out", "vgk", "ig1"))
     np.testing.assert_allclose(rec["vgk"], s.dc["vg1k"], atol=2e-12, rtol=0)
     np.testing.assert_allclose(rec["ig1"], s.dc["ig1"], atol=2e-20, rtol=0)

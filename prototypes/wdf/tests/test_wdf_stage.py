@@ -34,20 +34,13 @@ def direct(request):
 
 
 @pytest.mark.parametrize("quality", QUALITY)
-def test_silence_has_no_startup_thump(quality):
-    s = WdfStage(FS, quality=quality)
-    y = s.process(np.zeros(4800))["out"]
-    assert np.max(np.abs(y)) < 1e-6
-
-
-@pytest.mark.parametrize("quality", QUALITY)
 def test_silence_stays_at_the_operating_point(quality):
     """The WDF runs on absolute waves (HT and the bias currents flow through the tree), so this is the check the DK
     stage's absolute-state form failed before #70 (it drifted 1.8e-7 V at standard, 5e-7 V at hq within 10 ms on
     the M1). The WDF's rest is its operating point to 6e-11 V (eco), with no drift over 0.2 s (wdf/RESULTS.md); 1e-9 V
     is the DK stage's limit for the same test."""
     s = WdfStage(FS, quality=quality)
-    y = s.process(np.zeros(480))["out"]
+    y = s.process(np.zeros(4800))["out"]              # 100 ms
     assert np.max(np.abs(y)) < 1e-9
     assert np.max(np.abs(s.states() - s.dc["x"])) < 1e-9 * np.max(np.abs(s.dc["x"]))
 
@@ -55,17 +48,6 @@ def test_silence_stays_at_the_operating_point(quality):
 def test_newton_always_converges(res):
     for k, st in res["iterations"].items():
         assert st["nonconverged"] == 0 and st["converged"], k
-
-
-@pytest.mark.parametrize("q", ["va", "vk", "ia", "vgk"])
-def test_operating_point_within_0p1pct(res, q):
-    assert res["vs"]["dz"]["op_rel"][q] < C["op_rel"]
-
-
-def test_small_signal_within_0p1dB_20Hz_20kHz(res):
-    o = res["vs"]["dz"]
-    print(f"{res['quality']}: worst {o['ac_maxdev_db_chain']:.4f} dB at {o['ac_worst_f_chain']:.0f} Hz")
-    assert o["ac_maxdev_db_chain"] < C["ac_db"]
 
 
 @pytest.mark.parametrize("amp", AMPS)

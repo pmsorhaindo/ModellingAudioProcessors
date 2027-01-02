@@ -108,7 +108,7 @@ def test_bound_currents_match_the_reference_and_its_jacobian(shape):
 
 def test_bounds_have_no_supported_envelope():
     """A bound is experimental only, in every mode; the nominal envelope is unchanged."""
-    assert stg.envelope() == stg.envelope(1.0, "RSD-1") == stg.SUPPORTED_MA == {"P1": (0.1, 0.6), "T": (0.1, 0.5)}
+    assert stg.envelope() == stg.envelope(1.0, "RSD-1") == stg.SUPPORTED_MA == {"P1": (0.1, 0.6), "T": (0.1, 0.35)}
     assert stg.envelope(0.0, "EHX-1") == stg.SUPPORTED_MA_NO_GRID      # no grid current: the shape is moot
     for s in P.GRID_BOUNDS:
         assert stg.envelope(1.0, s) == {}
@@ -134,17 +134,13 @@ def _onset(shape=None, bias=0.5, f0=18037.0, quality="standard"):
 
 
 def test_nominal_stage_is_bit_identical_to_main():
-    """The default grid shape and an explicit grid_shape="RSD-1" give the same samples bit for bit, and both reproduce
-    the committed records: T 0.5 mA's 8 V 18037 Hz onset (grid.json, #112, with the shipped FIR it was made with,
-    grid.FIR) and T 0.5 mA's burst trajectory and Rk (results_grid_T.json, standard, #134's k140 default). The
-    records were made on macOS arm64, where they reproduce exactly; other platforms' numpy (CI's Linux) differ in
-    the last ulps, so the onset is compared to 1e-12 relative (Ip + Ig2, = Ik - Ig1, a difference, to 1e-14 A, ~1e-11
-    of the cathode current); the 120 ms burst, where those ulps pass through ~46k Newton solves (TOL_V 1e-6 V), to
-    1e-8 V (Linux: 1.2e-10 V); Rk, solved to 1e-13 in log10 (~2e-13 relative), to 1e-11."""
+    """The default grid shape reproduces the committed records: T 0.5 mA's 8 V 18037 Hz onset (grid.json, #112, with the
+    shipped FIR it was made with, grid.FIR) and T 0.5 mA's burst trajectory and Rk (results_grid_T.json, standard,
+    #134's k140 default). The records were made on macOS arm64, where they reproduce exactly; other platforms' numpy
+    (CI's Linux) differ in the last ulps, so the onset is compared to 1e-12 relative (Ip + Ig2, = Ik - Ig1, a
+    difference, to 1e-14 A, ~1e-11 of the cathode current); the 120 ms burst, where those ulps pass through ~46k Newton
+    solves (TOL_V 1e-6 V), to 1e-8 V (Linux: 1.2e-10 V); Rk, solved to 1e-13 in log10 (~2e-13 relative), to 1e-11."""
     a, ra = _onset()
-    b, rb = _onset("RSD-1")
-    assert a.rk == b.rk and all(np.array_equal(ra[k], rb[k]) for k in ra if k != "_internal")
-    assert all(np.array_equal(ra["_internal"][k], rb["_internal"][k]) for k in ra["_internal"])
     i = ra["_internal"]
     row = next(r for r in json.load(open(GR.JSON))["envelope"]["onsets"]
                if (r["mode"], r["bias_ma"], r["f_hz"], r["quality"]) == ("T", 0.5, 18037.0, "standard"))
@@ -175,9 +171,8 @@ def test_aliasing_record_names_a_bound_only():
     kw = dict(bias=0.5, mode="T", window=0.01, settle=0.0)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        nom, expl, bnd = (A6.measure(8.0, 19037, **kw), A6.measure(8.0, 19037, grid_shape="RSD-1", **kw),
-                          A6.measure(8.0, 19037, grid_shape="EHX-1", **kw))
-    assert "grid_shape" not in nom and nom == expl and bnd["grid_shape"] == "EHX-1"
+        nom, bnd = A6.measure(8.0, 19037, **kw), A6.measure(8.0, 19037, grid_shape="EHX-1", **kw)
+    assert "grid_shape" not in nom and bnd["grid_shape"] == "EHX-1"
 
 
 # --- ngspice side -------------------------------------------------------------------------------------------------

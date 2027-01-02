@@ -6,12 +6,11 @@ import os
 import sys
 import numpy as np
 import pytest
-from scipy.optimize import least_squares
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 import model6as6 as M  # noqa: E402
-import ik_g3 as S  # noqa: E402  (imports fit.py, which reruns its fits; the #53 refits are not rerun here)
+import ik_g3 as S  # noqa: E402  (imports fit.py, which reruns its fits)
 import heldout as H  # noqa: E402
 from test_fit6as6 import _spice_eval  # noqa: E402
 
@@ -54,16 +53,74 @@ def test_extension_is_bounded_and_finite():
 
 
 @pytest.mark.parametrize("key", ["refit_53", "diagnostic_p11_ic2_in_fit"])
-def test_study_refit_reproduces_from_its_best_start(key):
-    """One least_squares run from the committed best start gives the committed optimum (the full study, 19 starts
-    per fit, is `python ik_g3.py`, about 45 s)."""
+def test_study_refit_reproduces(key):
+    """refit() itself, all 19 starts through one residual (the diagnostic with the p.11 screen rows), gives the
+    committed result: optimum, best start, the cost from every start and the restart counts. Start 7 of refit_53
+    stops far from the minimum [cost 3.6e4], where the platforms differ by 6e-6 (relative).
+    Issue #221: a start recorded as stopping away from the minimum [7 and 13 of both fits] lies on the edge of the
+    minimum's basin. Whether it stalls or reaches the minimum depends on the last bit of numpy's exp/log, which
+    differs between CPUs: the record was made with the AVX-512 code paths, and on a CI runner without them the
+    diagnostic's start 7 reaches the minimum [27.34, not 3.6e4]. A 1e-15 relative change of the start moves each of
+    the four the same way, and never moves a start recorded at the minimum. So such a start may reach the minimum
+    instead, and the restart counts must then grow by exactly the starts that did; every other cost holds to 1e-5."""
     names = [n for n in ("KR", "XA") if n in R[key]["params"]]
-    dn, lo, hi = S.space(names)
     extra = (S.P11_IC2,) if key.startswith("diagnostic") else ()
-    sol = least_squares(S.resid, R[key]["best_start"], bounds=(lo, hi), x_scale="jac", max_nfev=40000, args=(dn, extra))
-    assert sol.cost == pytest.approx(R[key]["cost"], rel=1e-6)
-    for n, v in zip(dn, sol.x):
-        assert v == pytest.approx(R[key]["params"][n], rel=1e-4, abs=1e-6), n
+    got, rep = S.refit(names, extra_rows=extra, n_random=S.N_RANDOM), R[key]
+    assert got["cost"] == pytest.approx(rep["cost"], rel=1e-9)
+    for n, v in rep["params"].items():
+        assert got["params"][n] == pytest.approx(v, rel=1e-4, abs=1e-6), n
+    assert got["best_start"] == pytest.approx(rep["best_start"], rel=1e-12)
+    assert got["params_at_bound"] == rep["params_at_bound"]
+    check_restarts(got["restarts"], rep["restarts"], rep["cost"])
+
+
+def check_restarts(g, r, cost):
+    """The refit's restarts g against the record r (best cost `cost`); see test_study_refit_reproduces."""
+    def at_min(c):
+        return abs(c - cost) <= S.SAME * cost
+    assert len(g["lowest_cost_by_start"]) == len(r["lowest_cost_by_start"]) == r["seeded"] + r["random"]
+    reached = [i for i, (a, b) in enumerate(zip(g["lowest_cost_by_start"], r["lowest_cost_by_start"]))
+               if at_min(a) and not at_min(b)]
+    for i, (a, b) in enumerate(zip(g["lowest_cost_by_start"], r["lowest_cost_by_start"])):
+        if i not in reached:
+            assert a == pytest.approx(b, rel=1e-5), i
+    seeded = sum(i < r["seeded"] for i in reached)
+    assert {k: v for k, v in g.items() if k != "lowest_cost_by_start"} == dict(
+        {k: v for k, v in r.items() if k != "lowest_cost_by_start"},
+        seeded_same_minimum=r["seeded_same_minimum"] + seeded,
+        random_same_minimum=r["random_same_minimum"] + len(reached) - seeded)
+
+
+def test_restart_check_takes_only_a_stall_that_reaches_the_minimum():
+    """check_restarts passes the record itself and the diagnostic's restarts from a CI runner without AVX-512
+    (start 7 at 27.34066455317561, 11 of 12 random starts at the minimum; #221), and nothing else nearby: a stall
+    without the count, a start recorded at the minimum that stalls, a stall that stops somewhere else, or a cost list
+    of the wrong length (empty, one short, one long, one long ending in NaN)."""
+    rep = R["diagnostic_p11_ic2_in_fit"]
+    r, cost = rep["restarts"], rep["cost"]
+
+    def restarts(costs, **counts):
+        return dict(r, lowest_cost_by_start=costs, **counts)
+    c = list(r["lowest_cost_by_start"])
+    check_restarts(r, r, cost)
+    check_restarts(restarts(c[:7] + [27.34066455317561] + c[8:], random_same_minimum=11), r, cost)
+    for bad in (restarts(c[:7] + [27.34066455317561] + c[8:]),
+                restarts([35592.6] + c[1:], seeded_same_minimum=6),
+                restarts(c[:7] + [850.3793693038482] + c[8:]),
+                restarts([]), restarts(c[:-1]), restarts(c + [c[-1]]), restarts(c + [float("nan")])):
+        with pytest.raises(AssertionError):
+            check_restarts(bad, r, cost)
+
+
+def test_kr_profile_reproduces():
+    """kr_profile() rerun from the committed refit_53 optimum gives the committed profile at every KR. The absolute
+    tolerance is for split_mean_rel, a signed mean that nearly cancels [8e-4 at KR = 0.8] while the refitted
+    parameters drift by ~1e-8 between runs; a profile that ignored KR would move the cost by ~4 %."""
+    got = S.kr_profile(R["refit_53"]["params"])
+    assert [g["KR"] for g in got] == [r["KR"] for r in R["kr_profile"]]
+    for g, r in zip(got, R["kr_profile"]):
+        for k, v in r.items():
+            assert g[k] == pytest.approx(v, rel=1e-6, abs=1e-7), (r["KR"], k)
 
 
 @pytest.mark.parametrize("key", ("before_refit_51",) + KEYS)

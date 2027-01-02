@@ -1,9 +1,17 @@
 /* map_engine.cpp -- see map_engine.h for the thread rules. */
 #include "map_engine.h"
 
+#include <algorithm>
 #include <cfloat>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
+#include <cstring>
+#include <exception>
+#include <mutex>
+#include <new>
+#include <thread>
+#include <vector>
 
 namespace mapvs {
 
@@ -11,8 +19,9 @@ namespace {
 constexpr double kRampSeconds = 0.020, kBypassSeconds = 0.010, kSwitchSeconds = 0.005;
 constexpr auto kWorkerPeriod = std::chrono::milliseconds(5);
 int seconds_to_samples(double s, double fs) { return int(std::lround(s * fs)); }
-// A build status that is not one of the cores' (a latency the dry ring cannot hold); never 0.
-constexpr int kStatusLatencyTooLong = 100;
+constexpr double kMeterSeconds = 1.0 / 30.0;   // meter window (#105): the editor's ~30 Hz refresh
+// Build statuses that are not one of the cores' (a latency the dry ring cannot hold; no memory for bias lines); never 0.
+constexpr int kStatusLatencyTooLong = 100, kStatusNoMemory = 101;
 }  // namespace
 
 // The plugin's 6AS6 ranges are the core's (map_params.h restates them so the wrappers need not include the core).
@@ -28,6 +37,33 @@ static_assert(std::atomic<double>::is_always_lock_free && std::atomic<int>::is_a
               std::atomic<bool>::is_always_lock_free && std::atomic<std::uint8_t>::is_always_lock_free,
               "the audio thread's atomics are lock-free");
 
+namespace {
+// Set by the registry's destructor (LineCache::shared()). At namespace scope and constant-initialized, with no
+// destructor: it can be read during static destruction, after the registry is gone, without passing through the
+// definition of a destroyed block-scope static ([basic.start.term]: undefined; PR #203 review, round 1).
+bool g_line_registry_gone = false;
+}  // namespace
+
+std::shared_ptr<LineCache> LineCache::shared() {
+    // This image's registry, destroyed with the image's other statics (exit, or a host that unloads the plugin: PR
+    // #203 review), so nothing of it is left behind. Only Engine's constructor calls this, and an Engine's cache does
+    // not need the registry to live on. An Engine built after the registry is gone (from another static's destructor
+    // at exit or unload) gets a cache of its own: the check comes before the registry's definition, so control never
+    // reaches that definition once the registry is destroyed (engine_test 12).
+    if (g_line_registry_gone) return std::shared_ptr<LineCache>(new LineCache);
+    struct Registry {
+        std::mutex mu;
+        std::weak_ptr<LineCache> cache;                 // the engines own it
+        ~Registry() { g_line_registry_gone = true; }
+    };
+    static Registry registry;
+    std::lock_guard<std::mutex> lk(registry.mu);
+    std::shared_ptr<LineCache> c = registry.cache.lock();
+    // not make_shared: an expired weak_ptr would keep the cache's storage (about 1.7 kB), this keeps a control block
+    if (!c) registry.cache = c = std::shared_ptr<LineCache>(new LineCache);
+    return c;
+}
+
 dkcore::Quality Engine::core_quality(int q) {
     switch (clamp_quality(q)) {
     case kEco: return dkcore::ECO;
@@ -36,12 +72,17 @@ dkcore::Quality Engine::core_quality(int q) {
     }
 }
 
-dkcore::Quality Engine::core_quality_6as6(int q) { return quality_6as6(q) == kHQ ? dk6as6::HQ : dk6as6::STANDARD; }
+// The plugin's Quality order is the core's tier order (Eco, Standard, HQ).
+static_assert(int(dk6as6::Tier::eco) == kEco && int(dk6as6::Tier::standard) == kStandard &&
+              int(dk6as6::Tier::hq) == kHQ && dk6as6::N_TIERS == kNumQualities, "Quality order is dk6as6::Tier's");
+dkcore::Quality Engine::core_quality_6as6(int q, double sample_rate) {
+    return dk6as6::tier_quality(dk6as6::Tier(clamp_quality(q)), sample_rate);
+}
 
 int Engine::latency_for(int valve, int q, double sample_rate) {
     if (clamp_index(valve, kNumValves) == k12AX7)
         return dkcore::fir_geometry(core_quality(q).os, sample_rate).latency_samples;
-    return dkcore::fir_geometry(core_quality_6as6(q).os, sample_rate, dk6as6::DEFAULT_FIR).latency_samples;
+    return dkcore::fir_geometry(core_quality_6as6(q, sample_rate).os, sample_rate, dk6as6::DEFAULT_FIR).latency_samples;
 }
 
 int Engine::reported_latency_for(double sample_rate) {
@@ -58,6 +99,7 @@ dk6as6::Settings Engine::settings_6as6(const Config& c, int filter6) {
     dk6as6::Settings s;                                 // grid current on (the default hardness), k140, Newton defaults
     s.mode = dk6as6::Mode(clamp_index(c.mode6, kNumModes6));
     s.bias_ma = bias6_effective(c.mode6, c.bias6);
+    s.math = dk6as6::LawMath::fast;                    // live selection sent before the first sample
     s.lpf = dk6as6::Lpf(clamp_index(filter6, kNumFilters6));
     s.experimental = s.mode == dk6as6::Mode::P2;        // P2 is never supported: built only as experimental
     return s;
@@ -71,7 +113,6 @@ Engine::Config Engine::target_config() const {
         c.mode6 = 0;
         c.bias6 = 0.0;
     } else {
-        c.quality = quality_6as6(c.quality);
         c.mode6 = mode6_t_.load(std::memory_order_relaxed);
         c.bias6 = bias6_effective(c.mode6, bias6_t_.load(std::memory_order_relaxed));
     }
@@ -99,26 +140,24 @@ int Engine::build(Slot& s, const Config& c, double bias12) {
         s.latency = s.tri.latency_samples();
         s.experimental = false;
     } else {
-        // The three modes' bias lines over the plugin's ranges (T to kTBiasCapMa; P2 experimental only), once for both
-        // channels; then one pack (Rk solve, matrices, DC point) at the requested mode and bias, the same as
-        // Stage::prepare() on each channel, which the LiveStages start on. Mode and bias then move on the audio thread.
+        // The three modes' bias lines, once per process and internal rate (map_lines.h); then one pack (Rk, matrices, DC
+        // point) at the requested mode and bias, the same as Stage::prepare() on each channel, which both lanes start
+        // on. Mode and bias then move on the audio thread.
         const dk6as6::Settings set = settings_6as6(c, filter6_t_.load(std::memory_order_relaxed));
-        const dkcore::Quality q = core_quality_6as6(c.quality);
-        const dk6as6::LineRange ranges[kNumModes6] = {{kBias6Range.min, kBias6Range.max, false},
-                                                      {kBias6Range.min, kTBiasCapMa, false},
-                                                      {kBias6Range.min, kBias6Range.max, true}};
-        dk6as6::Status st = dk6as6::build_lines(s.lines6, fs_ * q.os, set, ranges);
+        const dkcore::Quality q = core_quality_6as6(c.quality, fs_);
+        dk6as6::Status st;
+        try {
+            st = line_cache_->lines(s.lines6, fs_ * q.os, set);
+        } catch (const std::bad_alloc&) {               // must not leave the worker thread, or prepare() into the host
+            return kStatusNoMemory;
+        }
         if (st != dk6as6::Status::ok) return int(st);
         dk6as6::Pack p;
-        st = dk6as6::build_pack(p, fs_ * q.os, set);
+        st = line_cache_->pack(p, fs_ * q.os, set);
         if (st != dk6as6::Status::ok) return int(st);
-        for (auto& stage : s.pen) {
-            st = stage.prepare(fs_, q.os, s.lines6, p, set.lpf, set.fir, kRampSeconds);
-            if (st != dk6as6::Status::ok) return int(st);
-            stage.set_drive(1.0);
-            stage.set_output(1.0);
-        }
-        s.latency = s.pen[0].latency_samples();
+        st = s.pen.prepare(fs_, q.os, *s.lines6, p, set.lpf, set.fir, kRampSeconds);
+        if (st != dk6as6::Status::ok) return int(st);
+        s.latency = s.pen.channel(0).latency_samples();
         s.experimental = !p.supported;
     }
     if (s.latency > kRing - kChunk) return kStatusLatencyTooLong;
@@ -142,8 +181,8 @@ bool Engine::prepare(double sample_rate) {
     if (st != 0) {
         // 1. the path's default setting (e.g. a 12AX7 bias whose DC point does not solve);
         // 2. then the 12AX7 path's: the 6AS6 core refuses host rates whose internal rate its post-filter cannot run at
-        //    (below about 4 kHz at Standard; the Steinberg validator activates at 1234.5678 Hz). The host gets audio
-        //    rather than a failed activation; active_valve() and build_status() say what happened.
+        //    (internal below 2 x 15.7 kHz: host rates below about 1 kHz, where every tier is clamped to 32x). The host
+        //    gets audio rather than a failed activation; active_valve() and build_status() say what happened.
         Config d;
         d.valve = want.valve;
         d.quality = want.quality;
@@ -167,22 +206,38 @@ bool Engine::prepare(double sample_rate) {
     ramp_len_ = seconds_to_samples(kRampSeconds, fs_);
     bypass_len_ = seconds_to_samples(kBypassSeconds, fs_);
     switch_len_ = seconds_to_samples(kSwitchSeconds, fs_);
-    reset_audio_state();
+    // the sleep window: kSleepSeconds, and never less than an input sample's stay in the FIR cascade (linear phase: up
+    // to twice the reported latency, which is the largest of any stage here, plus a sample each for the input and the
+    // rounding). That is longer below about 2.6 kHz, where a shorter window cut off an impulse's response (PR #202
+    // review round 2); never 0 samples (below 5 Hz, round 1).
+    sleep_len_ = std::max(seconds_to_samples(kSleepSeconds, fs_), 2 * reported + 2);
+    m_window_ = std::max(1, seconds_to_samples(kMeterSeconds, fs_));
+    // m_published_ keeps counting across activations: window numbers are never reused (#105 review)
+    reset_audio_state(load_targets());
     reset_req_.store(false, std::memory_order_relaxed);
+    if (!start_worker()) return false;
     prepared_.store(true, std::memory_order_release);
-    start_worker();
     return true;
 }
 
 void Engine::release() {
     stop_worker();
-    prepared_.store(false, std::memory_order_relaxed);
+    const bool was = prepared_.exchange(false, std::memory_order_relaxed);
+    // Retire the last window (#105 review): readers see "stopped" rather than the last level as if live. No process()
+    // runs now (release() never overlaps it), so the seqlock still has one writer at a time.
+    Meters m;
+    if (was && read_meters(m)) {
+        m.window = ++m_published_;
+        m.running = 0;
+        for (int c = 0; c < 2; ++c) m.peak[c] = m.rms[c] = m.in_peak[c] = m.in_rms[c] = 0.0f;
+        write_meters(m);
+    }
 }
 
 std::uint64_t Engine::nonconverged_total() const {
     const Slot& s = *slot_[audio_slot_.load(std::memory_order_relaxed)];
     if (s.cfg.valve == k12AX7) return s.tri.nonconverged_total();
-    return s.pen[0].nonconverged() + s.pen[1].nonconverged();
+    return s.pen.channel(0).nonconverged() + s.pen.channel(1).nonconverged();
 }
 
 // ---- audio thread ----------------------------------------------------------------------------------------------
@@ -190,8 +245,13 @@ std::uint64_t Engine::nonconverged_total() const {
 // The audio thread runs `slot` from now on (also prepare(), with the worker stopped). Reads only the slot's plain
 // fields, which the worker wrote before its release store of pending_; stores relaxed atomics. No ack here.
 void Engine::adopt(int slot) noexcept {
+    const int old_valve = slot_[active_]->cfg.valve;
     active_ = slot;
     const Slot& s = *slot_[slot];
+    // a valve change changes the output map (map_params.h full_scale_per_volt): land the Output gain on the new path's
+    // target here, at the switch's silent point (faded out), rather than ramp it across the fade-in
+    if (s.cfg.valve != old_valve)
+        output_.snap(output_t_.load(std::memory_order_relaxed) * full_scale_per_volt(s.cfg.valve));
     pad_ = latency_samples() - s.latency;               // >= 0: reported is the max over every stage at this rate
     if (pad_ < 0) pad_ = 0;
     wet_pos_ = 0;                                       // the old stage's delayed tail does not leak into the new one
@@ -210,24 +270,28 @@ void Engine::adopt(int slot) noexcept {
 
 // the 6AS6 mode and bias the running stage is at (they move on the audio thread, #115); relaxed stores
 void Engine::publish_6as6(const Slot& s) noexcept {
-    const dk6as6::LiveStage& st = s.pen[0];
+    const dk6as6::LiveStage& st = s.pen.channel(0);
     active_mode6_.store(int(st.mode()), std::memory_order_relaxed);
     active_bias6_.store(st.bias(), std::memory_order_relaxed);
     active_experimental_.store(!st.supported(), std::memory_order_relaxed);
 }
 
-void Engine::send_6as6_targets(Slot& s) noexcept {
-    const auto f = dk6as6::Lpf(filter6_t_.load(std::memory_order_relaxed));
-    const auto m = dk6as6::Mode(mode6_t_.load(std::memory_order_relaxed));
-    const double b = bias6_t_.load(std::memory_order_relaxed);
-    for (auto& stage : s.pen) {
-        stage.set_lpf(f);
-        stage.set_mode(m);
-        stage.set_bias(b);
-    }
+Engine::StageTargets Engine::load_targets() const noexcept {
+    StageTargets t;
+    t.bias12 = bias_t_.load(std::memory_order_relaxed);
+    t.bias6 = bias6_t_.load(std::memory_order_relaxed);
+    t.mode6 = mode6_t_.load(std::memory_order_relaxed);
+    t.filter6 = filter6_t_.load(std::memory_order_relaxed);
+    t.math6 = math6_t_.load(std::memory_order_relaxed);
+    return t;
 }
 
-void Engine::reset_audio_state() noexcept {
+void Engine::send_6as6_targets(Slot& s, const StageTargets& t) noexcept {
+    s.pen.set_targets(dk6as6::Mode(t.mode6), t.bias6, dk6as6::Lpf(t.filter6),
+                      t.math6 == kExact ? dk6as6::LawMath::libm : dk6as6::LawMath::fast);
+}
+
+void Engine::reset_audio_state(const StageTargets& t) noexcept {
     Slot& s = *slot_[active_];
     if (s.cfg.valve == k12AX7) {
         s.tri.reset();
@@ -235,16 +299,17 @@ void Engine::reset_audio_state() noexcept {
         // the targets first, so the stages settle at this block's Mode, Bias and Filter rather than at the last ones
         // they were given and then switch or ramp there (PR #189 review: a VST 3 setProcessing(true) restart whose
         // first block also carries automation; on a mono -> stereo block, this reset is also the right stage's)
-        send_6as6_targets(s);
-        for (auto& stage : s.pen) stage.reset();
+        send_6as6_targets(s, t);
+        s.pen.reset();
     }
     drive_.snap(drive_t_.load(std::memory_order_relaxed) * kVoltsPerFullScale);
-    output_.snap(output_t_.load(std::memory_order_relaxed) * kFullScalePerVolt);
+    output_.snap(output_t_.load(std::memory_order_relaxed) * full_scale_per_volt(s.cfg.valve));
     const bool byp = bypass_t_.load(std::memory_order_relaxed) || host_bypass_t_.load(std::memory_order_relaxed);
     bypass_.snap(byp ? 1.0 : 0.0);
     sw_env_.snap(1.0);
     sw_ = Switch::idle;
     right6_current_ = true;
+    quiet_ = 0;
     dry_delay_ = latency_samples();
     pad_ = dry_delay_ - s.latency;
     if (pad_ < 0) pad_ = 0;
@@ -253,10 +318,17 @@ void Engine::reset_audio_state() noexcept {
         for (double& v : ch) v = 0.0;
     for (auto& ch : wet_)
         for (double& v : ch) v = 0.0;
+    for (int c = 0; c < 2; ++c) m_peak_[c] = m_in_peak_[c] = m_sumsq_[c] = m_in_sumsq_[c] = 0.0;
+    m_count_ = 0;
 }
 
 void Engine::begin_chunk() noexcept {
-    if (reset_req_.exchange(false, std::memory_order_relaxed)) reset_audio_state();
+    // the stage targets, read once: what the stage is sent below is what the sleep check sees, so a changed target
+    // keeps the stage running in the chunk that delivers it
+    const StageTargets t = load_targets();
+    if (!(t == seen_)) { seen_ = t; quiet_ = 0; }
+
+    if (reset_req_.exchange(false, std::memory_order_relaxed)) reset_audio_state(t);
 
     // slot switch (quality, valve): idle -> fade_out -> (swap at the block boundary) -> fade_in
     if (sw_ == Switch::idle) {
@@ -281,17 +353,16 @@ void Engine::begin_chunk() noexcept {
     if (s.cfg.valve == k12AX7) {
         // bias (#73): the target goes straight to the running stage, which ramps along its bias line per base sample
         // on this thread (no rebuild, no lock); read here, once per chunk, like the gain targets. The setter clamps.
-        const double b = bias_t_.load(std::memory_order_relaxed);
-        s.tri.set_bias(b);
-        applied_bias_.store(b, std::memory_order_relaxed);
+        s.tri.set_bias(t.bias12);
+        applied_bias_.store(t.bias12, std::memory_order_relaxed);
     } else {
         // #115: the 6AS6 mode, bias and post-filter targets go straight to the running stages, which move there on this
         // thread (LiveStage: a mode switch, a bias ramp, the core's 15 ms filter crossfade, #103); read here once per
         // chunk, like the gain targets. The bias is the requested one: each mode clamps it to its own range (T: the cap).
-        send_6as6_targets(s);
+        send_6as6_targets(s, t);
     }
     drive_.set(drive_t_.load(std::memory_order_relaxed) * kVoltsPerFullScale, ramp_len_);
-    output_.set(output_t_.load(std::memory_order_relaxed) * kFullScalePerVolt, ramp_len_);
+    output_.set(output_t_.load(std::memory_order_relaxed) * full_scale_per_volt(s.cfg.valve), ramp_len_);
     const bool byp = bypass_t_.load(std::memory_order_relaxed) || host_bypass_t_.load(std::memory_order_relaxed);
     bypass_.set(byp ? 1.0 : 0.0, bypass_len_);
 }
@@ -311,6 +382,28 @@ void Engine::process(const float* const* in, float* const* out, int nch, int n) 
     }
 }
 
+// Silent input, stage run: extend the band its output has stayed in, or start a new one where it left kSleepVolts.
+void Engine::track_rest(int n) noexcept {
+    const double* buf[kMaxChannels] = {bufL_, bufR_};   // mono on the 6AS6 path leaves bufR_ at the (zero) driven input
+    double lo[kMaxChannels], hi[kMaxChannels];
+    bool settled = true, held = quiet_ > 0;
+    for (int c = 0; c < kMaxChannels; ++c) {
+        lo[c] = hi[c] = buf[c][0];
+        for (int i = 1; i < n; ++i) {
+            lo[c] = std::min(lo[c], buf[c][i]);
+            hi[c] = std::max(hi[c], buf[c][i]);
+        }
+        settled = settled && hi[c] - lo[c] <= kSleepVolts;
+        held = held && std::max(hi[c], rest_hi_[c]) - std::min(lo[c], rest_lo_[c]) <= kSleepVolts;
+        held_[c] = buf[c][n - 1];
+    }
+    for (int c = 0; c < kMaxChannels; ++c) {
+        rest_lo_[c] = held ? std::min(lo[c], rest_lo_[c]) : lo[c];
+        rest_hi_[c] = held ? std::max(hi[c], rest_hi_[c]) : hi[c];
+    }
+    quiet_ = !settled ? 0 : std::min((held ? quiet_ : 0) + n, sleep_len_);
+}
+
 void Engine::process_chunk(const float* const* in, float* const* out, int nch, int off, int n) noexcept {
     begin_chunk();
     const float* inL = in[0] + off;
@@ -319,41 +412,45 @@ void Engine::process_chunk(const float* const* in, float* const* out, int nch, i
     static_assert((kRing & (kRing - 1)) == 0, "ring size is a power of two");
 
     // 1. read the whole chunk of input first (in and out may alias): dry ring and the driven stage input
+    bool silent = true;
     for (int i = 0; i < n; ++i) {
         const double xl = double(inL[i]), xr = double(inR[i]);
         const std::uint32_t w = (ring_pos_ + std::uint32_t(i)) & mask;
         ring_[0][w] = std::isfinite(xl) ? xl : 0.0;
         ring_[1][w] = std::isfinite(xr) ? xr : 0.0;
+        m_in_peak_[0] = std::max(m_in_peak_[0], std::fabs(ring_[0][w]));   // meters: the finite input
+        m_in_peak_[1] = std::max(m_in_peak_[1], std::fabs(ring_[1][w]));
+        m_in_sumsq_[0] += ring_[0][w] * ring_[0][w];
+        m_in_sumsq_[1] += ring_[1][w] * ring_[1][w];
         const double d = drive_.next();
         bufL_[i] = xl * d;                              // NaN / inf stay non-finite: the cores replace them by 0
         bufR_[i] = xr * d;
+        silent &= bufL_[i] == 0.0 && bufR_[i] == 0.0;   // false for NaN
     }
+    if (!silent || nch != last_nch_ || sw_ != Switch::idle) quiet_ = 0;
+    last_nch_ = nch;
+    const bool asleep = silent && quiet_ >= sleep_len_;   // never with input, whatever the window
+    asleep_.store(asleep, std::memory_order_relaxed);
 
-    // 2. the stage (core drive and output are 1.0); in place on the scratch buffers. The 6AS6 path has one stage per
-    // channel: mono runs the left one only, and the right one is reset at the next stereo block (#183).
+    // 2. The stage in place, at unity gain. Mono runs only the left 6AS6 channel.
+    // Asleep (map_engine.h): the stage is not run, its state is kept, and its last output is held.
     Slot& s = *slot_[active_];
-    if (s.cfg.valve == k12AX7) {
+    if (asleep) {
+        for (int i = 0; i < n; ++i) { bufL_[i] = held_[0]; bufR_[i] = held_[1]; }
+    } else if (s.cfg.valve == k12AX7) {
         s.tri.process(bufL_, bufR_, bufL_, bufR_, std::size_t(n));
     } else {
-        s.pen[0].process(bufL_, bufL_, std::size_t(n));
-        if (nch > 1) {
-            // #183: the first stereo block after mono blocks. The right stage did not run while the host sent mono
-            // blocks, so it is out of date: its state from the last stereo block and the mode and bias it had then, or,
-            // in a slot adopted since, the targets that slot was built at (PR #189 review round 2). Reset it to the
-            // current targets, and clear its lane
-            // of the pad's delay line, which held the driven input that skipped the stage: the right channel then
-            // starts as from a re-activation, without one. begin_chunk() has passed it this block's targets. Bounded,
-            // on this thread, no allocation: if the bias target moved, LiveStage::reset() first plans a ramp to it on
-            // the old mode's line (line_plan: one exact() solve), then, if the mode or bias moved, installs the target
-            // pack (install_line: a pack copy and a second exact()); the lane is kRing doubles.
-            if (!right6_current_) {
-                s.pen[1].reset();
-                for (double& v : wet_[1]) v = 0.0;
-            }
-            s.pen[1].process(bufR_, bufR_, std::size_t(n));
+        if (nch > 1 && !right6_current_) {
+            // #183: settle the right lane on this chunk's targets, even in a newly adopted slot. Its delay
+            // pad may still contain mono input. The left lane keeps its own switch and ramp throughout.
+            s.pen.reset_right();
+            for (double& v : wet_[1]) v = 0.0;
         }
+        double* right = nch > 1 ? bufR_ : nullptr;
+        s.pen.process(bufL_, right, bufL_, right, std::size_t(n));
         publish_6as6(s);
     }
+    if (!asleep && silent) track_rest(n);
     right6_current_ = nch > 1;                          // either path: a mono block leaves the 6AS6 right stage behind
     // 3. output gain, on the stage's own timeline (as before the pad existed: an Output move lines up with the same
     // stage samples), then the pad from the stage's latency up to the reported one: an exact integer delay
@@ -395,36 +492,188 @@ void Engine::process_chunk(const float* const* in, float* const* out, int nch, i
         }
     }
     ring_pos_ = (ring_pos_ + std::uint32_t(n)) & mask;
+
+    // 5. meters (#105): what the host gets, per window of kMeterSeconds
+    for (int i = 0; i < n; ++i) {
+        const double l = double(outL[i]);
+        m_peak_[0] = std::max(m_peak_[0], std::fabs(l));
+        m_sumsq_[0] += l * l;
+        if (outR) {
+            const double r = double(outR[i]);
+            m_peak_[1] = std::max(m_peak_[1], std::fabs(r));
+            m_sumsq_[1] += r * r;
+        }
+    }
+    m_count_ += n;
+    if (m_count_ >= m_window_) publish_meters(nch);
+}
+
+// Audio thread: the window just ended. Fills a Meters on the stack and writes it as 64-bit words between two sequence
+// stores (odd while writing). Relaxed atomics only: no allocation, lock or syscall.
+void Engine::publish_meters(int nch) noexcept {
+    Meters m;
+    m.window = ++m_published_;
+    m.fs = fs_;
+    m.channels = nch;
+    for (int c = 0; c < 2; ++c) {
+        m.peak[c] = float(m_peak_[c]);
+        m.rms[c] = float(std::sqrt(m_sumsq_[c] / double(m_count_)));
+        m.in_peak[c] = float(m_in_peak_[c]);
+        m.in_rms[c] = float(std::sqrt(m_in_sumsq_[c] / double(m_count_)));
+        m_peak_[c] = m_in_peak_[c] = m_sumsq_[c] = m_in_sumsq_[c] = 0.0;
+    }
+    if (nch < 2) {                                      // mono: the right meter shows the one channel
+        m.peak[1] = m.peak[0];
+        m.rms[1] = m.rms[0];
+        m.in_peak[1] = m.in_peak[0];
+        m.in_rms[1] = m.in_rms[0];
+    }
+    m_count_ = 0;
+    const Slot& s = *slot_[active_];
+    m.valve = s.cfg.valve;
+    m.quality = s.cfg.quality;
+    m.latency = latency_samples();
+    const int chans = nch < 2 ? 1 : 2;
+    if (s.cfg.valve == k12AX7) {
+        for (int c = 0; c < chans; ++c) {
+            const auto& st = s.tri.stats(c);
+            m.samples += st.samples;
+            m.iterations += st.iterations;
+            m.nonconverged += st.nonconverged;
+            m.recoveries += st.recoveries;
+            m.nonfinite_in += st.nonfinite_inputs;
+            m.nonfinite_out += st.nonfinite_outputs;
+            m.max_iterations = std::max(m.max_iterations, std::int32_t(st.max_iterations));
+        }
+    } else {
+        for (int c = 0; c < chans; ++c) {
+            const auto& st = s.pen.channel(c).voice().stats();
+            m.samples += st.samples;
+            m.iterations += st.iterations;
+            m.nonconverged += s.pen.channel(c).nonconverged();
+            m.restarted += st.restarted;
+            m.out_of_law += st.out_of_law;
+            m.recoveries += st.recoveries;
+            m.nonfinite_in += st.nonfinite_inputs;
+            m.nonfinite_out += st.nonfinite_outputs;
+            m.max_iterations = std::max(m.max_iterations, std::int32_t(st.max_iterations));
+        }
+        m.mode6 = std::int32_t(s.pen.channel(0).mode());
+        m.bias6 = s.pen.channel(0).bias();
+        m.experimental = !s.pen.channel(0).supported();
+    }
+    m.running = 1;
+    write_meters(m);
+}
+
+// The one writer of the seqlock at a time: the audio thread (publish_meters), or release() while process() cannot run.
+void Engine::write_meters(const Meters& m) noexcept {
+    std::uint64_t w[kMeterWords];
+    std::memcpy(w, &m, sizeof m);
+    const std::uint32_t seq = meter_seq_.load(std::memory_order_relaxed);
+    meter_seq_.store(seq + 1, std::memory_order_relaxed);   // odd: a write is in progress
+    std::atomic_thread_fence(std::memory_order_release);
+    for (int i = 0; i < kMeterWords; ++i) meter_words_[i].store(w[i], std::memory_order_relaxed);
+    meter_seq_.store(seq + 2, std::memory_order_release);
+}
+
+bool Engine::read_meters(Meters& out) const noexcept {
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        const std::uint32_t s1 = meter_seq_.load(std::memory_order_acquire);
+        if (s1 & 1u) continue;                          // the audio thread is writing
+        std::uint64_t w[kMeterWords];
+        for (int i = 0; i < kMeterWords; ++i) w[i] = meter_words_[i].load(std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (meter_seq_.load(std::memory_order_relaxed) != s1) continue;
+        Meters m;
+        std::memcpy(&m, w, sizeof m);
+        if (m.window == 0) return false;
+        out = m;
+        return true;
+    }
+    return false;
 }
 
 // ---- worker thread -----------------------------------------------------------------------------------------------
 
-void Engine::start_worker() {
-    {
-        std::lock_guard<std::mutex> lk(wmu_);
-        wstop_ = false;
+// One thread for all prepared engines, from the first start_worker() to the last stop_worker(). It polls the engines
+// one at a time and holds mu only between polls, so a prepare() or release() waits for the poll of its own engine
+// (stop_worker(): once it returns, no build of that engine runs), never for a whole round of other engines' builds
+// (PR #204 review). Never taken by the audio thread.
+struct Engine::Worker {
+    std::mutex mu;
+    std::condition_variable wake;                       // the thread: its generation has ended
+    std::condition_variable polled;                     // busy cleared: stop_worker() and a new thread wait on it
+    std::vector<Engine*> engines;                       // its buffer is freed when the last engine leaves
+    Engine* busy = nullptr;                             // the engine being polled (mu not held meanwhile)
+    std::thread thread;                                 // joinable while engines is not empty
+    unsigned generation = 0;                            // of the thread that may run; a new one ends the old one's loop
+
+    // Never destroyed, and not on the heap: it lives in the image's static storage and goes with it. So there is no
+    // teardown for a release() on another thread to race with at exit or unload (PR #204 review), and an unload
+    // leaves nothing behind once the last engine has left (engine_test 12). A host that exits with engines it never
+    // released leaves the thread running until the process ends, as each engine's own thread did before.
+    static Worker& get() {
+        alignas(Worker) static unsigned char storage[sizeof(Worker)];
+        static Worker* const w = new (storage) Worker;
+        return *w;
     }
-    worker_ = std::thread([this] { worker_main(); });
+    // A round polls each engine, builds included, then waits kWorkerPeriod, as each engine's own thread did before (at
+    // idle a round every 6 ms on an M1, with the system's timer coalescing: PR #204). One poll at a time in the
+    // process: a new thread waits for the poll an ended one may still be running (busy is then not null).
+    void run(unsigned mine) {
+        std::unique_lock<std::mutex> lk(mu);
+        while (generation == mine) {
+            // By index, as the list may change while a poll runs: an engine moved down by an erase waits a round.
+            for (std::size_t i = 0;; ++i) {
+                polled.wait(lk, [&] { return !busy || generation != mine; });
+                if (generation != mine || i >= engines.size()) break;
+                Engine* const e = engines[i];
+                busy = e;
+                lk.unlock();
+                e->worker_poll();
+                lk.lock();
+                busy = nullptr;
+                polled.notify_all();
+            }
+            wake.wait_for(lk, kWorkerPeriod, [&] { return generation != mine; });
+        }
+    }
+};
+
+bool Engine::start_worker() {
+    Worker& w = Worker::get();
+    std::lock_guard<std::mutex> lk(w.mu);
+    try {                                               // first what can throw, so a failure changes nothing
+        if (w.engines.size() == w.engines.capacity()) w.engines.reserve(std::max<std::size_t>(8, 2 * w.engines.size()));
+        if (w.engines.empty()) w.thread = std::thread([&w, mine = w.generation] { w.run(mine); });
+    } catch (const std::exception&) {                   // no memory, or no thread (std::system_error)
+        if (w.engines.empty()) std::vector<Engine*>().swap(w.engines);    // no release() will: nothing left on the heap
+        return false;                                                     // (PR #204 review, round 2; engine_test 12)
+    }
+    w.engines.push_back(this);
+    return true;
 }
 
 void Engine::stop_worker() {
-    if (!worker_.joinable()) return;
+    Worker& w = Worker::get();
+    std::thread last;
     {
-        std::lock_guard<std::mutex> lk(wmu_);
-        wstop_ = true;
+        std::unique_lock<std::mutex> lk(w.mu);
+        const auto it = std::find(w.engines.begin(), w.engines.end(), this);
+        if (it == w.engines.end()) return;
+        w.engines.erase(it);
+        if (w.engines.empty()) {                        // the last one out ends the thread, in this critical section:
+            std::vector<Engine*>().swap(w.engines);     // nothing of the worker left on the heap. A start_worker() from
+            ++w.generation;                             // now on starts a new one, whether or not this one has ended;
+            last = std::move(w.thread);                 // it polls nothing before this one's last poll has ended.
+        }
+        w.polled.wait(lk, [&] { return w.busy != this; });     // this engine's poll, if one runs
     }
-    wcv_.notify_all();
-    worker_.join();
-}
-
-void Engine::worker_main() {
-    std::unique_lock<std::mutex> lk(wmu_);
-    while (!wstop_) {
-        lk.unlock();
-        worker_poll();
-        lk.lock();
-        wcv_.wait_for(lk, kWorkerPeriod, [this] { return wstop_; });
-    }
+    if (!last.joinable()) return;
+    w.wake.notify_all();
+    w.polled.notify_all();
+    last.join();                                        // none is left when the host unloads the plugin
 }
 
 void Engine::worker_poll() {

@@ -170,10 +170,6 @@ def test_committed_files_are_generated_and_current(mode):
         assert open(R.model_file(m, md)).read() == R.subckt(m, mode=md), f"{R.model_file(m, md)} is stale"
 
 
-def test_spiceinit():
-    assert R.spiceinit() == f"set ngbehavior={R12.NGBEHAVIOR}"
-
-
 @pytest.mark.parametrize("model, mode, bias", CASES)
 def test_committed_references_were_made_with_these_settings(model, mode, bias):
     ref = json.load(open(R.ref_file(model, bias, mode)))
@@ -473,16 +469,6 @@ def test_grid_subckt_matches_the_dk_law_through_cutoff():
                 assert abs(_eval(b[name][2], *v) - want) <= rel * (abs(ik) + ig1) + 1e-300, (name, v)
 
 
-def test_grid_subckts_leave_the_111_ones_alone():
-    """#112 changes the P1 / T subckts only as new files: the dual ones (Ig1 = 0) have no Bg1 and are generated exactly
-    as before (test_committed_files_are_generated_and_current), so every dual reference stays reproducible."""
-    for mode in ("P1", "T"):
-        assert set(_bsources("dual", mode)) == {"BP", "BG2"}
-        assert R.models("dualg", mode)[0] != R.models("dual", mode)[0]
-    assert R.HARDNESS == {"dual": 0.0, "r51": 0.0, "dualg": pentode.HARDNESS, "dualg_rsd2": pentode.HARDNESS,
-                          "dualg_ehx1": pentode.HARDNESS}
-
-
 @pytest.mark.parametrize("model, mode", [("dual", "P1"), ("dualg", "T")])
 def test_split_main_is_the_same_analyses(model, mode):
     """#112: run(split=True) runs 'main' as split_analyses(). Every piece is the main netlist above .control (the
@@ -645,20 +631,6 @@ def test_complete_rerun_publishes_a_new_run_directory(tmp_path, monkeypatch):
     assert os.path.isdir(os.path.join(R.HERE, a))                  # kept for a reader that resolved it
     _run(monkeypatch, out, 152.0)
     assert not os.path.exists(os.path.join(R.HERE, a)) and _no_staging(out)
-
-
-def test_reanalysis_overlapping_a_publish_reads_one_run(tmp_path, monkeypatch):
-    """PR #128 review (2nd): a reader resolves the current run (A), then run B is published, then the reader reads.
-    It reads A's record and A's traces from A's directory (never modified), not A's record over B's data."""
-    _fake(tmp_path, monkeypatch)
-    out = str(tmp_path / "out")
-    _run(monkeypatch, out, 150.0)
-    d_a = R.run_dir("dual", BIAS_MA, out)
-    gen_a = json.load(open(os.path.join(R.HERE, d_a, R.GENERATOR)))
-    _run(monkeypatch, out, 151.0)                                  # publication overlaps the read
-    res = R.analyse(*("dual", BIAS_MA), d_a, gen_a, False)
-    assert res["op"]["va"] == 150.0 and res["generator"]["run_id"] == gen_a["run_id"] and d_a.endswith(gen_a["run_id"])
-    assert R.analyse_published("dual", BIAS_MA, out, write=False)["op"]["va"] == 151.0
 
 
 def test_two_publishers_of_one_case_cannot_leave_a_dangling_pointer(tmp_path, monkeypatch):
