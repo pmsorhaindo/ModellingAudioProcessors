@@ -56,7 +56,13 @@ def test_extension_is_bounded_and_finite():
 def test_study_refit_reproduces(key):
     """refit() itself, all 19 starts through one residual (the diagnostic with the p.11 screen rows), gives the
     committed result: optimum, best start, the cost from every start and the restart counts. Start 7 of refit_53
-    stops far from the minimum [cost 3.6e4], where the platforms differ by 6e-6 (relative)."""
+    stops far from the minimum [cost 3.6e4], where the platforms differ by 6e-6 (relative).
+    Issue #221: a start recorded as stopping away from the minimum [7 and 13 of both fits] lies on the edge of the
+    minimum's basin. Whether it stalls or reaches the minimum depends on the last bit of numpy's exp/log, which
+    differs between CPUs: the record was made with the AVX-512 code paths, and on a CI runner without them the
+    diagnostic's start 7 reaches the minimum [27.34, not 3.6e4]. A 1e-15 relative change of the start moves each of
+    the four the same way, and never moves a start recorded at the minimum. So such a start may reach the minimum
+    instead, and the restart counts must then grow by exactly the starts that did; every other cost holds to 1e-5."""
     names = [n for n in ("KR", "XA") if n in R[key]["params"]]
     extra = (S.P11_IC2,) if key.startswith("diagnostic") else ()
     got, rep = S.refit(names, extra_rows=extra, n_random=S.N_RANDOM), R[key]
@@ -65,10 +71,42 @@ def test_study_refit_reproduces(key):
         assert got["params"][n] == pytest.approx(v, rel=1e-4, abs=1e-6), n
     assert got["best_start"] == pytest.approx(rep["best_start"], rel=1e-12)
     assert got["params_at_bound"] == rep["params_at_bound"]
-    g, r = got["restarts"], rep["restarts"]
-    assert g["lowest_cost_by_start"] == pytest.approx(r["lowest_cost_by_start"], rel=1e-5)
-    assert {k: v for k, v in g.items() if k != "lowest_cost_by_start"} == {
-        k: v for k, v in r.items() if k != "lowest_cost_by_start"}
+    check_restarts(got["restarts"], rep["restarts"], rep["cost"])
+
+
+def check_restarts(g, r, cost):
+    """The refit's restarts g against the record r (best cost `cost`); see test_study_refit_reproduces."""
+    def at_min(c):
+        return abs(c - cost) <= S.SAME * cost
+    reached = [i for i, (a, b) in enumerate(zip(g["lowest_cost_by_start"], r["lowest_cost_by_start"]))
+               if at_min(a) and not at_min(b)]
+    for i, (a, b) in enumerate(zip(g["lowest_cost_by_start"], r["lowest_cost_by_start"])):
+        if i not in reached:
+            assert a == pytest.approx(b, rel=1e-5), i
+    seeded = sum(i < r["seeded"] for i in reached)
+    assert {k: v for k, v in g.items() if k != "lowest_cost_by_start"} == dict(
+        {k: v for k, v in r.items() if k != "lowest_cost_by_start"},
+        seeded_same_minimum=r["seeded_same_minimum"] + seeded,
+        random_same_minimum=r["random_same_minimum"] + len(reached) - seeded)
+
+
+def test_restart_check_takes_only_a_stall_that_reaches_the_minimum():
+    """check_restarts passes the record itself and the diagnostic's restarts from a CI runner without AVX-512
+    (start 7 at 27.34066455317561, 11 of 12 random starts at the minimum; #221), and nothing else nearby: a stall
+    without the count, a start recorded at the minimum that stalls, or a stall that stops somewhere else."""
+    rep = R["diagnostic_p11_ic2_in_fit"]
+    r, cost = rep["restarts"], rep["cost"]
+
+    def restarts(costs, **counts):
+        return dict(r, lowest_cost_by_start=costs, **counts)
+    c = list(r["lowest_cost_by_start"])
+    check_restarts(r, r, cost)
+    check_restarts(restarts(c[:7] + [27.34066455317561] + c[8:], random_same_minimum=11), r, cost)
+    for bad in (restarts(c[:7] + [27.34066455317561] + c[8:]),
+                restarts([35592.6] + c[1:], seeded_same_minimum=6),
+                restarts(c[:7] + [850.3793693038482] + c[8:])):
+        with pytest.raises(AssertionError):
+            check_restarts(bad, r, cost)
 
 
 def test_kr_profile_reproduces():
