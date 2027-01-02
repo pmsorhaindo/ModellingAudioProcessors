@@ -547,82 +547,83 @@ bool Engine::read_meters(Meters& out) const noexcept {
 
 // ---- worker thread -----------------------------------------------------------------------------------------------
 
-namespace {
-// Set by the worker's destructor (Engine::Worker::get()), as g_line_registry_gone is by the registry's, for the same
-// reason: it can be read during static destruction, after the worker is gone.
-bool g_worker_gone = false;
-}  // namespace
-
-// One thread for all prepared engines, from the first start_worker() to the last stop_worker(). mu is held for a whole
-// round of polls, builds included: that is what lets stop_worker() promise that no build of its engine is running, and
-// makes a prepare() or release() wait for at most one round. Never taken by the audio thread.
+// One thread for all prepared engines, from the first start_worker() to the last stop_worker(). It polls the engines
+// one at a time and holds mu only between polls, so a prepare() or release() waits for the poll of its own engine
+// (stop_worker(): once it returns, no build of that engine runs), never for a whole round of other engines' builds
+// (PR #204 review). Never taken by the audio thread.
 struct Engine::Worker {
     std::mutex mu;
-    std::condition_variable cv;
-    std::vector<Engine*> engines;
+    std::condition_variable wake;                       // the thread: its generation has ended
+    std::condition_variable polled;                     // busy cleared: stop_worker() and a new thread wait on it
+    std::vector<Engine*> engines;                       // its buffer is freed when the last engine leaves
+    Engine* busy = nullptr;                             // the engine being polled (mu not held meanwhile)
     std::thread thread;                                 // joinable while engines is not empty
     unsigned generation = 0;                            // of the thread that may run; a new one ends the old one's loop
 
-    // This image's worker, destroyed with the image's other statics (exit, or a host that unloads the plugin), so
-    // nothing of it is left behind (engine_test 12). Null once it is gone: a prepare() after that (from another
-    // static's destructor) fails, and a release() has no thread to leave. The check comes before the definition, as
-    // in LineCache::shared(), so control never reaches the definition of a destroyed static.
-    static Worker* get() {
-        if (g_worker_gone) return nullptr;
-        static Worker w;
-        return &w;
+    // Never destroyed, and not on the heap: it lives in the image's static storage and goes with it. So there is no
+    // teardown for a release() on another thread to race with at exit or unload (PR #204 review), and an unload
+    // leaves nothing behind once the last engine has left (engine_test 12). A host that exits with engines it never
+    // released leaves the thread running until the process ends, as each engine's own thread did before.
+    static Worker& get() {
+        alignas(Worker) static unsigned char storage[sizeof(Worker)];
+        static Worker* const w = new (storage) Worker;
+        return *w;
     }
-    // Engines the host never released (exit() with plugins loaded): the thread still ends here, as its code goes with
-    // the image. A round of polls in progress, builds included, finishes first.
-    ~Worker() {
-        std::thread t;
-        {
-            std::lock_guard<std::mutex> lk(mu);
-            g_worker_gone = true;
-            ++generation;
-            t = std::move(thread);
-        }
-        cv.notify_all();
-        if (t.joinable()) t.join();
-    }
+    // A round polls each engine, builds included, then waits kWorkerPeriod, as each engine's own thread did before (at
+    // idle a round every 6 ms on an M1, with the system's timer coalescing: PR #204). One poll at a time in the
+    // process: a new thread waits for the poll an ended one may still be running (busy is then not null).
     void run(unsigned mine) {
         std::unique_lock<std::mutex> lk(mu);
         while (generation == mine) {
-            for (Engine* e : engines) e->worker_poll();
-            cv.wait_for(lk, kWorkerPeriod, [&] { return generation != mine; });
+            // By index, as the list may change while a poll runs: an engine moved down by an erase waits a round.
+            for (std::size_t i = 0;; ++i) {
+                polled.wait(lk, [&] { return !busy || generation != mine; });
+                if (generation != mine || i >= engines.size()) break;
+                Engine* const e = engines[i];
+                busy = e;
+                lk.unlock();
+                e->worker_poll();
+                lk.lock();
+                busy = nullptr;
+                polled.notify_all();
+            }
+            wake.wait_for(lk, kWorkerPeriod, [&] { return generation != mine; });
         }
     }
 };
 
 bool Engine::start_worker() {
-    Worker* const w = Worker::get();
-    if (!w) return false;
-    std::lock_guard<std::mutex> lk(w->mu);
-    try {
-        w->engines.reserve(w->engines.size() + 1);      // first what can throw, so a failure changes nothing
-        if (w->engines.empty()) w->thread = std::thread([w, mine = w->generation] { w->run(mine); });
+    Worker& w = Worker::get();
+    std::lock_guard<std::mutex> lk(w.mu);
+    try {                                               // first what can throw, so a failure changes nothing
+        if (w.engines.size() == w.engines.capacity()) w.engines.reserve(std::max<std::size_t>(8, 2 * w.engines.size()));
+        if (w.engines.empty()) w.thread = std::thread([&w, mine = w.generation] { w.run(mine); });
     } catch (const std::exception&) {                   // no memory, or no thread (std::system_error)
         return false;
     }
-    w->engines.push_back(this);
+    w.engines.push_back(this);
     return true;
 }
 
 void Engine::stop_worker() {
-    Worker* const w = Worker::get();
-    if (!w) return;                                     // gone, and its thread with it
+    Worker& w = Worker::get();
     std::thread last;
     {
-        std::lock_guard<std::mutex> lk(w->mu);
-        const auto it = std::find(w->engines.begin(), w->engines.end(), this);
-        if (it == w->engines.end()) return;
-        w->engines.erase(it);
-        if (!w->engines.empty()) return;
-        ++w->generation;                                // the last one out ends the thread, and joins it below: none is
-        last = std::move(w->thread);                    // left when the host unloads the plugin. A start_worker() from
-    }                                                   // now on starts a new one, whether or not this one has ended.
-    w->cv.notify_all();
-    last.join();
+        std::unique_lock<std::mutex> lk(w.mu);
+        const auto it = std::find(w.engines.begin(), w.engines.end(), this);
+        if (it == w.engines.end()) return;
+        w.engines.erase(it);
+        if (w.engines.empty()) {                        // the last one out ends the thread, in this critical section:
+            std::vector<Engine*>().swap(w.engines);     // nothing of the worker left on the heap. A start_worker() from
+            ++w.generation;                             // now on starts a new one, whether or not this one has ended;
+            last = std::move(w.thread);                 // it polls nothing before this one's last poll has ended.
+        }
+        w.polled.wait(lk, [&] { return w.busy != this; });     // this engine's poll, if one runs
+    }
+    if (!last.joinable()) return;
+    w.wake.notify_all();
+    w.polled.notify_all();
+    last.join();                                        // none is left when the host unloads the plugin
 }
 
 void Engine::worker_poll() {

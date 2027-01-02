@@ -31,6 +31,8 @@
  *      built the lines or found them (or their DC part) there
  *  13. the shared worker: one thread for any number of engines, which serves each of them, also after others have left
  *      it; none after the last release; engines created, switched and released on several threads at once
+ *  14. exit() while engines are prepared, switched and released on 16 other threads (PR #204 review): 100 processes
+ *      exit cleanly (each a child: this test run again with --exit-race)
  * Prints one line per check; exit status 0 if all pass.
  */
 #include "../tests/null_common.h"
@@ -47,7 +49,12 @@
 #include <new>
 #include <thread>
 
+#include <mach-o/dyld.h>
 #include <mach/mach.h>
+#include <spawn.h>
+#include <sys/wait.h>
+
+extern char** environ;
 
 // ---- rt_hooks.cpp (linked dylib): locks, waits, allocations, syscalls on the armed thread -------------------------
 extern "C" {
@@ -238,7 +245,41 @@ static bool runs_quality(mapvs::Engine& e, int q) {
     return true;
 }
 
-int main() {
+// ---- 14 (the child): engines prepared, switched and released on 4 threads, and prepared and released back to back on
+// 12 more (12AX7 Eco, the quickest build: the most lifecycle calls near exit), while the main thread calls exit() after
+// delay_us. The engines are never destroyed (the process exits under them), as a host that exits without releasing its
+// plugins leaves them. Exit status 0; a crash or std::terminate() shows as a signal.
+static int exit_race_child(int delay_us) {
+    for (int t = 0; t < 4; ++t) {
+        auto* es = new mapvs::Engine[2];
+        es[0].set_valve(mapvs::k12AX7);
+        es[1].set_valve(t % 2 ? mapvs::k6AS6 : mapvs::k12AX7);
+        std::thread([es, t] {
+            for (unsigned k = 0;; ++k) {
+                mapvs::Engine& x = es[k % 2];
+                x.set_quality(int(k % 3));
+                x.prepare(t % 2 ? 48000.0 : 44100.0);
+                if (k % 3 == 0) x.release();
+            }
+        }).detach();
+    }
+    for (int t = 0; t < 12; ++t) {
+        auto* x = new mapvs::Engine;
+        x->set_valve(mapvs::k12AX7);
+        x->set_quality(mapvs::kEco);
+        std::thread([x] {
+            for (;;) {
+                x->prepare(48000.0);
+                x->release();
+            }
+        }).detach();
+    }
+    std::this_thread::sleep_for(std::chrono::microseconds(delay_us));
+    std::exit(0);
+}
+
+int main(int argc, char** argv) {
+    if (argc == 3 && std::strcmp(argv[1], "--exit-race") == 0) return exit_race_child(std::atoi(argv[2]));
     auto engine = std::make_unique<mapvs::Engine>();
     mapvs::Engine& e = *engine;
     using mapvs::Engine;
@@ -1369,10 +1410,8 @@ int main() {
         const long late_left = g_live.load() - live1;
         check(late_ok && u && late == 1 && late_left == 0,
               "the shared cache after its registry is gone (a static's destructor at unload): a cache of its own, "
-              "its lines built, an Engine constructed and destroyed; prepare() then fails, the worker being gone; "
-              "no allocation left",
-              fmt("result %.0f (1 = as expected, 2 = the registry's cache, 3 = no lines, 4 = prepared), "
-                  "%.0f allocations left",
+              "its lines built, an Engine constructed and destroyed; no allocation left",
+              fmt("result %.0f (1 = as expected, 2 = the registry's cache, 3 = no lines), %.0f allocations left",
                   double(late), double(late_left)));
     }
 
@@ -1441,6 +1480,31 @@ int main() {
               "shared worker: 120 engines created, switched and released on 6 threads: each served, no thread or cache left",
               fmt("%.0f served, %.0f threads", double(served.load()), double(thread_count())));
     }
+    // 14. exit() while engines are prepared, switched and released on other threads (PR #204 review: the worker's
+    // teardown raced with a release() there: 1 to 3 children in 100 aborted). 100 children, each exiting at another point.
+    {
+        char self[4096];
+        std::uint32_t size = sizeof self;
+        int runs = 0, bad = 0, last_status = 0;
+        if (_NSGetExecutablePath(self, &size) == 0)
+            for (; runs < 100; ++runs) {
+                char delay[16];
+                std::snprintf(delay, sizeof delay, "%d", 1000 + 100 * (runs % 50));
+                char flag[] = "--exit-race";
+                char* args[] = {self, flag, delay, nullptr};
+                pid_t pid = 0;
+                int st = 0;
+                if (posix_spawn(&pid, self, nullptr, nullptr, args, environ) != 0 || waitpid(pid, &st, 0) != pid ||
+                    !WIFEXITED(st) || WEXITSTATUS(st) != 0) {
+                    ++bad;
+                    last_status = st;
+                }
+            }
+        check(runs == 100 && bad == 0,
+              "exit() while engines are prepared, switched and released on 16 other threads: 100 processes exit cleanly",
+              fmt("%.0f of %.0f did not (last wait status %.0f)", double(bad), double(runs), double(last_status)));
+    }
+
     std::printf("%s (%d failed)\n", g_fail ? "FAIL" : "PASS", g_fail);
     return g_fail ? 1 : 0;
 }

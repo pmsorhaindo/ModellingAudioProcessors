@@ -10,10 +10,9 @@ namespace {
 // Constructed when the module loads, so before LineCache::shared() first builds the registry, and so destroyed after
 // it when the module unloads (statics go in the reverse order of their construction). When armed, its destructor asks
 // for the shared cache twice (the registry's gone: two caches of their own, not one), builds the bias lines on it, and
-// constructs and destroys an Engine (whose constructor asks too). It then prepares one, which must fail: the shared
-// worker went with the module's statics before this one, and no thread may start inside dlclose(). The result goes to
-// the armed int: 1 = as expected, 2 = one shared cache (the registry was still there), 3 = the lines did not build,
-// 4 = prepare() succeeded.
+// constructs and destroys an Engine (whose constructor asks too). It does not prepare() one: that would start the
+// worker thread inside dlclose(). The result goes to the armed int: 1 = as expected, 2 = one shared cache (the
+// registry was still there), 3 = the lines did not build.
 struct LateStatic {
     int* result = nullptr;
     ~LateStatic() {
@@ -29,13 +28,7 @@ struct LateStatic {
         const bool built = a->lines(lines, 48000.0 * 8, mapvs::Engine::settings_6as6(c, mapvs::kFilterOff)) ==
                                dk6as6::Status::ok && lines && lines->ok;
         { mapvs::Engine e; }
-        bool prepared = false;
-        {
-            mapvs::Engine e;
-            e.set_valve(mapvs::k12AX7);
-            prepared = e.prepare(48000.0);
-        }
-        *result = !built ? 3 : prepared ? 4 : 1;
+        *result = built ? 1 : 3;
     }
 };
 LateStatic g_late;

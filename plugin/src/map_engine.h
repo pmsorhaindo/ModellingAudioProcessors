@@ -11,10 +11,12 @@
  *   process()                     the audio thread. No allocation, no locks, no syscalls. Holds ScopedFlushDenormals.
  *   worker thread (one for all    started by the first prepare(), joined by the last release(). It runs what may not run
  *   the process's engines)        on the audio thread: a stage's prepare() (matrix build, DC solve; the 6AS6 Rk solve).
- *                                 It polls every prepared engine in turn: the audio thread cannot wake it (no syscalls),
- *                                 and one timer costs the same for 50 idle instances as for one. One per plugin image
- *                                 (an AU and a VST 3 have their own), gone with the image's statics: a host that
- *                                 unloads the plugin is left with nothing of it.
+ *                                 It polls every prepared engine in turn, builds included, then waits 5 ms: the audio
+ *                                 thread cannot wake it (no syscalls), and one timer costs the same for 50 idle
+ *                                 instances as for one. One per plugin image (an
+ *                                 AU and a VST 3 have their own); once the last engine is released, nothing of it is
+ *                                 left but its static storage. prepare() and release() wait for the poll of their own
+ *                                 engine, if one runs, not for other engines' builds.
  *
  * Slots. prepare() of a stage must not run while that stage is processed, so the engine owns two slots. Each slot
  * holds both kinds of stage (a StereoStage and a dk6as6::LiveStereoStage), allocated once in the constructor, a pointer
