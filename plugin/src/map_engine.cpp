@@ -206,9 +206,14 @@ bool Engine::prepare(double sample_rate) {
     ramp_len_ = seconds_to_samples(kRampSeconds, fs_);
     bypass_len_ = seconds_to_samples(kBypassSeconds, fs_);
     switch_len_ = seconds_to_samples(kSwitchSeconds, fs_);
+    // the sleep window: kSleepSeconds, and never less than an input sample's stay in the FIR cascade (linear phase: up
+    // to twice the reported latency, which is the largest of any stage here, plus a sample each for the input and the
+    // rounding). That is longer below about 2.6 kHz, where a shorter window cut off an impulse's response (PR #202
+    // review round 2); never 0 samples (below 5 Hz, round 1).
+    sleep_len_ = std::max(seconds_to_samples(kSleepSeconds, fs_), 2 * reported + 2);
     m_window_ = std::max(1, seconds_to_samples(kMeterSeconds, fs_));
     // m_published_ keeps counting across activations: window numbers are never reused (#105 review)
-    reset_audio_state();
+    reset_audio_state(load_targets());
     reset_req_.store(false, std::memory_order_relaxed);
     if (!start_worker()) return false;
     prepared_.store(true, std::memory_order_release);
@@ -271,15 +276,22 @@ void Engine::publish_6as6(const Slot& s) noexcept {
     active_experimental_.store(!st.supported(), std::memory_order_relaxed);
 }
 
-void Engine::send_6as6_targets(Slot& s) noexcept {
-    const auto f = dk6as6::Lpf(filter6_t_.load(std::memory_order_relaxed));
-    const auto m = dk6as6::Mode(mode6_t_.load(std::memory_order_relaxed));
-    const double b = bias6_t_.load(std::memory_order_relaxed);
-    const int math = math6_t_.load(std::memory_order_relaxed);
-    s.pen.set_targets(m, b, f, math == kExact ? dk6as6::LawMath::libm : dk6as6::LawMath::fast);
+Engine::StageTargets Engine::load_targets() const noexcept {
+    StageTargets t;
+    t.bias12 = bias_t_.load(std::memory_order_relaxed);
+    t.bias6 = bias6_t_.load(std::memory_order_relaxed);
+    t.mode6 = mode6_t_.load(std::memory_order_relaxed);
+    t.filter6 = filter6_t_.load(std::memory_order_relaxed);
+    t.math6 = math6_t_.load(std::memory_order_relaxed);
+    return t;
 }
 
-void Engine::reset_audio_state() noexcept {
+void Engine::send_6as6_targets(Slot& s, const StageTargets& t) noexcept {
+    s.pen.set_targets(dk6as6::Mode(t.mode6), t.bias6, dk6as6::Lpf(t.filter6),
+                      t.math6 == kExact ? dk6as6::LawMath::libm : dk6as6::LawMath::fast);
+}
+
+void Engine::reset_audio_state(const StageTargets& t) noexcept {
     Slot& s = *slot_[active_];
     if (s.cfg.valve == k12AX7) {
         s.tri.reset();
@@ -287,7 +299,7 @@ void Engine::reset_audio_state() noexcept {
         // the targets first, so the stages settle at this block's Mode, Bias and Filter rather than at the last ones
         // they were given and then switch or ramp there (PR #189 review: a VST 3 setProcessing(true) restart whose
         // first block also carries automation; on a mono -> stereo block, this reset is also the right stage's)
-        send_6as6_targets(s);
+        send_6as6_targets(s, t);
         s.pen.reset();
     }
     drive_.snap(drive_t_.load(std::memory_order_relaxed) * kVoltsPerFullScale);
@@ -297,6 +309,7 @@ void Engine::reset_audio_state() noexcept {
     sw_env_.snap(1.0);
     sw_ = Switch::idle;
     right6_current_ = true;
+    quiet_ = 0;
     dry_delay_ = latency_samples();
     pad_ = dry_delay_ - s.latency;
     if (pad_ < 0) pad_ = 0;
@@ -310,7 +323,12 @@ void Engine::reset_audio_state() noexcept {
 }
 
 void Engine::begin_chunk() noexcept {
-    if (reset_req_.exchange(false, std::memory_order_relaxed)) reset_audio_state();
+    // the stage targets, read once: what the stage is sent below is what the sleep check sees, so a changed target
+    // keeps the stage running in the chunk that delivers it
+    const StageTargets t = load_targets();
+    if (!(t == seen_)) { seen_ = t; quiet_ = 0; }
+
+    if (reset_req_.exchange(false, std::memory_order_relaxed)) reset_audio_state(t);
 
     // slot switch (quality, valve): idle -> fade_out -> (swap at the block boundary) -> fade_in
     if (sw_ == Switch::idle) {
@@ -335,14 +353,13 @@ void Engine::begin_chunk() noexcept {
     if (s.cfg.valve == k12AX7) {
         // bias (#73): the target goes straight to the running stage, which ramps along its bias line per base sample
         // on this thread (no rebuild, no lock); read here, once per chunk, like the gain targets. The setter clamps.
-        const double b = bias_t_.load(std::memory_order_relaxed);
-        s.tri.set_bias(b);
-        applied_bias_.store(b, std::memory_order_relaxed);
+        s.tri.set_bias(t.bias12);
+        applied_bias_.store(t.bias12, std::memory_order_relaxed);
     } else {
         // #115: the 6AS6 mode, bias and post-filter targets go straight to the running stages, which move there on this
         // thread (LiveStage: a mode switch, a bias ramp, the core's 15 ms filter crossfade, #103); read here once per
         // chunk, like the gain targets. The bias is the requested one: each mode clamps it to its own range (T: the cap).
-        send_6as6_targets(s);
+        send_6as6_targets(s, t);
     }
     drive_.set(drive_t_.load(std::memory_order_relaxed) * kVoltsPerFullScale, ramp_len_);
     output_.set(output_t_.load(std::memory_order_relaxed) * full_scale_per_volt(s.cfg.valve), ramp_len_);
@@ -365,6 +382,28 @@ void Engine::process(const float* const* in, float* const* out, int nch, int n) 
     }
 }
 
+// Silent input, stage run: extend the band its output has stayed in, or start a new one where it left kSleepVolts.
+void Engine::track_rest(int n) noexcept {
+    const double* buf[kMaxChannels] = {bufL_, bufR_};   // mono on the 6AS6 path leaves bufR_ at the (zero) driven input
+    double lo[kMaxChannels], hi[kMaxChannels];
+    bool settled = true, held = quiet_ > 0;
+    for (int c = 0; c < kMaxChannels; ++c) {
+        lo[c] = hi[c] = buf[c][0];
+        for (int i = 1; i < n; ++i) {
+            lo[c] = std::min(lo[c], buf[c][i]);
+            hi[c] = std::max(hi[c], buf[c][i]);
+        }
+        settled = settled && hi[c] - lo[c] <= kSleepVolts;
+        held = held && std::max(hi[c], rest_hi_[c]) - std::min(lo[c], rest_lo_[c]) <= kSleepVolts;
+        held_[c] = buf[c][n - 1];
+    }
+    for (int c = 0; c < kMaxChannels; ++c) {
+        rest_lo_[c] = held ? std::min(lo[c], rest_lo_[c]) : lo[c];
+        rest_hi_[c] = held ? std::max(hi[c], rest_hi_[c]) : hi[c];
+    }
+    quiet_ = !settled ? 0 : std::min((held ? quiet_ : 0) + n, sleep_len_);
+}
+
 void Engine::process_chunk(const float* const* in, float* const* out, int nch, int off, int n) noexcept {
     begin_chunk();
     const float* inL = in[0] + off;
@@ -373,6 +412,7 @@ void Engine::process_chunk(const float* const* in, float* const* out, int nch, i
     static_assert((kRing & (kRing - 1)) == 0, "ring size is a power of two");
 
     // 1. read the whole chunk of input first (in and out may alias): dry ring and the driven stage input
+    bool silent = true;
     for (int i = 0; i < n; ++i) {
         const double xl = double(inL[i]), xr = double(inR[i]);
         const std::uint32_t w = (ring_pos_ + std::uint32_t(i)) & mask;
@@ -385,11 +425,19 @@ void Engine::process_chunk(const float* const* in, float* const* out, int nch, i
         const double d = drive_.next();
         bufL_[i] = xl * d;                              // NaN / inf stay non-finite: the cores replace them by 0
         bufR_[i] = xr * d;
+        silent &= bufL_[i] == 0.0 && bufR_[i] == 0.0;   // false for NaN
     }
+    if (!silent || nch != last_nch_ || sw_ != Switch::idle) quiet_ = 0;
+    last_nch_ = nch;
+    const bool asleep = silent && quiet_ >= sleep_len_;   // never with input, whatever the window
+    asleep_.store(asleep, std::memory_order_relaxed);
 
     // 2. The stage in place, at unity gain. Mono runs only the left 6AS6 channel.
+    // Asleep (map_engine.h): the stage is not run, its state is kept, and its last output is held.
     Slot& s = *slot_[active_];
-    if (s.cfg.valve == k12AX7) {
+    if (asleep) {
+        for (int i = 0; i < n; ++i) { bufL_[i] = held_[0]; bufR_[i] = held_[1]; }
+    } else if (s.cfg.valve == k12AX7) {
         s.tri.process(bufL_, bufR_, bufL_, bufR_, std::size_t(n));
     } else {
         if (nch > 1 && !right6_current_) {
@@ -402,6 +450,7 @@ void Engine::process_chunk(const float* const* in, float* const* out, int nch, i
         s.pen.process(bufL_, right, bufL_, right, std::size_t(n));
         publish_6as6(s);
     }
+    if (!asleep && silent) track_rest(n);
     right6_current_ = nch > 1;                          // either path: a mono block leaves the 6AS6 right stage behind
     // 3. output gain, on the stage's own timeline (as before the pad existed: an Output move lines up with the same
     // stage samples), then the pad from the stage's latency up to the reported one: an exact integer delay

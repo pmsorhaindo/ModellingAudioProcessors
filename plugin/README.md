@@ -548,6 +548,26 @@ in for 5 ms. The worker reuses a slot only after that acknowledgement. Latency r
 and `getLatencySamples()` return the rate's constant (above), before and after activation, so neither format notifies
 the host of anything. The AU tail time and VST 3 `getTailSamples()` follow the running valve.
 
+## Sleep on silence
+
+A stage whose input is exactly zero settles to a constant output and then computes that constant at 60–75 % of its
+playing cost. The engine stops running it, and holds its last output, once the driven input has been exactly 0 and the
+stage's output has stayed within a band of 1e-8 V (at Output 1: 1.0e-9 FS, -180 dBFS, on the 6AS6 path; 1.6e-10 FS,
+-196 dBFS, on the 12AX7 path) for 0.1 s (below about 2.6 kHz, for the longer time an input sample takes to leave the
+oversampling filters: twice the latency, plus two samples), with no reset, slot switch, channel-count change or stage
+parameter change (12AX7 Bias; 6AS6 Bias, Mode, Filter, Maths) in that time. After loud material that takes about 2–3 s
+of silence on the 6AS6 path. The state is kept, so the first chunk with input, or with any such change, carries on from
+it. Bypass does not matter: a bypassed instance sleeps in silence too, and runs its
+stage when there is input, as before.
+
+This is not bit-exact and cannot be: about half the settings never reach a bitwise fixed point (they dither around
+1e-10 V). Against an engine that never sleeps (the same engine fed 1e-30 instead of 0), at Drive 8, over both valves,
+every quality, every 6AS6 mode with both Maths settings, and three bias points at 44.1–192 kHz (252 settings), the
+largest difference is 8.2e-10 FS (-182 dBFS) during silence on the 6AS6 path (3.5e-12 FS on the 12AX7 path). After it,
+a sample differs by at most one float step of its own value plus 8.2e-10 FS (largest 4.8e-07 FS, one step at 4–8 FS)
+(`engine_test` section 15 guards a subset). It lowers the average load of a session, not the worst callback: when every
+instance plays, nothing sleeps.
+
 ## Known limits
 
 - A valve or quality switch is a 5 ms fade out / in around a rebuilt stage. The paths are level-matched at small
