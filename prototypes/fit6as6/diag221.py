@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-AVX512 = "AVX512F AVX512CD AVX512_KNL AVX512_KNM AVX512_SKX AVX512_CLX AVX512_CNL AVX512_ICL AVX512_SPR"
+AVX512 = "X86_V4 AVX512_ICL AVX512_SPR"
 CONFIGS = [("default", {}), ("blas1", {"OPENBLAS_NUM_THREADS": "1"}), ("haswell", {"OPENBLAS_CORETYPE": "Haswell"}),
            ("noavx512", {"NPY_DISABLE_CPU_FEATURES": AVX512}),
            ("noavx512+haswell", {"NPY_DISABLE_CPU_FEATURES": AVX512, "OPENBLAS_CORETYPE": "Haswell"})]
@@ -37,7 +37,8 @@ def child():
     sys.path.insert(0, HERE)
     import ik_g3 as S
     R = json.load(open(os.path.join(HERE, "results", "ik_g3_study.json")))
-    out = dict(avx512f_used=cf.get("AVX512F"), avx512_skx_used=cf.get("AVX512_SKX"), avx2=cf.get("AVX2"),
+    from numpy._core._multiarray_umath import __cpu_dispatch__ as cd
+    out = dict(dispatch=cd, avx512f_used=cf.get("AVX512F"), avx512_skx_used=cf.get("AVX512_SKX"), avx2=cf.get("AVX2"),
                core=corename())
     for key in ("refit_53", "diagnostic_p11_ic2_in_fit"):
         extra = (S.P11_IC2,) if key.startswith("diagnostic") else ()
@@ -70,7 +71,7 @@ def report():
         p = subprocess.run([sys.executable, __file__, "--child"], env=dict(os.environ, **env), capture_output=True,
                            text=True, cwd=HERE)
         lines.append(f"[{name}] " + (p.stdout.strip().splitlines() or ["(no output)"])[-1] + " "
-                     + " ".join(p.stderr.strip().splitlines()[-2:])[:300])
+                     + " ".join(x for x in p.stderr.splitlines() if "Warn" in x or "Error" in x)[:400])
     return lines
 
 
