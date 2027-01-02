@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <new>
 
 namespace mapvs {
 
@@ -14,8 +15,8 @@ constexpr double kRampSeconds = 0.020, kBypassSeconds = 0.010, kSwitchSeconds = 
 constexpr auto kWorkerPeriod = std::chrono::milliseconds(5);
 int seconds_to_samples(double s, double fs) { return int(std::lround(s * fs)); }
 constexpr double kMeterSeconds = 1.0 / 30.0;   // meter window (#105): the editor's ~30 Hz refresh
-// A build status that is not one of the cores' (a latency the dry ring cannot hold); never 0.
-constexpr int kStatusLatencyTooLong = 100;
+// Build statuses that are not one of the cores' (a latency the dry ring cannot hold; no memory for bias lines); never 0.
+constexpr int kStatusLatencyTooLong = 100, kStatusNoMemory = 101;
 }  // namespace
 
 // The plugin's 6AS6 ranges are the core's (map_params.h restates them so the wrappers need not include the core).
@@ -30,6 +31,33 @@ static_assert(int(dk6as6::Lpf::off) == kFilterOff && int(dk6as6::Lpf::k4) == kFi
 static_assert(std::atomic<double>::is_always_lock_free && std::atomic<int>::is_always_lock_free &&
               std::atomic<bool>::is_always_lock_free && std::atomic<std::uint8_t>::is_always_lock_free,
               "the audio thread's atomics are lock-free");
+
+namespace {
+// Set by the registry's destructor (LineCache::shared()). At namespace scope and constant-initialized, with no
+// destructor: it can be read during static destruction, after the registry is gone, without passing through the
+// definition of a destroyed block-scope static ([basic.start.term]: undefined; PR #203 review, round 1).
+bool g_line_registry_gone = false;
+}  // namespace
+
+std::shared_ptr<LineCache> LineCache::shared() {
+    // This image's registry, destroyed with the image's other statics (exit, or a host that unloads the plugin: PR
+    // #203 review), so nothing of it is left behind. Only Engine's constructor calls this, and an Engine's cache does
+    // not need the registry to live on. An Engine built after the registry is gone (from another static's destructor
+    // at exit or unload) gets a cache of its own: the check comes before the registry's definition, so control never
+    // reaches that definition once the registry is destroyed (engine_test 12).
+    if (g_line_registry_gone) return std::shared_ptr<LineCache>(new LineCache);
+    struct Registry {
+        std::mutex mu;
+        std::weak_ptr<LineCache> cache;                 // the engines own it
+        ~Registry() { g_line_registry_gone = true; }
+    };
+    static Registry registry;
+    std::lock_guard<std::mutex> lk(registry.mu);
+    std::shared_ptr<LineCache> c = registry.cache.lock();
+    // not make_shared: an expired weak_ptr would keep the cache's storage (about 1.7 kB), this keeps a control block
+    if (!c) registry.cache = c = std::shared_ptr<LineCache>(new LineCache);
+    return c;
+}
 
 dkcore::Quality Engine::core_quality(int q) {
     switch (clamp_quality(q)) {
@@ -107,20 +135,22 @@ int Engine::build(Slot& s, const Config& c, double bias12) {
         s.latency = s.tri.latency_samples();
         s.experimental = false;
     } else {
-        // The three modes' bias lines over the plugin's ranges (T to kTBiasCapMa; P2 experimental only), once for both
-        // channels; then one pack (Rk solve, matrices, DC point) at the requested mode and bias, the same as
-        // Stage::prepare() on each channel, which both lanes start on. Mode and bias then move on the audio thread.
+        // The three modes' bias lines, once per process and internal rate (map_lines.h); then one pack (Rk, matrices, DC
+        // point) at the requested mode and bias, the same as Stage::prepare() on each channel, which both lanes start
+        // on. Mode and bias then move on the audio thread.
         const dk6as6::Settings set = settings_6as6(c, filter6_t_.load(std::memory_order_relaxed));
         const dkcore::Quality q = core_quality_6as6(c.quality, fs_);
-        const dk6as6::LineRange ranges[kNumModes6] = {{kBias6Range.min, kBias6Range.max, false},
-                                                      {kBias6Range.min, kTBiasCapMa, false},
-                                                      {kBias6Range.min, kBias6Range.max, true}};
-        dk6as6::Status st = dk6as6::build_lines(s.lines6, fs_ * q.os, set, ranges);
+        dk6as6::Status st;
+        try {
+            st = line_cache_->lines(s.lines6, fs_ * q.os, set);
+        } catch (const std::bad_alloc&) {               // must not leave the worker thread, or prepare() into the host
+            return kStatusNoMemory;
+        }
         if (st != dk6as6::Status::ok) return int(st);
         dk6as6::Pack p;
-        st = dk6as6::build_pack(p, fs_ * q.os, set);
+        st = line_cache_->pack(p, fs_ * q.os, set);
         if (st != dk6as6::Status::ok) return int(st);
-        st = s.pen.prepare(fs_, q.os, s.lines6, p, set.lpf, set.fir, kRampSeconds);
+        st = s.pen.prepare(fs_, q.os, *s.lines6, p, set.lpf, set.fir, kRampSeconds);
         if (st != dk6as6::Status::ok) return int(st);
         s.latency = s.pen.channel(0).latency_samples();
         s.experimental = !p.supported;

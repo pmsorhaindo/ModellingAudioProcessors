@@ -25,6 +25,7 @@ these, so a renamed plugin looks like a new plugin to them, and old sessions wil
 | `src/map_identity.h` | the identity, single source of truth |
 | `src/map_params.h` | the parameters of both paths, their ranges, the **volts mapping** (the reference level, #181), the saved-state layout |
 | `src/map_engine.{h,cpp}` | the realtime engine both formats share: the two paths, smoothing, bypass, the slot switch and its worker |
+| `src/map_lines.h` | the 6AS6 bias lines and solved Rk, built once per process and shared read-only by every engine |
 | `src/vst3/map_vst3.cpp` | VST 3 processor, controller and factory |
 | `src/au/map_au.cpp` | AU v2 effect (`ausdk::AUEffectBase`) |
 | `src/*/Info.plist.in` | bundle plists, filled from `map_identity.h` |
@@ -36,7 +37,9 @@ these, so a renamed plugin looks like a new plugin to them, and old sessions wil
 | `ui/` | the page (user and dev views, settings, about), compiled in by `cmake/embed_resources.cmake` |
 | `tests/ui_test.mm` | both editors in a test window: page load, the parameter table, the bridge both ways, the gesture guard, NaN / out-of-range from the page, the Bypass → Drive regression, the T cap, A/B, meters end to end, resize, key focus per mitigation mode, UI state across reopen, open / close with dealloc checks |
 | `tests/smoothing_test.cpp` | #73 / #115: full-range Drive / Output / Bias moves during a sine and silence on both paths (worst step vs a continuous reference, stated limits), 6AS6 Mode switches, block sizes 16 / 64 / 512, the Drive ramp vs aliasing ([12AX7 results](../prototypes/fullstage/cpp/RESULTS-smoothing.md), [6AS6 results](../prototypes/fullstage/cpp/RESULTS-smoothing-6as6.md)) |
-| `tests/engine_test.cpp` | engine tests, both paths: exact null vs each path's core (3 qualities × 44.1 / 48 / 96 kHz, stereo and mono; 6AS6 modes, the T cap, the filter), bypass, live quality / bias / valve / mode / maths switches with no allocation, lock or listed syscall in `process()`, null after a switch, 6AS6 mono → stereo changes without re-activation under both maths settings (#183), NaN / inf input and parameters, saved-state decoding |
+| `tests/engine_test.cpp` | engine tests, both paths: exact null vs each path's core (3 qualities × 44.1 / 48 / 96 kHz, stereo and mono; 6AS6 modes, the T cap, the filter), bypass, live quality / bias / valve / mode / maths switches with no allocation, lock or listed syscall in `process()`, null after a switch, 6AS6 mono → stereo changes without re-activation under both maths settings (#183), NaN / inf input and parameters, saved-state decoding, the shared bias lines (bit-identical to a fresh build, reused and evicted as they should be, bounded, same output whichever engine built them, nothing left when the plugin image is unloaded) |
+| `tests/unload_module.cpp` | a module with its own copy of the engine, which `engine_test` loads, runs and unloads 100 times (no allocation may be left); a static in it asks for the shared cache from its destructor, after the registry is gone (it must get a cache of its own) |
+| `tests/lines_bench.cpp` | `map_lines_bench [--rounds 9] [--engines 50]`: `prepare()` times with and without the shared bias lines (a tool; `run_checks.sh` does not run it) |
 | `tests/rt_hooks.cpp` | test-only dylib linked into the engine test: counts locks, waits, allocations and common syscalls on the audio thread (dyld interposing) |
 | `tests/level_vst3.cpp` | #181: both paths' levels through the built VST 3 (small signal, −18 / 0 dBFS, Drive 1 / 4 / 8, 100 Hz–10 kHz); checks the reference level and the defaults' match |
 | `tests/null_vst3.cpp`, `tests/null_au.cpp` | offline renders **through the built plugins** (VST 3 hosting classes; AudioComponent API), compared to the direct core of either path; live valve switch; saved state (round trip, pre-#114 and pre-Maths states, refused / sanitized values) |
@@ -355,7 +358,8 @@ the 12AX7 path; 6AS6 Bias (mA), Mode, Filter and Maths on the 6AS6 path. A contr
 effect: the 12AX7 Rk-scale Bias and the 6AS6 cathode-current Bias are different quantities, so neither is mapped onto
 the other.
 
-**The switch.** The engine owns two slots, each holding both kinds of stage, allocated once in the constructor. The
+**The switch.** The engine owns two slots, each holding both kinds of stage, allocated once in the constructor (the
+6AS6 bias lines they run on are shared by every engine in the process, `src/map_lines.h`). The
 requested configuration is (valve, quality); a 6AS6 slot is built at the requested mode and bias, which then move
 live (#115, above). When it differs from the running one, the worker builds the idle slot and publishes it; the audio
 thread fades out (5 ms), switches at a block boundary, acknowledges, and fades in (5 ms). That is the existing quality
@@ -534,7 +538,7 @@ on the new path's map while the switch is faded out, so the new path fades in at
 | `Engine::prepare()` / `release()` | non-RT, never concurrently with `process()` | VST 3 `setActive`, AU `Initialize` / `Cleanup`; prepares at the host's actual sample rate |
 | `Engine::set_*()` / `request_reset()` | any, including the audio thread | relaxed atomics; NaN ignored, other values clamped to the range |
 | `Engine::process()` | audio thread | no allocation, locks or syscalls (counted in `engine_test`: operator new, and `tests/rt_hooks.cpp`); holds `ScopedFlushDenormals`; works in fixed 256-sample chunks |
-| worker thread | the engine's own, started by `prepare()` | polls every 5 ms; builds the idle slot for a quality or valve change (the 12AX7 bias and the 6AS6 bias, mode and filter do not go through it; a 6AS6 slot build includes the three modes' bias lines, about 20 ms on an M1, informal) |
+| worker thread | the engine's own, started by `prepare()` | polls every 5 ms; builds the idle slot for a quality or valve change (the 12AX7 bias and the 6AS6 bias, mode and filter do not go through it). A 6AS6 build's cost depends on the plugin image's shared cache (`src/map_lines.h`: one per loaded AU or VST 3 image, alive while any of its engines is). `prepare()` at 48 kHz on an M1, informal, medians of 9 rounds of `map_lines_bench` (built with the plugin; each round starts with no engine, so no cache): 10.2 ms for the first engine (it solves the three modes' lines and the Rk); 0.10 ms for another at the same rate and bias (both from the cache); 0.53 ms at another bias (an Rk miss: it solves the Rk); 0.59 ms at another internal rate (the lines' DC part copied, the Rk reused); 15 ms for 50 engines one after another |
 
 **Quality and valve changes without stopping the host.** `prepare()` of a stage must not run while
 that stage is processed, so the engine owns two slots ([Valve paths](#valve-paths-114)). The worker builds the idle one

@@ -13,8 +13,9 @@
  *                                 thread: a stage's prepare() (matrix build, DC solve; the 6AS6 Rk solve).
  *
  * Slots. prepare() of a stage must not run while that stage is processed, so the engine owns two slots. Each slot
- * holds both kinds of stage (a StereoStage and a dk6as6::LiveStereoStage with three bias lines), allocated once in the
- * constructor, and the configuration it was last built for (valve and quality, on the
+ * holds both kinds of stage (a StereoStage and a dk6as6::LiveStereoStage), allocated once in the constructor, a pointer
+ * to the three modes' bias lines the LiveStereoStage runs on (read-only, shared by every engine in the process:
+ * map_lines.h), and the configuration it was last built for (valve and quality, on the
  * 6AS6 path also the mode and bias it was prepared at). The worker builds the idle slot whenever the requested valve
  * or quality differs from the running one, and publishes its index with a release store. The audio thread fades the
  * output out (5 ms), switches slots at a block boundary, acknowledges, and fades back in (5 ms). The worker only
@@ -55,6 +56,7 @@
 #define MAP_ENGINE_H
 
 #include "dk6as6_stereo.h"
+#include "map_lines.h"
 #include "map_meters.h"
 #include "map_params.h"
 
@@ -187,7 +189,7 @@ private:
     // the slot is published, and read by the audio thread after it adopts it.
     struct Slot {
         dkcore::StereoStage tri;                        // 12AX7, both channels
-        dk6as6::Lines lines6;                           // 6AS6: the three modes' bias lines, shared by both channels
+        std::shared_ptr<const dk6as6::Lines> lines6;    // 6AS6: the three modes' bias lines pen runs on (map_lines.h)
         dk6as6::LiveStereoStage pen;                    // 6AS6, one voice, two lanes
         Config cfg;
         int latency = 0;
@@ -212,6 +214,7 @@ private:
     void worker_main();
     void worker_poll();
 
+    std::shared_ptr<LineCache> line_cache_ = LineCache::shared();   // non-RT threads only
     std::unique_ptr<Slot> slot_[2];
 
     // targets (any thread)

@@ -113,7 +113,7 @@ include(SMTG_VST3_SDK)
 smtg_enable_vst3_sdk()
 
 # ---- shared engine (our code) ---------------------------------------------------------------------------------
-add_library(map_engine STATIC src/map_engine.cpp src/map_engine.h src/map_params.h src/map_identity.h)
+add_library(map_engine STATIC src/map_engine.cpp src/map_engine.h src/map_lines.h src/map_params.h src/map_identity.h)
 target_include_directories(map_engine PUBLIC src "${MAP_CORE_DIR}")
 target_compile_features(map_engine PUBLIC cxx_std_17)
 set_target_properties(map_engine PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -195,14 +195,22 @@ set(MAP_AU_BUNDLE "${CMAKE_BINARY_DIR}/AU/${MAP_BUNDLE_FILE}.component")
 # test-only dylib: counts locks, waits, allocations and common syscalls on the armed thread (dyld interposing)
 add_library(map_rt_hooks SHARED tests/rt_hooks.cpp)
 target_compile_features(map_rt_hooks PRIVATE cxx_std_17)
+# engine_test 12: a module with its own copy of the engine (as each plugin bundle has), loaded and unloaded by the test
+add_library(map_unload_module MODULE tests/unload_module.cpp)
+target_link_libraries(map_unload_module PRIVATE map_engine)
 add_executable(map_engine_test tests/engine_test.cpp)
 target_link_libraries(map_engine_test PRIVATE map_engine map_rt_hooks)
+target_compile_definitions(map_engine_test PRIVATE MAP_TEST_UNLOAD_MODULE="$<TARGET_FILE:map_unload_module>")
+add_dependencies(map_engine_test map_unload_module)
 
 add_executable(map_smoothing_test tests/smoothing_test.cpp)       # #73: Drive / Output / Bias smoothing
 target_link_libraries(map_smoothing_test PRIVATE map_engine)
 
 add_executable(map_switch_cpu tests/switch_cpu.cpp)               # #115: callback CPU around 6AS6 mode switches (a tool)
 target_link_libraries(map_switch_cpu PRIVATE map_engine)
+
+add_executable(map_lines_bench tests/lines_bench.cpp)             # PR #203: prepare() with and without the shared lines (a tool)
+target_link_libraries(map_lines_bench PRIVATE map_engine)
 
 add_executable(map_null_au tests/null_au.cpp)
 target_link_libraries(map_null_au PRIVATE map_engine map_rt_hooks
@@ -260,7 +268,7 @@ target_compile_definitions(map_ui_test PRIVATE MAP_TEST_VST3_PATH="${MAP_VST3_PA
 add_dependencies(map_ui_test map_vst3 map_au)
 
 # the validator is EXCLUDE_FROM_ALL with the SDK; build it with the default target
-add_custom_target(map_all ALL DEPENDS map_vst3 map_au validator map_engine_test map_rt_hooks map_smoothing_test
-    map_switch_cpu map_null_au map_null_vst3 map_level_vst3 map_presets_test map_ui_test)
+add_custom_target(map_all ALL DEPENDS map_vst3 map_au validator map_engine_test map_unload_module map_rt_hooks
+    map_smoothing_test map_switch_cpu map_lines_bench map_null_au map_null_vst3 map_level_vst3 map_presets_test map_ui_test)
 message(STATUS "[MAP] VST 3 bundle: ${MAP_VST3_PACKAGE}")
 message(STATUS "[MAP] AU bundle:    ${MAP_AU_BUNDLE}")
