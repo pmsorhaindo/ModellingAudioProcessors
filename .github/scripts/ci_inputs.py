@@ -33,16 +33,19 @@ COMMON = [".github/workflows/ci.yml", ".github/actions", ".github/scripts/ci_inp
 # The runner: a new image can bring a new compiler or Python patch release, so a pass is not reused on another image.
 RUNNER = ("RUNNER_OS", "RUNNER_ARCH", "ImageOS", "ImageVersion")
 # dk/kernel.py (#208) keeps its compiled library in cpp/build.py's store (#199).
-DK = [F + "requirements.txt", F + "dk/*.py", F + "dk/*.[ch]*", F + "dk/*.json", F + "cpp/__init__.py", F + "cpp/build.py"]
+DK = [F + "requirements.txt", F + "dk/*.py", F + "dk/*.[ch]*", F + "dk/*.json",
+      F + "cpp/__init__.py", F + "cpp/build.py"]
 DK6AS6 = DK + [F + "analysis.py", F + "dk6as6/*.py", F + "dk6as6/*.[ch]*", F + "dk6as6/*.json",
                F + "spice/*.py", F + "spice6as6/*.py", FIT + "*.py", FIT + "results/fit_results.json"]
+FULLSTAGE = ["prototypes/fullstage", "prototypes/fit6as6", "prototypes/wdf/wdf/results.json"]
 # git pathspecs per job; "*" does not cross "/". A directory means everything in it.
 INPUTS = {
     "test-valvelab": ["prototypes/valvelab"],
     "test-fit6as6": ["prototypes/fit6as6"],
     "test-wdf": ["prototypes/wdf", F + "analysis.py", F + "spice"] + DK,
-    "test-fullstage": ["prototypes/fullstage", "prototypes/fit6as6"],          # every shard
-    "test-fullstage-macos": ["prototypes/fullstage", "prototypes/fit6as6"],
+    # every shard; dk/tests/test_burst_metric.py re-scores wdf/results.json (dk.validate.RESCORE_FILES)
+    "test-fullstage": FULLSTAGE,
+    "test-fullstage-macos": FULLSTAGE,
     "plugin-macos": ["plugin", F + "cpp/*.h", F + "dk/*.h", *sorted(PACKAGED)],
     "aliasing": DK,
     "aliasing-6as6": DK6AS6,
