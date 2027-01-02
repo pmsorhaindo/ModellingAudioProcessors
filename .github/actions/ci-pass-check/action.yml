@@ -1,7 +1,8 @@
 name: ci pass check
 description: >-
-  Has this job already passed on exactly the files it reads (.github/scripts/ci_inputs.py)? Asked on pull requests only,
-  so pushes to main and manual runs always do the work.
+  Has this job already passed on exactly the inputs it reads, on the same runner image (.github/scripts/ci_inputs.py)?
+  Asked on pull requests only, so pushes to main and manual runs always do the work. A PR run checks out the PR's merge
+  with its base, so the key follows what main has since changed.
 inputs:
   job:
     description: a job of ci_inputs.INPUTS, "<job>/<shard>" for a matrix leg
@@ -31,4 +32,4 @@ runs:
     - if: steps.pass.outputs.cache-hit == 'true'
       shell: bash
       run: |
-        echo "Already passed on the same files, skipped: $(cat .ci-pass/run)" | tee -a "$GITHUB_STEP_SUMMARY"
+        echo "Already passed on the same inputs, skipped: $(cat .ci-pass/run)" | tee -a "$GITHUB_STEP_SUMMARY"
