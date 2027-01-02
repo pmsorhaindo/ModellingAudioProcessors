@@ -76,17 +76,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # Skip the work when this job already passed on the same inputs (.github/scripts/ci_inputs.py); PRs only.
-      # It also sets up Python and resolves the job's packages, which are part of the key.
+      # It also sets up Python and resolves the job's packages, which are part of the key, and installs them on a miss.
       - uses: ./.github/actions/ci-pass-check
         id: pass
         with:
           job: test-${{ matrix.prototype }}/${{ matrix.shard }}
           requirements: prototypes/${{ matrix.prototype }}/requirements.txt
           python-version: ${{ env.PYTHON_VERSION }}
-      # The packages the key names (ci-pass-check resolved them), so what runs is what a later hit stands for.
-      - name: Install requirements
-        if: steps.pass.outputs.hit != 'true'
-        run: python -m pip install -r requirements.txt -c "${{ steps.pass.outputs.constraints }}"
       # fit.py writes figures into plots/, which is gitignored.
       - name: Prepare output dirs
         if: matrix.prototype == 'fit6as6' && steps.pass.outputs.hit != 'true'
@@ -137,17 +133,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # Skip the work when this job already passed on the same inputs (.github/scripts/ci_inputs.py); PRs only.
-      # It also sets up Python and resolves the job's packages, which are part of the key.
+      # It also sets up Python and resolves the job's packages, which are part of the key, and installs them on a miss.
       - uses: ./.github/actions/ci-pass-check
         id: pass
         with:
           job: test-fullstage-macos/${{ matrix.shard }}
           requirements: prototypes/fullstage/requirements.txt
           python-version: ${{ env.PYTHON_VERSION }}
-      # The packages the key names (ci-pass-check resolved them), so what runs is what a later hit stands for.
-      - name: Install requirements
-        if: steps.pass.outputs.hit != 'true'
-        run: python -m pip install -r requirements.txt -c "${{ steps.pass.outputs.constraints }}"
       - name: Pytest
         if: steps.pass.outputs.hit != 'true'
         env:
@@ -241,17 +233,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # Skip the work when this job already passed on the same inputs (.github/scripts/ci_inputs.py); PRs only.
-      # It also sets up Python and resolves the job's packages, which are part of the key.
+      # It also sets up Python and resolves the job's packages, which are part of the key, and installs them on a miss.
       - uses: ./.github/actions/ci-pass-check
         id: pass
         with:
           job: aliasing
           requirements: prototypes/fullstage/requirements.txt
           python-version: ${{ env.PYTHON_VERSION }}
-      # The packages the key names (ci-pass-check resolved them), so what runs is what a later hit stands for.
-      - name: Install requirements
-        if: steps.pass.outputs.hit != 'true'
-        run: python -m pip install -r requirements.txt -c "${{ steps.pass.outputs.constraints }}"
       - name: Aliasing guard (limits + baseline ratchet)
         if: steps.pass.outputs.hit != 'true'
         env:
@@ -308,17 +296,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # Skip the work when this job already passed on the same inputs (.github/scripts/ci_inputs.py); PRs only.
-      # It also sets up Python and resolves the job's packages, which are part of the key.
+      # It also sets up Python and resolves the job's packages, which are part of the key, and installs them on a miss.
       - uses: ./.github/actions/ci-pass-check
         id: pass
         with:
           job: aliasing-6as6/${{ matrix.fs }}
           requirements: prototypes/fullstage/requirements.txt
           python-version: ${{ env.PYTHON_VERSION }}
-      # The packages the key names (ci-pass-check resolved them), so what runs is what a later hit stands for.
-      - name: Install requirements
-        if: steps.pass.outputs.hit != 'true'
-        run: python -m pip install -r requirements.txt -c "${{ steps.pass.outputs.constraints }}"
       - name: 6AS6 aliasing guard (limits + baseline ratchet)
         if: steps.pass.outputs.hit != 'true'
         env:
@@ -367,17 +351,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # Skip the work when this job already passed on the same inputs (.github/scripts/ci_inputs.py); PRs only.
-      # It also sets up Python and resolves the job's packages, which are part of the key.
+      # It also sets up Python and resolves the job's packages, which are part of the key, and installs them on a miss.
       - uses: ./.github/actions/ci-pass-check
         id: pass
         with:
           job: aliasing-6as6-cpp/${{ matrix.fs }}
           requirements: prototypes/fullstage/requirements.txt
           python-version: ${{ env.PYTHON_VERSION }}
-      # The packages the key names (ci-pass-check resolved them), so what runs is what a later hit stands for.
-      - name: Install requirements
-        if: steps.pass.outputs.hit != 'true'
-        run: python -m pip install -r requirements.txt -c "${{ steps.pass.outputs.constraints }}"
       - name: 6AS6 C++ aliasing guard, quality tiers (criterion / HQ margin / Eco ratchet + baseline ratchet)
         if: steps.pass.outputs.hit != 'true'
         env:

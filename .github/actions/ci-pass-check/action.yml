@@ -4,7 +4,7 @@ description: >-
   Asked on pull requests only, so pushes to main and manual runs always do the work. A PR run checks out the PR's merge
   with its base, so the key follows what main has since changed. With `requirements`, it also sets up Python, resolves
   the requirements with pip (no install), and keys on the Python and pip versions and every resolved package and file
-  hash; install with `-c <constraints>` so a run that does the work installs exactly what the key names.
+  hash. Without a hit it then installs them, and fails unless pip's install report names exactly those files.
 inputs:
   job:
     description: a job of ci_inputs.INPUTS, "<job>/<shard>" for a matrix leg
@@ -21,9 +21,6 @@ outputs:
   hit:
     description: "'true' if it has"
     value: ${{ steps.pass.outputs.cache-hit }}
-  constraints:
-    description: with `requirements`, the resolved packages as a pip constraints file
-    value: ${{ steps.resolve.outputs.constraints }}
 runs:
   using: composite
   steps:
@@ -44,7 +41,6 @@ runs:
         python .github/scripts/ci_inputs.py --lock "$report" > "$constraints"
         { python -VV; python -m pip --version | cut -d' ' -f1-2; cat "$constraints"; } > "$RUNNER_TEMP/ci-pass-env.txt"
         cat "$RUNNER_TEMP/ci-pass-env.txt"
-        echo "constraints=$constraints" >> "$GITHUB_OUTPUT"
     - id: key
       shell: bash
       env:
@@ -63,3 +59,14 @@ runs:
       shell: bash
       run: |
         echo "Already passed on the same inputs, skipped: $(cat .ci-pass/run)" | tee -a "$GITHUB_STEP_SUMMARY"
+    # Pip reads a constraint's "# sha256=..." as a comment, so it pins the version only. The install's own report must
+    # lock to the same lines, or the key would name files that were not the ones tested.
+    - name: Install the resolved packages
+      if: inputs.requirements != '' && steps.pass.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        REQ: ${{ inputs.requirements }}
+      run: |
+        constraints="$RUNNER_TEMP/ci-pass-constraints.txt" report="$RUNNER_TEMP/ci-pass-installed.json"
+        python -m pip install -r "$REQ" -c "$constraints" --report "$report"
+        python .github/scripts/ci_inputs.py --installed "$report" "$constraints"

@@ -16,6 +16,10 @@ C / C++ sources includes with #include "...", is not listed.
                                                                is hashed too (Python, pip, the resolved packages)
   python3 .github/scripts/ci_inputs.py --lock <report.json>    a `pip install --dry-run --report` as pip constraints,
                                                                each package with its file's hash
+  python3 .github/scripts/ci_inputs.py --installed <report.json> <constraints>
+                                                               fail unless the install's report locks to exactly the
+                                                               constraints the key was made from (pip reads the hashes
+                                                               as comments, so this is what holds the files to them)
   python3 .github/scripts/ci_inputs.py --verify <job> <log>    fail if the trace log names a file <job> does not list
   python3 .github/scripts/ci_inputs.py --self-test             offline checks of the key and the verification
 """
@@ -36,8 +40,9 @@ COMMON = [".github/workflows/ci.yml", ".github/actions", ".github/scripts/ci_inp
           ".github/scripts/ci_inputs_trace", ".github/scripts/ci_changes.py"]
 # Optional: absent today, but pytest finds its configuration and rootdir in the parent directories of a job's tests
 # (no prototype has its own), so adding one of these must change every key. A match is not required.
-OPTIONAL = [d + n for d in ("", "prototypes/")
-            for n in ("pytest.ini", ".pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg", "setup.py", "conftest.py")]
+PYTEST_FILES = ("pytest.toml", ".pytest.toml", "pytest.ini", ".pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg",
+                "setup.py", "conftest.py")  # pytest 9's config files, then its rootdir marker and a parent conftest
+OPTIONAL = [d + n for d in ("", "prototypes/") for n in PYTEST_FILES]
 # The runner: a new image can bring a new compiler or Python patch release, so a pass is not reused on another image.
 RUNNER = ("RUNNER_OS", "RUNNER_ARCH", "ImageOS", "ImageVersion")
 # dk/kernel.py (#208) keeps its compiled library in cpp/build.py's store (#199).
@@ -101,6 +106,13 @@ def lock(report):
                   info.get("archive_info", {}).get("hash") or info.get("url", ""))
         lines.append(f"{meta['name'].lower()}=={meta['version']}  # {digest}")
     return "".join(f"{line}\n" for line in sorted(lines))
+
+
+def installed(report, constraints):
+    """The lines that differ between what an install's report locks to and the constraints its key names (empty: the
+    same packages, versions and files)."""
+    got, want = set(lock(report).splitlines()), set(constraints.splitlines())
+    return sorted(f"- {line}" for line in want - got) + sorted(f"+ {line}" for line in got - want)
 
 
 def source(path):
@@ -204,7 +216,7 @@ def self_test():
         k3 = k()
         check("the environment text is in the key", key("job", tmp, inputs, {}, "numpy==1\n") not in
               (k3, key("job", tmp, inputs, {}, "numpy==2\n")))
-        for cfg in ("pytest.ini", "prototypes/pyproject.toml"):
+        for cfg in ("pytest.ini", "pytest.toml", ".pytest.toml", "prototypes/pyproject.toml"):
             write(cfg, "[pytest]\n")
             commit()
             check(f"adding a parent pytest configuration ({cfg}) changes the key", k() != k3)
@@ -218,6 +230,13 @@ def self_test():
              "download_info": {"url": "u2", "archive_info": {"hash": "sha256=bb"}}}]}
         check("a pip report becomes sorted, hashed constraints",
               lock(report) == "execnet==2.1.1  # sha256=bb\npluggy==1.6.0  # sha256=aa\n")
+        check("an install of exactly the locked files passes", installed(report, lock(report)) == [])
+        other = json.loads(json.dumps(report))
+        other["install"][0]["download_info"]["archive_info"]["hashes"]["sha256"] = "cc"
+        check("an install of another file of the same version fails",
+              installed(other, lock(report)) == ["- pluggy==1.6.0  # sha256=aa", "+ pluggy==1.6.0  # sha256=cc"])
+        check("an install missing a locked package fails",
+              installed({"install": report["install"][1:]}, lock(report)) == ["- pluggy==1.6.0  # sha256=aa"])
 
         def verify(job, paths):
             log = os.path.join(tmp, "log")
@@ -270,6 +289,10 @@ if __name__ == "__main__":
     if sys.argv[1] == "--lock":
         with open(sys.argv[2]) as fh:
             sys.exit(print(lock(json.load(fh)), end=""))
+    if sys.argv[1] == "--installed":
+        with open(sys.argv[2]) as fh, open(sys.argv[3]) as gh:
+            diff = installed(json.load(fh), gh.read())
+        sys.exit("ci_inputs: the install differs from the packages in the key:\n  " + "\n  ".join(diff) if diff else 0)
     if sys.argv[1] == "--verify":
         bad = unlisted(sys.argv[2], sys.argv[3])
         sys.exit(f"ci_inputs: {sys.argv[2]} opened files it does not list (add them to INPUTS): {bad}" if bad else 0)
