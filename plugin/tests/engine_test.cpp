@@ -1609,6 +1609,17 @@ int main(int argc, char** argv) {
                 run(false, 4.0, 2);
                 check(woke_mode && a->asleep() && d_mode <= lsb && worst <= lsb,
                       "a mode and filter change in silence wakes it: " + name, fmt("max diff %.3g / %.3g FS", d_mode, worst));
+                for (Engine* x : {a.get(), ref.get()}) x->set_math6(kExact);
+                run(false, 0.05, 2);
+                const bool woke_math = !a->asleep();
+                const double d_math = worst;
+                run(false, 4.0, 2);
+                const bool slept_exact = a->asleep();
+                const double d_exact = worst;
+                for (Engine* x : {a.get(), ref.get()}) x->set_math6(kFast);
+                run(false, 4.0, 2);
+                check(woke_math && slept_exact && a->asleep() && d_math <= lsb && d_exact <= lsb && worst <= lsb,
+                      "a Maths change in silence wakes it: " + name, fmt("max diff %.3g / %.3g FS", d_math, worst));
             }
 
             // mono: sleeps too; the first stereo block after it starts the right 6AS6 stage from rest as before (#183)

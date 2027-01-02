@@ -319,6 +319,7 @@ void Engine::begin_chunk() noexcept {
     t.bias6 = bias6_t_.load(std::memory_order_relaxed);
     t.mode6 = mode6_t_.load(std::memory_order_relaxed);
     t.filter6 = filter6_t_.load(std::memory_order_relaxed);
+    t.math6 = math6_t_.load(std::memory_order_relaxed);
     if (!(t == seen_)) { seen_ = t; quiet_ = 0; }
 
     if (reset_req_.exchange(false, std::memory_order_relaxed)) reset_audio_state();

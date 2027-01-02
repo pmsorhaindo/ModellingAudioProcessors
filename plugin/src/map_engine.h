@@ -269,9 +269,10 @@ private:
     // where on the stage is skipped)
     struct StageTargets {
         double bias12 = 0.0, bias6 = 0.0;
-        int mode6 = 0, filter6 = 0;
+        int mode6 = 0, filter6 = 0, math6 = 0;
         bool operator==(const StageTargets& o) const {
-            return bias12 == o.bias12 && bias6 == o.bias6 && mode6 == o.mode6 && filter6 == o.filter6;
+            return bias12 == o.bias12 && bias6 == o.bias6 && mode6 == o.mode6 && filter6 == o.filter6 &&
+                   math6 == o.math6;
         }
     };
     StageTargets seen_;
