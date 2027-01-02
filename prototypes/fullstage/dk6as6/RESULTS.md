@@ -31,6 +31,12 @@ reference (ii), ngspice running the same valve law. The bias control (#110) is i
 > before / after: [dk/RESULTS.md](../dk/RESULTS.md), "Burst shift metric (#167)". The records keep the old number as
 > `straddle_min_rel`.
 
+> **#113 (Michael, 25 Dec 2026): the offered qualities are target internal rates** (Eco 8×, Standard 16×, HQ 32× at
+> 44.1 / 48 kHz, scaled down at higher host rates) **and T with grid current is supported to 0.35 mA** (was 0.5).
+> Standard meets the inaudibility criterion everywhere in the supported envelope for inputs below 20 kHz, HQ by
+> ≥ +18.46 dB on the measured tone grid (`GRID_HZ`, up to 19,997 Hz; #217), Eco is held to a ratchet only: "Quality
+> tiers (#113)" at the end. The "standard" / "hq" of the records below are the pre-#113 8× / 16× (`stage.QUALITY`).
+
 > **#112: the default stage now models g1 grid current** (an unvalidated, borrowed Dempwolf–Zölzer law with a
 > `grid_hardness` control; "Grid current (#112)" at the end). Every result above "Grid current (#112)" is the stage at
 > `grid_hardness=0`, reproduced bit for bit. With grid current P1 is unchanged to rounding, and T is supported to
@@ -366,6 +372,8 @@ Every record carries its `grid_hardness`:
 - the guard measures the default stage (`aliasing_guard.GRID_HARDNESS`, recorded in the baselines).
 
 ### Decision (the numbers are below)
+> Superseded by Michael's decision of 25 Dec 2026: "Quality tiers (#113)" at the end of this file.
+
 1. **Eco: Gyre does not offer an eco setting on the 6AS6 path (recommendation).** Plain 4× is accurate for the stage
    (every `dk/validate.CRIT` criterion at all seven references, worst small-signal error 0.00091 dB), and all its maxima
    are inside the 12AX7 eco budget (by ≥ 12.9 dB, band-edge scan included). But it raises the worst 8 V total over standard by 37.5 / 34.8 dB
@@ -3164,3 +3172,211 @@ python -m pytest -q dk6as6/tests/test_dk6as6_grid_adaa.py
 ```
 
 [Per-tone alias scores, benchmark output, validation and numerical checks](grid_adaa_results.json)
+
+## Quality tiers (#113): Michael's decision of 25 Dec 2026
+
+**What is settled** (Michael, 25 Dec 2026; implemented here, measured on the C++ core the plugin links):
+- The 6AS6 qualities are **target internal rates**, so higher host rates scale the factor down
+  (`cpp/dk6as6_core.h` `tier_os`, `stage.tier_os`; the plugin's Quality menu):
+
+  | tier | 44.1 / 48 kHz | 88.2 / 96 kHz | 176.4 / 192 kHz | internal rate at 48 kHz | bar (inputs below 20 kHz) |
+  |---|---:|---:|---:|---:|---|
+  | Eco | 8× | 4× | 2× | 384 kHz | the measured baseline, 1.5 dB regression ratchet (not the criterion) |
+  | Standard | 16× | 8× | 4× | 768 kHz | the inaudibility criterion (margin ≥ 0) |
+  | HQ | 32× | 16× | 8× | 1536 kHz | the criterion with ≥ +18.5 dB to spare on `GRID_HZ` up to 19,997 Hz (#217); heavy CPU, a render tier |
+
+  The factor is the power of two nearest the target in log2 (fs × os within a factor √2 of it), in [2, `MAX_OS`];
+  `MAX_OS` is 32 (16 before). All three use the k140 resampler (`DEFAULT_FIR`).
+- **T with grid current is supported to 0.35 mA** (it was 0.5 mA): `stage.SUPPORTED_MA`, `dk6as6::envelope`, the
+  plugin's `kTBiasCapMa`. T 0.35–0.6 mA still runs with `experimental=True`. Records made before #113 keep their own
+  `supported` flags; `stage.SUPPORTED_MA_RECORDS` / `supported_record()` is the envelope they were checked against.
+- **P2 stays experimental.** It is not part of any tier's bar (its 8 V failures are in "g3 cut-off refit and P2").
+- **Inputs between 20 kHz and Nyquist are #147**, tracked separately: every bar here is for tones below 20 kHz.
+
+**Criterion** (`dk6as6/inaudible.py`, metric 3, unchanged from PR #146 / #131): every alias product in 20 Hz–20 kHz
+below −100 dBFS and ≥ 10 dB under Terhardt's threshold of hearing (Terhardt 1979, in Painter & Spanias 2000, eq. 1),
+0 dBFS = the analysed output's own peak, a 0 dBFS sine = 105 dB SPL (an assumption, SMPTE RP 200; module docstring).
+The margin of a point is the smallest over its products.
+
+**Method** (`python -m cpp.inaudible_6as6 sweep / highrates / collect / table` → `cpp/inaudible_6as6.json`, 7,812
+points). The C++ core (`test_core_6as6 cli`: libm law, mono, 256-sample blocks, k140) at each tier's factor; P1 0.1 /
+0.25 / 0.45 / 0.6 mA and T 0.1 / 0.25 / 0.35 mA (the supported envelope's ends and references), grid current on
+(nominal RSD-1 law); 2 and 8 V peak; post-filter off, 4k and 7k (each output's own peak is the reference, so a filter
+can lower the margin); 29 coherent tones (`dk.aliasing.SWEEP_HZ` plus the band edge to 19,997 Hz); 44.1 and 48 kHz;
+from the DC operating point, 1.25 s settle, then a 1 s window. Run on Michael's MacBook Air (Apple M1) on 26 Dec 2026,
+branch of this PR. 0 non-converged and 0 out-of-law samples. The Python stage is the same model: PR #146 confirmed 33
+deciding points on it to ≤ 2e-4 dB, and this sweep reproduces #146's C++ figures at the points both measured
+(Standard's +9.82 dB and HQ's +18.46 dB below, to 0.01 dB).
+
+### Results at 44.1 and 48 kHz (smallest margin over every supported setting, position and tone)
+
+| tier | factor | bar | fs | drive | smallest margin | at | worst product | points at or above 0 dB |
+|---|---:|---|---:|---:|---:|---|---|---:|
+| Eco | 8× | ratchet | 48 kHz | 2 V | +30.02 dB | P1 0.6 mA, 4k, 19,997 Hz | −130.0 dBFS at 20 Hz (settling) | 609 / 609 |
+| Eco | 8× | ratchet | 48 kHz | 8 V | **−41.62 dB** | T 0.35 mA, 4k, 19,037 Hz | −78.3 dBFS at 3,260 Hz (internal) | 414 / 609 |
+| Eco | 8× | ratchet | 44.1 kHz | 2 V | +26.37 dB | P1 0.6 mA, 4k, 19,997 Hz | −144.3 dBFS at 4,106 Hz (resampler) | 609 / 609 |
+| Eco | 8× | ratchet | 44.1 kHz | 8 V | **−41.31 dB** | P1 0.6 mA, 4k, 19,437 Hz | −78.1 dBFS at 2,934 Hz (internal) | 395 / 609 |
+| Standard | 16× | ≥ 0 | 48 kHz | 2 V | +30.06 dB | P1 0.6 mA, 4k, 19,997 Hz | −130.1 dBFS at 20 Hz (settling) | 609 / 609 |
+| Standard | 16× | ≥ 0 | 48 kHz | 8 V | +12.95 dB | T 0.35 mA, 4k, 19,637 Hz | −128.9 dBFS at 2,157 Hz (internal) | 609 / 609 |
+| Standard | 16× | ≥ 0 | 44.1 kHz | 2 V | +26.45 dB | P1 0.6 mA, 4k, 19,997 Hz | −144.4 dBFS at 4,106 Hz (resampler) | 609 / 609 |
+| Standard | 16× | ≥ 0 | 44.1 kHz | 8 V | **+9.82 dB** | T 0.35 mA, 4k, 19,997 Hz | −123.1 dBFS at 5,705 Hz (internal) | 609 / 609 |
+| HQ | 32× | ≥ 18.5 | 48 kHz | 2 V | +30.07 dB | P1 0.6 mA, 4k, 19,997 Hz | −130.1 dBFS at 20 Hz (settling) | 609 / 609 |
+| HQ | 32× | ≥ 18.5 | 48 kHz | 8 V | +23.95 dB | P1 0.1 mA, 4k, 19,997 Hz | −124.0 dBFS at 20 Hz (settling) | 609 / 609 |
+| HQ | 32× | ≥ 18.5 | 44.1 kHz | 2 V | +26.47 dB | P1 0.6 mA, 4k, 19,997 Hz | −144.4 dBFS at 4,106 Hz (resampler) | 609 / 609 |
+| HQ | 32× | ≥ 18.5 | 44.1 kHz | 8 V | **+18.46 dB** | P1 0.1 mA, 4k, 19,997 Hz | −136.4 dBFS at 4,106 Hz (resampler) | 609 / 609 |
+
+Smallest margin per setting at 8 V (worst of both rates, every position and tone):
+
+| setting | Eco 8× | Standard 16× | HQ 32× |
+|---|---:|---:|---:|
+| P1 0.1 mA | −31.49 | +18.44 | +18.46 |
+| P1 0.25 mA | −34.06 | +18.91 | +18.93 |
+| P1 0.45 mA | −37.29 | +21.72 | +24.57 |
+| P1 0.6 mA | −41.31 | +17.95 | +25.12 |
+| T 0.1 mA | +28.55 | +28.64 | +28.66 |
+| T 0.25 mA | +24.30 | +24.38 | +24.40 |
+| T 0.35 mA | −41.62 | +9.82 | +23.55 |
+
+- **Standard meets the criterion at every point** (both rates, drives, positions, tones): smallest +9.82 dB (T
+  0.35 mA, 8 V, 44.1 kHz, 4k), internal folding from the grid-current onset. The envelope's T cap is what keeps it
+  there: at 16× T 0.375 / 0.4 / 0.5 mA read +3.7 / −12.4 / −28.6 dB at 48 kHz (PR #146, nominal).
+- **HQ meets the criterion on the grid with ≥ +18.46 dB to spare.** Its tightest point is P1 0.1 mA, 8 V, 44.1 kHz,
+  4k, 19,997 Hz: the second harmonic folded by the decimator to 4,106 Hz at −136.4 dBFS, i.e. the k140 resampler's
+  stopband floor, which oversampling does not move (Standard reads +18.44 dB at the same point). That is the very
+  point behind PR #146's "32× passes by ≥ +18.5 dB" (its table: "+18.5, 4106, −136.4, resampler"), shown there to
+  one decimal. **The guard therefore holds HQ to +18.5 dB at that stated precision, margin ≥ 18.45 dB
+  (`stage.HQ_BAR_DB`)**, and every HQ point passes it; against a literal 18.50 this one point is 0.04 dB short.
+  **Michael accepted that reading on PR #213 (27 Dec 2026, Option 1):** +18.46 dB satisfies "HQ passes by
+  ≥ +18.5 dB" read at one decimal, and HQ keeps 32× with k140; no stronger 44.1 kHz first stage for this difference.
+- **HQ's claim is stated on the measured tone grid, `GRID_HZ` (`dk6as6.grid_bounds_inaudible`), up to 19,997 Hz.**
+  Above the grid's top tone there is a counterexample at 44.1 kHz, one tone at 19,999 Hz; the rest of 19,997 Hz to
+  20 kHz is not measured, and nothing is claimed there. #217 measured, on the C++ core
+  (`test_core_6as6 cli`, libm, mono, k140, HQ 32×, 8 V, 4k, 1.25 s settle, 1 s window; Apple M1, 28 Dec 2026),
+  P1 0.1 mA at +18.46 dB at 19,997 Hz and **+18.33 dB at 19,999 Hz** (the k140 resampler's floor at 4,102 Hz), 0.12 dB
+  under the bar; 48 kHz reads +23.95 dB at both. **Michael decided on #217 (29 Dec 2026):** state the claim up to
+  19,997 Hz and keep k140 as is, with no extra resampler rejection or latency at 44.1 kHz. The point still meets the
+  criterion itself (margin ≥ 0) with 18.3 dB to spare.
+- **Eco does not meet the criterion at 8 V**, by up to 41.6 dB (P1 at every bias and T 0.35 mA; internal folding
+  around 3 kHz), and meets it at 2 V everywhere (≥ +26.4 dB) and in T 0.1 / 0.25 mA at 8 V. That is the relaxed
+  bar of decision 4: Eco is held only to its measured margins (the guard's ratchet), not to inaudibility.
+- **Grid-law sensitivity** (#131, estimated, unvalidated): under the published bound RSD-2, Standard with the 4k
+  filter at 44.1 kHz misses T 0.35 mA by 0.4 dB ("Grid-current bounds over T 0.1–0.5 mA under the inaudibility
+  criterion"); with the nominal law used everywhere here it passes by +9.82 dB. The real-tube measurement stays the
+  deferred follow-up on #131.
+
+### Higher host rates (spot check; `highrates`)
+
+P1 0.6 mA and T 0.35 mA (the tightest settings at 8 V), 8 V, every position, tones 1,037 / 3,037 / 7,037 / 9,037 /
+13,037 / 19,037 / 19,997 Hz, at the scaled factors. Smallest margin (dB):
+
+| fs | Eco | Standard | HQ |
+|---:|---:|---:|---:|
+| 44.1 kHz | −26.82 (8×) | +9.82 (16×) | +23.55 (32×) |
+| 48 kHz | −41.62 (8×) | +24.03 (16×) | +25.12 (32×) |
+| 88.2 kHz | −26.72 (4×) | +9.92 (8×) | +25.18 (16×) |
+| 96 kHz | −41.52 (4×) | +24.14 (8×) | +25.18 (16×) |
+| 176.4 kHz | −26.72 (2×) | +9.92 (4×) | +25.19 (8×) |
+| 192 kHz | −41.52 (2×) | +24.13 (4×) | +25.19 (8×) |
+
+At the same internal rate the margins match the 44.1 / 48 kHz family's to 0.1 dB, so scaling the factor by the host
+rate keeps each tier's aliasing. This is a spot check on the same tones, not the full grid; k140 was derived for 44.1
+and 48 kHz and other rates use its 48 kHz first stage (`dk_core.h` `K140_FIR`), and the 6AS6 stage has no ngspice
+comparison at these rates (README, "Not done").
+
+**Host rates without their own design: see "Host rates without their own design (#214)"** below. Before #214 an
+unlisted rate ran the 48 kHz first stage, which does not fit a rate below 48 kHz (−74.06 dB at 44,101 Hz, Standard).
+
+### Host rates without their own design (#214)
+
+**The rule.** A host rate runs the first-stage half-band of its highest design rate at or below it
+(`dk/resample.py` `first_stage_rate`, `cpp/dk_core.h` `first_fir_rate`; both resamplers, k140 and the shipped FIR,
+Python and C++). A half-band designed at rate r has its passband edge at 20 kHz × fs / r and its stopband edge at
+(r − 20 kHz) × fs / r, so it fits fs's own edges exactly when fs ≥ r, and the highest such r is the shortest design
+that fits. So 44,100–47,999 Hz run the 44.1 kHz stage (k140 219 taps, shipped 215), 48 kHz and up the 48 kHz stage
+(as before), and below 44.1 kHz the 44.1 kHz stage with its edges scaled (no claim; below). Tests: every k140 stage
+meets k140's own spec (≥ 140 dB one-pass over its folding band, ≤ 0.005 dB to 20 kHz) at 13 rates from 44.1 to
+192 kHz, where the old rule's stage read 43.0 dB at 44,101 Hz; C++/Python parity of the rate, taps and geometry for
+both designs at 21 rates × 5 factors.
+
+**Measured** (`cpp/unlisted_rates.py`, records `cpp/unlisted_rates.json`; C++ core via `test_core_6as6 cli`, libm,
+mono, k140, `dk6as6/inaudible.py` metric 3, 1.25 s settle, 1 s window; every supported setting, drive and position per
+tier, on that key's committed guard tones at 44.1 and 48 kHz plus `HIGH_TONES`; `before` = the same harnesses built
+from the parent commit, on the guard tones plus 19,037 / 19,997 Hz; M1, 28 Dec 2026). 44.1 / 48 kHz rows: the
+committed #113 sweep (their design is unchanged; the CI guards re-measure them on this branch):
+
+| fs | tier (os) | margin | worst product | margin before | latency (before) |
+|---:|---|---:|---|---:|---:|
+| 44,100 | Eco (8×) / Standard (16×) / HQ (32×) | −41.31 / +9.82 / +18.46 | Standard: −123.1 dBFS at 5,705 Hz (internal) | = | 127 / 130 / 131 (2.88–2.97 ms) |
+| 44,101 | Eco / Standard / HQ | −41.32 / **+9.86** / **+18.64** | Standard: −123.1 dBFS at 5,721 Hz (internal) | −78.72 / −78.65 / −78.63 (resampler, 4,107 Hz) | 127 / 130 / 131 (79 / 82 / 83) |
+| 46,000 | Eco / Standard / HQ | −40.06 / **+18.79** / **+23.95** | Standard: −137.6 dBFS at 3,889 Hz (internal) | −40.06 / −32.54 / −32.52 (resampler, 6,006 Hz) | 127 / 130 / 131 (79 / 82 / 83) |
+| 47,999 | Eco / Standard / HQ | −41.63 / **+13.00** / **+23.95** | Standard: −128.9 dBFS at 2,141 Hz (internal) | −41.63 / +13.00 / +23.95 | 127 / 130 / 131 (79 / 82 / 83) |
+| 48,000 | Eco / Standard / HQ | −41.62 / +12.95 / +23.95 | Standard: −128.9 dBFS at 2,157 Hz (internal) | = | 79 / 82 / 83 (1.65–1.73 ms) |
+
+The measured unlisted rates (44,101 / 46,000 / 47,999 Hz) now meet each tier's bar (Standard ≥ 0, HQ ≥ 18.45 dB) on
+these tones, the same tone-grid claim #113 makes at 44.1 / 48 kHz; other rates in 44.1–48 kHz rest on the rule's
+band-edge argument (and the k140 spec test), not on a measurement. The claim does not extend past the grid's top tone
+(19,997 Hz): between it and 20 kHz HQ reads under its bar at 44.1 kHz itself (+18.33 dB at 19,999 Hz, P1 0.1 mA, 8 V,
+4k; +18.35 at 44,100.5 Hz and +18.50 at 44,101 Hz on the same design, PR #215 review), which is #113's grid: Michael
+kept the claim to it and k140 as is (#217, 29 Dec 2026). A live regression (`test_unlisted_rate_live`, CI) re-measures
+Standard and HQ at 44,101 and 46,000 Hz, where the old rule failed. Eco reads −40.06 to −41.63 dB, as at 44.1 / 48 kHz
+(−41.31 / −41.62; it has no absolute bar). Its worst products are internal again, as at the design rates; before, the
+resampler leaked at 44,101 and 46,000 Hz on every tier. 47,999 Hz was within its bars before (+13.00), and the 48 kHz
+stage misses fitting it by 1 Hz of band; it now runs the 44.1 kHz stage, at +48 samples (1.0 ms) of latency, by the rule
+rather than by a threshold. At 88.2–192 kHz the selected design is unchanged, so the spot check above stands (parity
+test: the same geometry). The 12AX7 path, on its C++ core (`test_core cli`, libm, the shipped FIR,
+`dk.aliasing.SWEEP_HZ`, the total-dBc metric of its budget): at 44,101 Hz Standard / HQ 2 V read −121.7 / −122.5 dBc
+against −112.6 / −112.5 before, back under the 44.1 kHz budget (−118.3 / −118.2); at 46,000 Hz −124.3 / −124.3 (before
+−118.8); at 8 V and on Eco the 12AX7 is limited by internal folding, unchanged (within its 44.1 kHz budget at
+44,101–47,999 Hz: Eco −68.2 / −29.7 dBc against −65.9 / −29.6; Standard 8 V −47.5 against −46.8; HQ 8 V −64.6 against
+−63.0). Every point: 0 non-converged, 0 out-of-law samples (6,319 records).
+
+**Below 44.1 kHz (a proposal; Michael may want to revisit it).** No design fits: the band a half-band must protect is
+0–20 kHz with its stopband from fs − 20 kHz, which is below fs / 2 when fs < 40 kHz, and a half-band is −6 dB at fs / 2
+by construction. So a product just above fs / 2 folds to just below it, inside 20 Hz–20 kHz, whatever the length: at
+32 kHz, 8,037 Hz's 2nd harmonic (16,074 Hz) lands at 15,926 Hz, −32.3 dBFS on the 6AS6 (T 0.35 mA, 8 V, Standard
+32×: **−67.68 dB**, before −68.37) and −28.6 dBc on the 12AX7 (identical at 8× and 16×, so not internal). The proposal
+is the claim-free path the rule gives: the sharpest design (44.1 kHz's) with its edges scaled, flat to
+20 kHz × fs / 44.1 kHz (10.0 kHz at 22.05 kHz, 14.5 kHz at 32 kHz), no aliasing claim, documented. Evidence that it is
+the better of the two designs there (6AS6 Eco / Standard, same tones on both builds, plus every `SWEEP_HZ` tone for the
+two tightest settings, filter off): the smallest margin over products below the scaled edge (a diagnostic, not the
+criterion) is +14.74 / +30.35 dB at 32 kHz (before +3.78 / −28.42) and +26.11 / +34.52 dB at 22.05 kHz (before −26.95 / −37.51);
+the criterion itself (every product to fs / 2) reads −67.68 dB at 32 kHz (before −68.37) and −11.27 dB at 22.05 kHz
+(before −37.51). The cost is +48 samples (+1.5 ms at 32 kHz, +2.2 ms at 22.05 kHz). Alternatives for Michael: refuse
+the 6AS6 path or warn below 44.1 kHz, or a first stage that is not a half-band (stopband from fs / 2) for these rates,
+at more latency and CPU; neither is done here.
+
+**CPU** (`cpp/bench_rates.cpp`, record `cpp/unlisted_rates_cpu.json`: the stereo stages Gyre runs, the fast law, vector
+lanes, 64-sample blocks, P1 0.45 mA / 12AX7 bias 1, bench_common's phrase at 2 / 1.4 V peak; thread CPU time / audio
+duration, % of one core, median of 9 round-robin passes; M1 MacBook Air, 1-minute load average 4.5 at the start and 1.2
+at the end, desktop apps open, not pinned; one run): the longer first stage costs the 6AS6 +0.25–0.66 points of one
+core at 44,101–47,999 Hz, 0.31–2.30 % relative; the largest is Eco at 46,000 Hz, 28.76 → 29.42 % (+0.66 points,
++2.30 %; PR #215 review). Standard reads 50.06 → 50.31 % at 44,101 Hz and HQ 96.80 → 97.20 %. The
+12AX7 at 44,101 Hz reads as at 44,100 Hz (Standard 12.99 % against 12.98 %), its first stage 215 taps against 127.
+
+### The CI guard (`cpp/inaudible_6as6.py guard`, jobs `aliasing (6as6 C++ core, 48000 / 44100 Hz)`)
+
+Per rate, for each tier × setting × drive × post-filter position, the tone with the smallest margin in
+`cpp/inaudible_6as6.json` (126 points per rate), re-measured with the full 1.25 s settle and 1 s window. Standard must
+reach margin ≥ 0, HQ ≥ 18.45 dB (above, on `GRID_HZ` up to 19,997 Hz), Eco nothing absolute; every point must read within 1.5 dB of its committed
+margin (`cpp/inaudible_6as6_baseline[_44100].json`, written from the libm mono path); and any point with a
+non-converged or out-of-law sample fails whatever its margin (as #104's guard; PR #213 review). `--update-baseline`
+refuses a Standard or HQ point under its bar, and any point with such a sample. A second step runs the same keys on the fast law and the two-lane kernel, what
+the plugin runs: locally both rates read the baselines exactly (largest difference 0.0000 dB, 0 failing; 58–60 s per
+rate on 7 workers). It replaces #104's dBc guard in CI (`cpp/aliasing_6as6.py`, whose records and baselines stay).
+The Python stage's dBc guard (`dk6as6/aliasing_guard.py`, jobs `aliasing (6as6, …)`) still runs on its pre-#113 keys,
+T 0.5 mA included as experimental, as a regression ratchet on the model.
+
+### CPU
+
+`cpp/RESULTS-cpu-6as6.md`, "The #113 quality tiers": at 48 kHz on the M1, stereo Fast, 64-sample block, steady state,
+Eco took 27% of the callback, Standard 55% and HQ 109% (1.11 / 2.26 / 4.43 Mcycles per call); HQ ran over the period
+on every call, so it is a render tier there.
+
+### Reproduction
+
+From `prototypes/fullstage`: `python -m cpp.inaudible_6as6 sweep --workers N` (resumable JSONL under
+`.dispatch/scratch`; about 4 h on the loaded M1 with 6 workers), `highrates`, `collect`, `table` (prints the tables
+above), `guard --fs 48000|44100 [--math fast --stereo]`. Tests: `cpp/tests/test_cpp_inaudible_6as6.py` (coverage of
+the grid, each tier's bar on every point, the guard's keys and baselines from the sweep, the comparison's failures on
+synthetic margins, one live point against its baseline); the tier table in `dk6as6/tests/test_dk6as6_stage.py` and
+`cpp/test_core_6as6.cpp` (`test_tiers`).

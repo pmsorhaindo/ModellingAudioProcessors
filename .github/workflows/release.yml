@@ -1,0 +1,102 @@
+# Public GitHub pre-release (#141). Pushing a v* tag builds the universal AU and VST 3, runs the CI plugin checks on
+# them (the shared .github/actions/plugin-build-check: auval, the VST 3 validator, pluginval, codesign --verify --deep
+# --strict on the ad-hoc signatures), packages the zip and its SHA-256 file, and publishes them as a GitHub
+# pre-release on that tag. Ad-hoc signatures only: no Developer ID, no notarization, no upload anywhere else.
+#
+# Dry run: a manual dispatch (on any branch or tag) builds, checks and packages the same files and uploads them only as
+# an Actions artifact kept for seven days. It never creates or changes a release; the publish job runs only on a tag
+# push.
+name: Release
+
+on:
+  push:
+    # Tags only: with no `branches` filter, a branch push does not start this workflow.
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: build, check and package (macos)
+    runs-on: macos-15
+    timeout-minutes: 30
+    outputs:
+      name: ${{ steps.name.outputs.name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # The tag (or, for a dry run, the commit) names the files. A tag must be v<MAP_VERSION_STRING>, optionally
+      # with a -suffix, so a release cannot carry plugins that report another version.
+      - name: Name the package
+        id: name
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          version=$(sed -n 's/^#define MAP_VERSION_STRING "\(.*\)"$/\1/p' plugin/src/map_identity.h)
+          [[ -n "$version" ]] || { echo "::error::MAP_VERSION_STRING not found"; exit 1; }
+          if [[ "$EVENT" == push ]]; then
+            [[ "$REF_TYPE" == tag && "$REF_NAME" =~ ^v[0-9A-Za-z._-]+$ ]] ||
+              { echo "::error::not a v* tag this workflow can publish"; exit 1; }
+            [[ "$REF_NAME" == "v$version" || "$REF_NAME" == "v$version-"* ]] ||
+              { echo "::error::tag does not match MAP_VERSION_STRING $version"; exit 1; }
+            name="Gyre-$REF_NAME-macOS"
+          else
+            name="Gyre-v$version-dryrun-${GITHUB_SHA::7}-macOS"
+          fi
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/plugin-build-check
+      - name: Package
+        env:
+          NAME: ${{ steps.name.outputs.name }}
+        run: |
+          plugin/release/package.sh plugin/build "$RUNNER_TEMP/dist" "$NAME"
+          notes=$(< plugin/release/release-notes.md)
+          printf '%s\n' "${notes//@NAME@/$NAME}" > "$RUNNER_TEMP/dist/release-notes.md"
+      # Hands the files to the publish job; on a dry run it is the output to inspect. Kept for seven days.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gyre-release
+          path: ${{ runner.temp }}/dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: publish pre-release
+    needs: build
+    # Only a tag push publishes; a manual dispatch (even on a tag) stops after the build job.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      # Only for plugin/release/publish.sh, at the tagged commit; nothing is built here.
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: plugin/release
+      - uses: actions/download-artifact@v4
+        with:
+          name: gyre-release
+          path: dist
+      # A draft first, the assets uploaded to it, then published as a pre-release, so it is never public without its
+      # files. Fails, publishing nothing, if a release for the tag exists (draft or published) or the tag no longer
+      # points at the built commit (checked before the draft and again right before publishing). A failed run deletes
+      # nothing and logs the draft it left (delete it under Releases, then re-run); publish.sh documents each step, and
+      # test_publish.sh tests them offline.
+      - name: Create the pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          NAME: ${{ needs.build.outputs.name }}
+        run: plugin/release/publish.sh dist

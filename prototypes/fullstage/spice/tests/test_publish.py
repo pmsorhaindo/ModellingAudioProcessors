@@ -435,7 +435,9 @@ def test_12ax7_run_publishes_a_run_directory(fake12):
     flat = sorted(n for n in os.listdir(out) if not n.startswith("koren_run_"))
     assert flat == ["koren.current", "koren.lock", "koren_burst_log.txt", "koren_main_log.txt"]
     assert as_json(R.analyse_published("koren", out, write=False)) == as_json(res)
-    assert not [f for f in os.listdir(R.HERE) if f.startswith("_gen_") and os.path.basename(out) in f]
+    # this run's netlists only (run_refs names them by the whole out path): under pytest-xdist another test's run,
+    # whose out is also tmp_path/"out", can hold its own _gen_ netlist in spice/ at this moment
+    assert not [f for f in os.listdir(R.HERE) if f.startswith(f"_gen_{out.replace('/', '_')}_")]
 
 
 def test_12ax7_failed_run_publishes_nothing(fake12):
