@@ -211,6 +211,8 @@ target_link_libraries(map_switch_cpu PRIVATE map_engine)
 
 add_executable(map_lines_bench tests/lines_bench.cpp)             # PR #203: prepare() with and without the shared lines (a tool)
 target_link_libraries(map_lines_bench PRIVATE map_engine)
+add_executable(map_worker_bench tests/worker_bench.cpp)           # PR #204 review: the worker under load (a tool)
+target_link_libraries(map_worker_bench PRIVATE map_engine)
 
 add_executable(map_null_au tests/null_au.cpp)
 target_link_libraries(map_null_au PRIVATE map_engine map_rt_hooks
@@ -269,6 +271,6 @@ add_dependencies(map_ui_test map_vst3 map_au)
 
 # the validator is EXCLUDE_FROM_ALL with the SDK; build it with the default target
 add_custom_target(map_all ALL DEPENDS map_vst3 map_au validator map_engine_test map_unload_module map_rt_hooks
-    map_smoothing_test map_switch_cpu map_lines_bench map_null_au map_null_vst3 map_level_vst3 map_presets_test map_ui_test)
+    map_smoothing_test map_switch_cpu map_lines_bench map_worker_bench map_null_au map_null_vst3 map_level_vst3 map_presets_test map_ui_test)
 message(STATUS "[MAP] VST 3 bundle: ${MAP_VST3_PACKAGE}")
 message(STATUS "[MAP] AU bundle:    ${MAP_AU_BUNDLE}")

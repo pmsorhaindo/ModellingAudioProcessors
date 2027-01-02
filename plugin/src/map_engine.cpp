@@ -5,8 +5,13 @@
 #include <cfloat>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstring>
+#include <exception>
+#include <mutex>
 #include <new>
+#include <thread>
+#include <vector>
 
 namespace mapvs {
 
@@ -205,8 +210,8 @@ bool Engine::prepare(double sample_rate) {
     // m_published_ keeps counting across activations: window numbers are never reused (#105 review)
     reset_audio_state();
     reset_req_.store(false, std::memory_order_relaxed);
+    if (!start_worker()) return false;
     prepared_.store(true, std::memory_order_release);
-    start_worker();
     return true;
 }
 
@@ -542,32 +547,84 @@ bool Engine::read_meters(Meters& out) const noexcept {
 
 // ---- worker thread -----------------------------------------------------------------------------------------------
 
-void Engine::start_worker() {
-    {
-        std::lock_guard<std::mutex> lk(wmu_);
-        wstop_ = false;
+// One thread for all prepared engines, from the first start_worker() to the last stop_worker(). It polls the engines
+// one at a time and holds mu only between polls, so a prepare() or release() waits for the poll of its own engine
+// (stop_worker(): once it returns, no build of that engine runs), never for a whole round of other engines' builds
+// (PR #204 review). Never taken by the audio thread.
+struct Engine::Worker {
+    std::mutex mu;
+    std::condition_variable wake;                       // the thread: its generation has ended
+    std::condition_variable polled;                     // busy cleared: stop_worker() and a new thread wait on it
+    std::vector<Engine*> engines;                       // its buffer is freed when the last engine leaves
+    Engine* busy = nullptr;                             // the engine being polled (mu not held meanwhile)
+    std::thread thread;                                 // joinable while engines is not empty
+    unsigned generation = 0;                            // of the thread that may run; a new one ends the old one's loop
+
+    // Never destroyed, and not on the heap: it lives in the image's static storage and goes with it. So there is no
+    // teardown for a release() on another thread to race with at exit or unload (PR #204 review), and an unload
+    // leaves nothing behind once the last engine has left (engine_test 12). A host that exits with engines it never
+    // released leaves the thread running until the process ends, as each engine's own thread did before.
+    static Worker& get() {
+        alignas(Worker) static unsigned char storage[sizeof(Worker)];
+        static Worker* const w = new (storage) Worker;
+        return *w;
     }
-    worker_ = std::thread([this] { worker_main(); });
+    // A round polls each engine, builds included, then waits kWorkerPeriod, as each engine's own thread did before (at
+    // idle a round every 6 ms on an M1, with the system's timer coalescing: PR #204). One poll at a time in the
+    // process: a new thread waits for the poll an ended one may still be running (busy is then not null).
+    void run(unsigned mine) {
+        std::unique_lock<std::mutex> lk(mu);
+        while (generation == mine) {
+            // By index, as the list may change while a poll runs: an engine moved down by an erase waits a round.
+            for (std::size_t i = 0;; ++i) {
+                polled.wait(lk, [&] { return !busy || generation != mine; });
+                if (generation != mine || i >= engines.size()) break;
+                Engine* const e = engines[i];
+                busy = e;
+                lk.unlock();
+                e->worker_poll();
+                lk.lock();
+                busy = nullptr;
+                polled.notify_all();
+            }
+            wake.wait_for(lk, kWorkerPeriod, [&] { return generation != mine; });
+        }
+    }
+};
+
+bool Engine::start_worker() {
+    Worker& w = Worker::get();
+    std::lock_guard<std::mutex> lk(w.mu);
+    try {                                               // first what can throw, so a failure changes nothing
+        if (w.engines.size() == w.engines.capacity()) w.engines.reserve(std::max<std::size_t>(8, 2 * w.engines.size()));
+        if (w.engines.empty()) w.thread = std::thread([&w, mine = w.generation] { w.run(mine); });
+    } catch (const std::exception&) {                   // no memory, or no thread (std::system_error)
+        if (w.engines.empty()) std::vector<Engine*>().swap(w.engines);    // no release() will: nothing left on the heap
+        return false;                                                     // (PR #204 review, round 2; engine_test 12)
+    }
+    w.engines.push_back(this);
+    return true;
 }
 
 void Engine::stop_worker() {
-    if (!worker_.joinable()) return;
+    Worker& w = Worker::get();
+    std::thread last;
     {
-        std::lock_guard<std::mutex> lk(wmu_);
-        wstop_ = true;
+        std::unique_lock<std::mutex> lk(w.mu);
+        const auto it = std::find(w.engines.begin(), w.engines.end(), this);
+        if (it == w.engines.end()) return;
+        w.engines.erase(it);
+        if (w.engines.empty()) {                        // the last one out ends the thread, in this critical section:
+            std::vector<Engine*>().swap(w.engines);     // nothing of the worker left on the heap. A start_worker() from
+            ++w.generation;                             // now on starts a new one, whether or not this one has ended;
+            last = std::move(w.thread);                 // it polls nothing before this one's last poll has ended.
+        }
+        w.polled.wait(lk, [&] { return w.busy != this; });     // this engine's poll, if one runs
     }
-    wcv_.notify_all();
-    worker_.join();
-}
-
-void Engine::worker_main() {
-    std::unique_lock<std::mutex> lk(wmu_);
-    while (!wstop_) {
-        lk.unlock();
-        worker_poll();
-        lk.lock();
-        wcv_.wait_for(lk, kWorkerPeriod, [this] { return wstop_; });
-    }
+    if (!last.joinable()) return;
+    w.wake.notify_all();
+    w.polled.notify_all();
+    last.join();                                        // none is left when the host unloads the plugin
 }
 
 void Engine::worker_poll() {
