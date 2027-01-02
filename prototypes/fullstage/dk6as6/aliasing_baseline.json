@@ -1,6 +1,6 @@
 {
  "format_version": 2,
- "reason": "#134: the 6AS6 stage default is k140; limits and tones from the k140 grid and the CI window (aliasing_guard_k140.json), design in every key; tones within 50 Hz of a higher one dropped, values unchanged",
+ "reason": "#134: the 6AS6 stage default is k140; limits and tones from the k140 grid and the CI window (aliasing_guard_k140.json), design in every key; at 48 kHz 19987 Hz dropped where 19997 Hz is a CI tone (the same CI-window bin), values unchanged",
  "updated": "2026-11-22",
  "git_rev": "3c434a2",
  "tolerance_db": 1.5,
@@ -18,20 +18,24 @@
     19637
    ],
    "T/0.5mA/4x/k140/8V": [
-    19997
+    19997,
+    19977
    ],
    "P1/0.6mA/standard/k140/2V": [
-    19997
+    19997,
+    19977
    ],
    "T/0.5mA/standard/k140/8V": [
-    19997
+    19997,
+    19977
    ],
    "P1/0.6mA/standard/k140/8V": [
     19997,
     19237
    ],
    "P1/0.6mA/hq/k140/2V": [
-    19997
+    19997,
+    19977
    ],
    "T/0.5mA/hq/k140/8V": [
     19237,
@@ -53,6 +57,10 @@
     "19997": {
      "total_dbc": -149.5636516555913,
      "f_hz": 19990.0
+    },
+    "19977": {
+     "total_dbc": -149.5855665286555,
+     "f_hz": 19980.0
     }
    }
   },
@@ -77,6 +85,10 @@
     "19997": {
      "total_dbc": -149.5639072280508,
      "f_hz": 19990.0
+    },
+    "19977": {
+     "total_dbc": -149.58581801373586,
+     "f_hz": 19980.0
     }
    }
   },
@@ -85,6 +97,10 @@
     "19997": {
      "total_dbc": -63.39141561455443,
      "f_hz": 19990.0
+    },
+    "19977": {
+     "total_dbc": -63.40894670328866,
+     "f_hz": 19980.0
     }
    }
   },
@@ -121,6 +137,10 @@
     "19997": {
      "total_dbc": -43.87648215678544,
      "f_hz": 19990.0
+    },
+    "19977": {
+     "total_dbc": -43.88542975942427,
+     "f_hz": 19980.0
     }
    }
   }

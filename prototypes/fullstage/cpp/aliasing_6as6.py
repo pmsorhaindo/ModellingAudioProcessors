@@ -322,7 +322,8 @@ def guard_grid(workers):
     jobs = [(fs, st, "default", m, b, d, f) for fs, m, b, st, d in keys for f in tones]
     grid = run(jobs, workers)
     derived = {k: PG.derive([(r["tone"], r["total_dbc"]) for r in grid
-                             if (r["fs"], r["mode"], r["bias_ma"], r["quality"], r["drive"]) == k]) for k in keys}
+                             if (r["fs"], r["mode"], r["bias_ma"], r["quality"], r["drive"]) == k], k[0])
+               for k in keys}
     ci_jobs = [(fs, st, "default", m, b, d, f, AL.CI_WINDOW_S) for (fs, m, b, st, d) in keys
                for f in derived[(fs, m, b, st, d)][1]]
     with ProcessPoolExecutor(workers, initializer=_init, initargs=(VC.exe(), dict(CLI_OPTS))) as ex:

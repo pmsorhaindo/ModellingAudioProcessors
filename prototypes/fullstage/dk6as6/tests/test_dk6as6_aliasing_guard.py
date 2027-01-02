@@ -74,7 +74,7 @@ def test_every_limit_is_the_full_sweeps_worst_plus_margin(fs):
         ci = [(r["tone"], r["total_dbc"]) for r in GRID["ci_window"]
               if (r["fs"], r["mode"], r["bias_ma"], r["quality"], r["drive"]) == (fs, m, b, s, d)]
         w = max(r["off"]["total_dbc"] for r in rs)
-        assert (lim, tones) == AG.derive([(r["tone"], r["off"]["total_dbc"]) for r in rs], ci), (fs, m, b, s, d)
+        assert (lim, tones) == AG.derive([(r["tone"], r["off"]["total_dbc"]) for r in rs], fs, ci), (fs, m, b, s, d)
         assert lim >= math.ceil((w + MARGIN_DB) * 10) / 10, (fs, m, b, s, d, w, lim)
 
 
@@ -96,16 +96,16 @@ def test_committed_baseline_covers_the_subset_in_the_v2_format(fs):
 @pytest.mark.parametrize("fs", AG.RATES)
 def test_ci_tones_are_the_highest_within_margin_of_the_worst(fs):
     """Read off the grid, not through derive(): every key guards its worst tone, and each of its next two within 3 dB is
-    a CI tone or within MIN_SPACING_HZ of a higher one that is. No two CI tones are that close, so none is the same
-    CI-window signal as another."""
+    a CI tone, or the guard synthesises it as the same CI-window bin as a higher CI tone (dk.aliasing.tone_bin). No two
+    CI tones are one bin, so none is measured twice, and no distinct signal of the top three is dropped."""
     n = round(CI_WINDOW_S * fs)
     for k, (_, tones) in AG.CI[fs].items():
         r = {r["tone"]: r["off"]["total_dbc"] for r in full_sweep(fs, *k)}
         top = sorted((t for t in r if r[t] >= max(r.values()) - MARGIN_DB), key=lambda t: -r[t])[:AG.MAX_TONES]
         assert tones[0] == top[0] and set(tones) <= set(top), (fs, k)
         for t in top:
-            assert any(abs(t - c) < AG.MIN_SPACING_HZ and r[c] >= r[t] for c in tones), (fs, k, tones, t)
-        assert all(abs(a - b) >= AG.MIN_SPACING_HZ for a in tones for b in tones if a != b), (fs, k, tones)
+            assert t in tones or any(tone_bin(t, n, fs) == tone_bin(c, n, fs) and r[c] >= r[t] for c in tones), \
+                (fs, k, tones, t)
         assert len({tone_bin(t, n, fs) for t in tones}) == len(tones), (fs, k, tones)
 
 

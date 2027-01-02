@@ -701,9 +701,10 @@ Supported-mode k140 checkpoints at every factor (no-grid cases; dBc, filter off;
 > 29 tones including 19957 / 19977 / 19997 Hz, measured on the C++ core, which reads the same as this stage to 1.1e-5
 > dB). Its baselines equal the C++ core's CI-window readings to ≤ 0.01 dB. Each limit also counts its tones'
 > CI-window readings, because with k140 at 2 V the 0.1 s window's floor (−149.6 dBc) lies above the 1 s worst
-> (−162.9 dBc). The table below is #113's shipped-FIR record. CI tones closer than 50 Hz to a higher one are left out
-> (`MIN_SPACING_HZ`): in the CI window they are the same 10 Hz bin or the next one and read at most 0.07 dB apart. That
-> leaves 12 points at 48 kHz and 15 at 44.1 kHz; the limits and the kept baselines are unchanged.
+> (−162.9 dBc). The table below is #113's shipped-FIR record. A CI tone that the 0.1 s window synthesises as the same
+> bin as a higher CI tone of its key is left out (`aliasing_guard.ci_bin`): at 48 kHz 19987 Hz is bin 1999 of 4800, as
+> 19997 Hz is, so it measured one signal twice. That leaves 16 points at 48 kHz and 21 at 44.1 kHz (from 21 and 21);
+> the limits and the kept baselines are unchanged.
 
 The guard measures the production default stage (grid current). Per rate the keys are each setting × drive's worst
 supported case, and at standard / 8 V also the other mode's worst, so each mode keeps a key. Each key's limit is the

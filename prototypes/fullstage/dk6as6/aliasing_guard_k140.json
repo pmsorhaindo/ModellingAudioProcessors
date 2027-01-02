@@ -165,7 +165,8 @@
    ],
    "limit_dbc": -40.8,
    "tones": [
-    19997
+    19997,
+    19977
    ]
   },
   {
@@ -178,7 +179,8 @@
    ],
    "limit_dbc": -159.7,
    "tones": [
-    19997
+    19997,
+    19977
    ]
   },
   {
@@ -191,7 +193,8 @@
    ],
    "limit_dbc": -60.3,
    "tones": [
-    19997
+    19997,
+    19977
    ]
   },
   {
@@ -218,7 +221,8 @@
    ],
    "limit_dbc": -159.7,
    "tones": [
-    19997
+    19997,
+    19977
    ]
   },
   {
@@ -247,7 +251,8 @@
    "limit_dbc": -97.4,
    "tones": [
     19637,
-    19831
+    19831,
+    19837
    ]
   },
   {
@@ -276,6 +281,7 @@
    "limit_dbc": -159.9,
    "tones": [
     19997,
+    19987,
     19831
    ]
   },
@@ -305,7 +311,8 @@
    "limit_dbc": -87.8,
    "tones": [
     19037,
-    19997
+    19997,
+    19987
    ]
   },
   {
@@ -319,6 +326,7 @@
    "limit_dbc": -159.9,
    "tones": [
     19997,
+    19987,
     19831
    ]
   },
@@ -332,7 +340,9 @@
    ],
    "limit_dbc": -77.3,
    "tones": [
-    19997
+    19997,
+    19987,
+    19977
    ]
   }
  ],
@@ -10181,6 +10191,30 @@
   },
   {
    "fs": 48000,
+   "quality": "4x",
+   "os": 4,
+   "fir": "k140",
+   "mode": "T",
+   "bias_ma": 0.5,
+   "drive": 8.0,
+   "tone": 19977,
+   "f_hz": 19980.0,
+   "window_s": 0.1,
+   "settle_s": 1.25,
+   "nonconverged": 0,
+   "restarted": 0,
+   "out_of_law": 0,
+   "it_max": 28,
+   "wall_s": 9.073177041020244,
+   "total_dbc": -43.8854297695831,
+   "worst_dbc": -48.08447577472183,
+   "worst_hz": 12180.0,
+   "internal_dbc": -43.885429770983706,
+   "resampler_dbc": -151.27255572158643,
+   "other_dbc": -139.05313774753188
+  },
+  {
+   "fs": 48000,
    "quality": "standard",
    "os": 8,
    "fir": "k140",
@@ -10208,6 +10242,30 @@
    "quality": "standard",
    "os": 8,
    "fir": "k140",
+   "mode": "P1",
+   "bias_ma": 0.6,
+   "drive": 2.0,
+   "tone": 19977,
+   "f_hz": 19980.0,
+   "window_s": 0.1,
+   "settle_s": 1.25,
+   "nonconverged": 0,
+   "restarted": 0,
+   "out_of_law": 0,
+   "it_max": 4,
+   "wall_s": 8.968758458970115,
+   "total_dbc": -149.58581437806433,
+   "worst_dbc": -150.08533450736255,
+   "worst_hz": 20.0,
+   "internal_dbc": -174.33397790658407,
+   "resampler_dbc": -163.63462091709766,
+   "other_dbc": -149.77541043695143
+  },
+  {
+   "fs": 48000,
+   "quality": "standard",
+   "os": 8,
+   "fir": "k140",
    "mode": "T",
    "bias_ma": 0.5,
    "drive": 8.0,
@@ -10226,6 +10284,30 @@
    "internal_dbc": -63.39141558539032,
    "resampler_dbc": -150.76073867262232,
    "other_dbc": -157.87249073965503
+  },
+  {
+   "fs": 48000,
+   "quality": "standard",
+   "os": 8,
+   "fir": "k140",
+   "mode": "T",
+   "bias_ma": 0.5,
+   "drive": 8.0,
+   "tone": 19977,
+   "f_hz": 19980.0,
+   "window_s": 0.1,
+   "settle_s": 1.25,
+   "nonconverged": 0,
+   "restarted": 0,
+   "out_of_law": 0,
+   "it_max": 13,
+   "wall_s": 9.282491207821295,
+   "total_dbc": -63.40894666446198,
+   "worst_dbc": -66.21030679589877,
+   "worst_hz": 4380.0,
+   "internal_dbc": -63.408946789475,
+   "resampler_dbc": -151.21978364093218,
+   "other_dbc": -139.0744709681745
   },
   {
    "fs": 48000,
@@ -10298,6 +10380,30 @@
    "internal_dbc": -149.81715625182147,
    "resampler_dbc": -163.1058732970868,
    "other_dbc": -168.6036636103316
+  },
+  {
+   "fs": 48000,
+   "quality": "hq",
+   "os": 16,
+   "fir": "k140",
+   "mode": "P1",
+   "bias_ma": 0.6,
+   "drive": 2.0,
+   "tone": 19977,
+   "f_hz": 19980.0,
+   "window_s": 0.1,
+   "settle_s": 1.25,
+   "nonconverged": 0,
+   "restarted": 0,
+   "out_of_law": 0,
+   "it_max": 4,
+   "wall_s": 12.714068125002086,
+   "total_dbc": -149.58552565924234,
+   "worst_dbc": -150.08506532879218,
+   "worst_hz": 20.0,
+   "internal_dbc": -174.33439782208922,
+   "resampler_dbc": -163.63379657146731,
+   "other_dbc": -149.7751412653696
   },
   {
    "fs": 48000,
@@ -10426,6 +10532,30 @@
    "fir": "k140",
    "mode": "T",
    "bias_ma": 0.5,
+   "drive": 2.0,
+   "tone": 19837,
+   "f_hz": 19840.0,
+   "window_s": 0.1,
+   "settle_s": 1.25,
+   "nonconverged": 0,
+   "restarted": 0,
+   "out_of_law": 0,
+   "it_max": 6,
+   "wall_s": 3.7039689579978585,
+   "total_dbc": -100.79935884189668,
+   "worst_dbc": -103.93030743826111,
+   "worst_hz": 17680.0,
+   "internal_dbc": -100.79935971441815,
+   "resampler_dbc": -167.76944264213796,
+   "other_dbc": -232.46774374609518
+  },
+  {
+   "fs": 44100,
+   "quality": "4x",
+   "os": 4,
+   "fir": "k140",
+   "mode": "T",
+   "bias_ma": 0.5,
    "drive": 8.0,
    "tone": 19637,
    "f_hz": 19640.0,
@@ -10514,6 +10644,30 @@
    "internal_dbc": -188.87726320617833,
    "resampler_dbc": -162.77725369896143,
    "other_dbc": -149.75265118199604
+  },
+  {
+   "fs": 44100,
+   "quality": "standard",
+   "os": 8,
+   "fir": "k140",
+   "mode": "P1",
+   "bias_ma": 0.6,
+   "drive": 2.0,
+   "tone": 19987,
+   "f_hz": 19990.0,
+   "window_s": 0.1,
+   "settle_s": 1.25,
+   "nonconverged": 0,
+   "restarted": 0,
+   "out_of_law": 0,
+   "it_max": 4,
+   "wall_s": 5.942575167166069,
+   "total_dbc": -149.5694899615864,
+   "worst_dbc": -150.07728542449632,
+   "worst_hz": 20.0,
+   "internal_dbc": -149.7682086314865,
+   "resampler_dbc": -163.4211590352318,
+   "other_dbc": -174.08965581315164
   },
   {
    "fs": 44100,
@@ -10661,6 +10815,30 @@
   },
   {
    "fs": 44100,
+   "quality": "standard",
+   "os": 8,
+   "fir": "k140",
+   "mode": "P1",
+   "bias_ma": 0.6,
+   "drive": 8.0,
+   "tone": 19987,
+   "f_hz": 19990.0,
+   "window_s": 0.1,
+   "settle_s": 1.25,
+   "nonconverged": 0,
+   "restarted": 0,
+   "out_of_law": 0,
+   "it_max": 6,
+   "wall_s": 5.939327541971579,
+   "total_dbc": -91.05509429832756,
+   "worst_dbc": -93.4155637615696,
+   "worst_hz": 12970.0,
+   "internal_dbc": -91.05509859577323,
+   "resampler_dbc": -151.17127945587131,
+   "other_dbc": -169.03542226371928
+  },
+  {
+   "fs": 44100,
    "quality": "hq",
    "os": 16,
    "fir": "k140",
@@ -10682,6 +10860,30 @@
    "internal_dbc": -188.8772166938796,
    "resampler_dbc": -162.77676895548308,
    "other_dbc": -149.75237023201635
+  },
+  {
+   "fs": 44100,
+   "quality": "hq",
+   "os": 16,
+   "fir": "k140",
+   "mode": "P1",
+   "bias_ma": 0.6,
+   "drive": 2.0,
+   "tone": 19987,
+   "f_hz": 19990.0,
+   "window_s": 0.1,
+   "settle_s": 1.25,
+   "nonconverged": 0,
+   "restarted": 0,
+   "out_of_law": 0,
+   "it_max": 4,
+   "wall_s": 9.46390112512745,
+   "total_dbc": -149.5692008546289,
+   "worst_dbc": -150.0770050646162,
+   "worst_hz": 20.0,
+   "internal_dbc": -149.7679282714289,
+   "resampler_dbc": -163.4206663298572,
+   "other_dbc": -174.08937563446176
   },
   {
    "fs": 44100,
@@ -10730,6 +10932,54 @@
    "internal_dbc": -80.35597504136497,
    "resampler_dbc": -149.96811942161602,
    "other_dbc": -139.06286292987835
+  },
+  {
+   "fs": 44100,
+   "quality": "hq",
+   "os": 16,
+   "fir": "k140",
+   "mode": "T",
+   "bias_ma": 0.5,
+   "drive": 8.0,
+   "tone": 19987,
+   "f_hz": 19990.0,
+   "window_s": 0.1,
+   "settle_s": 1.25,
+   "nonconverged": 0,
+   "restarted": 0,
+   "out_of_law": 0,
+   "it_max": 9,
+   "wall_s": 10.685734124854207,
+   "total_dbc": -80.38016465946085,
+   "worst_dbc": -84.1963630731482,
+   "worst_hz": 14040.0,
+   "internal_dbc": -80.38016509705966,
+   "resampler_dbc": -150.5694577086933,
+   "other_dbc": -163.3680647063915
+  },
+  {
+   "fs": 44100,
+   "quality": "hq",
+   "os": 16,
+   "fir": "k140",
+   "mode": "T",
+   "bias_ma": 0.5,
+   "drive": 8.0,
+   "tone": 19977,
+   "f_hz": 19980.0,
+   "window_s": 0.1,
+   "settle_s": 1.25,
+   "nonconverged": 0,
+   "restarted": 0,
+   "out_of_law": 0,
+   "it_max": 9,
+   "wall_s": 10.541274915914983,
+   "total_dbc": -80.4043729924615,
+   "worst_dbc": -84.21738176877332,
+   "worst_hz": 13680.0,
+   "internal_dbc": -80.4043792487252,
+   "resampler_dbc": -151.45587424575632,
+   "other_dbc": -139.06240903683755
   }
  ]
 }
