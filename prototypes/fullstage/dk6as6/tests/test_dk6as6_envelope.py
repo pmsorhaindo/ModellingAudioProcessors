@@ -21,9 +21,10 @@ pytestmark = pytest.mark.filterwarnings("ignore::dk6as6.stage.ExperimentalWarnin
 
 # Live re-checks of both supported envelopes (with and without grid current); envelope[_grid].json has every end,
 # stimulus and quality, and test_envelope_record_is_the_supported_range checks them. T's top end is where the law binds
-# (g1 at +0.16 V, or -0.86 V without grid current; the plate 8.4 V above the cathode): a step and a slope onset, both
-# qualities. The other ends keep g1 below -3.1 V and the plate above 30 V, so each gets one step onset. The 20 Hz step
-# is not repeated: it reads within 14 mV of the 100 Hz one everywhere.
+# (0.35 mA with grid current: g1 at -0.08 V, the plate 14.5 V above the cathode; 0.3 mA without: g1 at -0.86 V, the
+# plate 35 V above): a step and a slope onset, both qualities. The other ends keep g1 below -3.1 V and the plate above
+# 30 V, so each gets one step onset. The 20 Hz step is not repeated: its g1 reads within 14 mV of the 100 Hz one's
+# everywhere, its plate within 0.34 V. (All 48 cases, measured on the merged tree after #213, 2 Jan 2027.)
 STAYS = [(m, b, f, ph, gh, q) for gh in (HARDNESS, 0.0) for m, ends in envelope(gh).items() for b in ends
          for f, ph in ((100, "cos"), (18000, "sin")) for q in QUALITY
          if (m, b) == ("T", ends[1]) or (f, q) == (100, "standard")]
