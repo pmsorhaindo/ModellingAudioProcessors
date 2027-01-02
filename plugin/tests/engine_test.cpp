@@ -62,6 +62,7 @@ void map_rt_arm(bool on);
 long map_rt_count();
 void map_rt_clear();
 const char* map_rt_last();
+void map_rt_fail_threads(bool on);
 }
 
 // ---- allocation counters: this thread's, while armed; and the live ones, every thread (12: also a loaded module's) --
@@ -1413,6 +1414,38 @@ int main(int argc, char** argv) {
               "its lines built, an Engine constructed and destroyed; no allocation left",
               fmt("result %.0f (1 = as expected, 2 = the registry's cache, 3 = no lines), %.0f allocations left",
                   double(late), double(late_left)));
+
+        // the worker thread cannot be started (PR #204 review, round 2): the module's only prepare() fails, and once
+        // the engine is gone and the module unloaded nothing of the worker is left (its list's buffer included); here,
+        // a prepare() refused so fails and the next one starts the thread
+        const long live2 = g_live.load();
+        bool refused = false;
+        if (void* h = dlopen(MAP_TEST_UNLOAD_MODULE, RTLD_NOW | RTLD_LOCAL)) {
+            if (const auto f = reinterpret_cast<Cycle>(dlsym(h, "map_unload_cycle"))) {
+                map_rt_fail_threads(true);
+                refused = f(48000.0) == 0;
+                map_rt_fail_threads(false);
+            }
+            dlclose(h);
+        }
+        void* still = dlopen(MAP_TEST_UNLOAD_MODULE, RTLD_NOW | RTLD_NOLOAD);
+        if (still) dlclose(still);
+        const long fail_left = g_live.load() - live2;
+        bool again = false;
+        {
+            Engine x;
+            map_rt_fail_threads(true);
+            const bool first = x.prepare(48000.0);
+            map_rt_fail_threads(false);
+            again = !first && x.prepare(48000.0);
+            x.set_quality(mapvs::kHQ);                  // served by the thread just started
+            again = again && runs_quality(x, mapvs::kHQ);
+        }
+        check(refused && !still && fail_left == 0 && again,
+              "a worker thread that cannot be started: prepare() fails, the unloaded module leaves no allocation, and "
+              "the next prepare() starts the thread, which serves a switch",
+              fmt("refused %.0f, unloaded %.0f, %.0f allocations left", double(refused), double(!still),
+                  double(fail_left)) + fmt(", then started %.0f", double(again)));
     }
 
     // 13. the shared worker, with no engine left from the checks above

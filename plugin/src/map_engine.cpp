@@ -599,7 +599,8 @@ bool Engine::start_worker() {
         if (w.engines.size() == w.engines.capacity()) w.engines.reserve(std::max<std::size_t>(8, 2 * w.engines.size()));
         if (w.engines.empty()) w.thread = std::thread([&w, mine = w.generation] { w.run(mine); });
     } catch (const std::exception&) {                   // no memory, or no thread (std::system_error)
-        return false;
+        if (w.engines.empty()) std::vector<Engine*>().swap(w.engines);    // no release() will: nothing left on the heap
+        return false;                                                     // (PR #204 review, round 2; engine_test 12)
     }
     w.engines.push_back(this);
     return true;
